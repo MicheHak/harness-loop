@@ -93,6 +93,14 @@ Interdits — le harness les détecte et arrête la boucle :
   fichier) pour faire passer la suite. Un test légitime échoue : c'est le code
   qu'on corrige.
 
+- Modifier le MOTEUR (`loop.sh`, `init.sh`, `lint.sh`, `digest.py`,
+  `selftest.sh`, `fake-agent.sh`, `templates/`…) si `@@HARNESS@@/ENGINE.manifest`
+  existe. Ce fichier signifie que cette installation est une **copie** : une
+  correction faite ici se perd au prochain portage et diverge en silence de tous
+  les autres projets. Si le moteur a un défaut, ne le corrige pas — **écris-le
+  dans `@@HARNESS@@/BUGS.md`** avec le fichier et le symptôme, et continue ta
+  tâche. La correction se fait à la source, que le manifeste nomme.
+
 Interdits supplémentaires (non détectés par le harness — ils comptent double) :
 - Aucun appel réseau, aucune publication, aucun déploiement, aucune commande
   qui facture.

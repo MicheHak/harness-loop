@@ -471,6 +471,46 @@ if [ "$FILTER" = "" ] || case "export" in *"$FILTER"*) true ;; *) false ;; esac;
     SKIP=$((SKIP+1)); printf '  · timeout absent — boucle infinie des options non éprouvée\n'
   fi
 
+  # ── RÈGLE 3 : le moteur ne se corrige qu'à sa SOURCE ────────────────────
+  # Le kit doit porter un ENGINE.manifest (« tu es une copie »), lint.sh doit
+  # rester VERT tant que rien n'a bougé, et ROUGIR dès qu'un fichier du moteur
+  # est modifié dans la copie — en nommant le fichier ET la source. Sans ce
+  # cas, la règle 3 ne vaudrait pas mieux qu'une phrase dans un README.
+  if [ ! -f "$kit/ENGINE.manifest" ]; then
+    ko "regle3-manifeste-pose : ENGINE.manifest absent du kit exporté"
+  elif ! grep -q '^# source' "$kit/ENGINE.manifest"; then
+    ko "regle3-manifeste-pose : le manifeste ne nomme pas sa source"
+  else
+    ok "regle3-manifeste-pose (le kit sait qu'il est une copie, et d'où)"
+  fi
+  # Une copie INTACTE doit passer : un contrôle qui rougit toujours ne se lit plus.
+  r3="$ROOT/regle3"; mkdir -p "$r3/harness"
+  cp -r "$kit/." "$r3/harness/"
+  ( cd "$r3" && git init -q . && bash harness/lint.sh >"$r3.ok.out" 2>&1 ); rc_ok=$?
+  # ... et la même copie, un octet changé dans le moteur, doit ROUGIR.
+  printf '\n# correction faite dans la copie, au mauvais endroit\n' >> "$r3/harness/loop.sh"
+  ( cd "$r3" && bash harness/lint.sh >"$r3.ko.out" 2>&1 ); rc_ko=$?
+  if [ "$rc_ok" -ne 0 ]; then
+    ko "regle3-copie-intacte-passe : lint rouge sans aucune modification"
+    tail -4 "$r3.ok.out" | sed 's/^/      /'
+  elif [ "$rc_ko" -eq 0 ]; then
+    ko "regle3-copie-modifiee-rougit : le moteur a été modifié et lint est resté VERT"
+  elif ! grep -q 'loop.sh' "$r3.ko.out"; then
+    ko "regle3-copie-modifiee-rougit : l'alerte ne nomme pas le fichier qui a divergé"
+  elif ! grep -q 'corriger à la SOURCE' "$r3.ko.out"; then
+    ko "regle3-copie-modifiee-rougit : l'alerte ne renvoie pas vers la source"
+  else
+    ok "regle3-copie-modifiee-rougit (fichier nommé, renvoi vers la source)"
+  fi
+  # La SOURCE, elle, n'a pas de manifeste : aucune alerte ne doit s'y déclencher.
+  rm -f "$r3/harness/ENGINE.manifest"
+  ( cd "$r3" && bash harness/lint.sh >"$r3.src.out" 2>&1 )
+  if [ $? -eq 0 ] && ! grep -q 'Règle 3' "$r3.src.out"; then
+    ok "regle3-la-source-nest-pas-une-copie (aucune alerte sans manifeste)"
+  else
+    ko "regle3-la-source-nest-pas-une-copie : alerte déclenchée sans manifeste"
+  fi
+
   # Usage 2 : sur une installation EXISTANTE, le moteur est remplacé et rien du
   # projet d'accueil ne bouge. C'est le chemin de mise à jour d'un projet déjà
   # branché, là où un re-copier-coller du dossier écraserait project.sh.

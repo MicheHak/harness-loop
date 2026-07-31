@@ -245,6 +245,43 @@ harness_version() {
   printf '%s' "${v:-inconnue (VERSION absent)}"
 }
 
+# ── RÈGLE 3 : le moteur ne se corrige qu'à sa SOURCE ───────────────────────
+# `init.sh --export` dépose un `ENGINE.manifest`. Sa PRÉSENCE signifie « cette
+# installation est une copie » ; son absence, « c'est la source ». Une
+# correction faite dans une copie se perd au portage suivant et diverge en
+# silence : la boucle doit le VOIR, pas l'espérer. L'adresse de la source est
+# une DONNÉE du manifeste — l'écrire dans ce fichier violerait la règle 1.
+MANIFEST="$HERE/ENGINE.manifest"
+engine_origin() {   # $1 = source | remote | version
+  [ -f "$MANIFEST" ] || return 0
+  sed -n "s/^# $1  *: *//p" "$MANIFEST" | head -1
+}
+# Empreinte NORMALISÉE (`\r` retirés) : sinon un clone Windows en autocrlf
+# ferait crier l'alerte sur des fichiers que personne n'a touchés.
+engine_drift() {    # une ligne par fichier du moteur qui a divergé
+  [ -f "$MANIFEST" ] || return 0
+  local want rel
+  while read -r want rel; do
+    case "$want" in ''|\#*) continue ;; esac
+    [ -n "$rel" ] || continue
+    if [ ! -f "$HERE/$rel" ]; then printf '%s(supprimé) ' "$rel"
+    elif [ "$(tr -d '\r' < "$HERE/$rel" | sha256 | cut -d' ' -f1)" != "$want" ]; then
+      printf '%s ' "$rel"
+    fi
+  done < "$MANIFEST"
+  return 0
+}
+say_engine_drift() {   # $1 = liste des fichiers, $2 = contexte
+  say "⚠⚠ LE MOTEUR DU HARNESS A ÉTÉ MODIFIÉ ($2) : $1"
+  say "   Cette installation est une COPIE. Corrigé ici, le changement sera PERDU"
+  say "   au prochain portage et divergera en silence des autres projets."
+  say "   → porter la correction à la SOURCE : $(engine_origin source)"
+  local rem; rem="$(engine_origin remote)"
+  [ -n "$rem" ] && say "     ($rem)"
+  say "     y rejouer ./lint.sh && ./selftest.sh, puis redéployer :"
+  say "       bash <source>/init.sh --export \"\$PWD/$H\""
+}
+
 tests_pass()  { bash -c "$TEST_CMD" >/dev/null 2>&1; }
 head_sha()    { git rev-parse HEAD 2>/dev/null || echo none; }
 # Sans liste, `sha256` lirait stdin et la boucle se figerait : on rend une
@@ -395,6 +432,15 @@ build_prompt() {   # $1 = fichier de consigne à écrire
 preflight() {
   local t
   say "▶ moteur du harness v$(harness_version)"
+  # Règle 3 : un garde-fou inactif doit se dire, et un moteur déjà divergent
+  # doit se voir AVANT de lancer un agent qui va l'aggraver.
+  if [ -f "$MANIFEST" ]; then
+    local d0; d0="$(engine_drift)"
+    if [ -n "$d0" ]; then say_engine_drift "$d0" "avant même ce lancement"
+    else say "  copie conforme de $(engine_origin source)"; fi
+  else
+    say "  pas d'ENGINE.manifest — cette installation est traitée comme la SOURCE du moteur"
+  fi
   for t in git date grep awk sed cut wc; do
     command -v "$t" >/dev/null || die "outil manquant : $t (Git Bash sous Windows, coreutils ailleurs)"
   done
@@ -503,6 +549,8 @@ fi
 PROT="$(prot_sha)"; TESTS="$(test_count)"; TODOS="$(todo_count)"; DONE0="$(todo_done)"
 START_SHA="$(head_sha)"
 stall=0; fails=0; turn=0; dirty_red=0; suite_red=0; SPENT="0.00"; TESTS_BEFORE="$TESTS"
+# État de dérive au DÉMARRAGE : on ne criera ensuite que sur ce qui s'y ajoute.
+DRIFT0="$(engine_drift)"
 say "▶ harness $PROJECT_NAME — $(pwd) — $TODOS tâche(s) dont $DONE0 cochée(s), $TESTS test(s)"
 say "  modèle : ${MODEL:-défaut du CLI} · plafond agent : $AGENT_MAX_TURNS tours · $MAX_TURNS tour(s) max"
 # Le plafond de dépense ne figurait NULLE PART dans le journal : on ne l'apprenait
@@ -660,6 +708,21 @@ CONT
     say "ℹ aucun fichier touché, aucun commit — contrôles lourds sautés"
   else
     [ "$(prot_sha)" != "$PROT" ] && die "fichier protégé modifié (${PROTECTED[*]:-aucun}) → git checkout -- <fichier>" 2
+    # Règle 3 — le moteur a-t-il bougé PENDANT ce tour ? C'est un ÉVÉNEMENT
+    # (l'agent vient d'y toucher), pas un état : on ne crie que sur ce qui
+    # vient d'apparaître, sinon le signal se répète et cesse d'être lu.
+    # Non bloquant : le travail du tour est légitime, c'est sa DESTINATION qui
+    # ne l'est pas — d'où la dette inscrite dans BUGS.md, qui survit à la
+    # session et finit sous les yeux de l'humain.
+    if [ -f "$MANIFEST" ]; then
+      drift_now="$(engine_drift)"
+      if [ "$drift_now" != "$DRIFT0" ]; then
+        say_engine_drift "$drift_now" "pendant le tour $turn"
+        printf '\n- [ ] **Le moteur du harness a été modifié dans cette COPIE** (tour %s) : `%s`\n      Porter le changement à la source (%s), y rejouer le banc,\n      puis redéployer par `init.sh --export`. Sinon il sera perdu au prochain\n      portage et divergera en silence des autres projets.\n' \
+          "$turn" "$drift_now" "$(engine_origin source)" >> "$H/BUGS.md"
+        DRIFT0="$drift_now"
+      fi
+    fi
     check_boms
 
     touched="$(git diff --name-only "$before" HEAD 2>/dev/null; git status --porcelain | cut -c4-)"

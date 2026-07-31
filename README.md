@@ -1,6 +1,6 @@
 # Le harness — une boucle d'agent autonome, portable
 
-## Les deux règles absolues
+## Les trois règles absolues
 
 Elles priment sur tout le reste de ce document, et sur toute demande
 d'évolution. Elles s'appliquent à **toute** modification du harness, par un
@@ -14,10 +14,18 @@ humain comme par un agent.
 > **RÈGLE 2 — PORTABILITÉ.** Toute modification doit rester valable sous
 > **Windows** (Git Bash), **macOS** (bash 3.2, outils BSD) et **Linux** (GNU).
 > Pas de construction bash 4, pas de drapeau GNU sans repli.
+>
+> **RÈGLE 3 — SOURCE UNIQUE.** Le moteur ne se corrige **qu'à sa source**. Une
+> installation qui porte un `ENGINE.manifest` est une **copie** : un changement
+> qui y est fait se perd au prochain portage et diverge en silence de tous les
+> autres projets. Le manifeste nomme la source. Un défaut constaté dans une
+> copie se **signale** (`BUGS.md`), il ne s'y corrige pas.
 
 Elles ne tiennent pas par la bonne volonté — trois violations ont été commises
-le jour même où elles ont été écrites. Elles sont donc **vérifiées
-mécaniquement** :
+le jour même où les deux premières ont été écrites, et la troisième est née
+d'une correction faite dans un projet, portée à la main, puis oubliée avant
+d'être commitée : le clone suivant reproduisait le bug à l'identique. Elles sont
+donc **vérifiées mécaniquement** :
 
 ```bash
 ./harness/lint.sh        # 0 = conforme, 1 = violation (dit laquelle, et où)

@@ -208,8 +208,57 @@ done
 
 [ "$fail" -eq "$r1" ] && say "  ✔ aucune construction bash 4 ni drapeau GNU sans repli"
 
+# ══ RÈGLE 3 ════════════════════════════════════════════════════════════════
+# Le moteur ne se corrige qu'à sa SOURCE. `init.sh --export` dépose un
+# `ENGINE.manifest` : sa PRÉSENCE dit « cette installation est une copie ».
+# Corrigé dans une copie, un changement se perd au portage suivant et diverge
+# en silence de tous les autres projets — sans que rien ne le dise.
+#
+# L'adresse de la source est une DONNÉE du manifeste, jamais un nom écrit dans
+# le moteur : l'inverse violerait la règle 1.
+#
+# Pas de manifeste = c'est la source, il n'y a rien à faire respecter.
+r2=$fail
+MANIFEST="$H/ENGINE.manifest"
+if [ -f "$MANIFEST" ]; then
+  say "── Règle 3 : le moteur ne se corrige qu'à sa source ──"
+  if command -v sha256sum >/dev/null 2>&1;  then sha256() { sha256sum "$@"; }
+  elif command -v shasum >/dev/null 2>&1;   then sha256() { shasum -a 256 "$@"; }
+  else                                           sha256() { echo "indisponible  -"; }
+  fi
+  drift=""
+  while read -r want rel; do
+    case "$want" in ''|\#*) continue ;; esac
+    [ -n "$rel" ] || continue
+    if [ ! -f "$H/$rel" ]; then
+      drift="$drift      $rel (supprimé)
+"
+    elif [ "$(tr -d '\r' < "$H/$rel" | sha256 | cut -d' ' -f1)" != "$want" ]; then
+      drift="$drift      $rel
+"
+    fi
+  done < "$MANIFEST"
+  if [ -n "$drift" ]; then
+    src="$(sed -n 's/^# source  *: *//p' "$MANIFEST" | head -1)"
+    rem="$(sed -n 's/^# remote  *: *//p' "$MANIFEST" | head -1)"
+    bad "le MOTEUR a été modifié dans une COPIE — ces fichiers ont divergé :"
+    printf '%s' "$drift" >&2
+    printf '      → corriger à la SOURCE, pas ici : %s\n' "${src:-inconnue}" >&2
+    [ -n "$rem" ] && printf '        (%s)\n' "$rem" >&2
+    printf '        y rejouer ./lint.sh && ./selftest.sh, puis redéployer :\n' >&2
+    printf '          bash <source>/init.sh --export "$PWD/%s"\n' "$H" >&2
+    printf '      → sinon : « git checkout -- %s/ » pour rendre cette copie conforme\n' "$H" >&2
+  else
+    say "  ✔ moteur conforme à sa source${src:+ ($src)}"
+  fi
+fi
+
 if [ "$fail" -ne 0 ]; then
-  printf '\n❌ Le harness viole une de ses deux règles absolues (cf. README.md).\n' >&2
+  if [ "$fail" -ne "$r2" ]; then
+    printf '\n❌ Le moteur a été modifié dans une copie (règle 3, cf. README.md).\n' >&2
+  else
+    printf '\n❌ Le harness viole une de ses règles absolues (cf. README.md).\n' >&2
+  fi
   exit 1
 fi
-say "✔ harness conforme : générique, et portable Windows / macOS / Linux"
+say "✔ harness conforme : générique, portable, et fidèle à sa source"

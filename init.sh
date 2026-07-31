@@ -72,6 +72,53 @@ harness_version() {
   printf '%s' "${v:-inconnue}"
 }
 
+# ── RÈGLE 3 : le moteur ne se corrige qu'à sa SOURCE ───────────────────────
+# Un kit est une COPIE. Une correction faite dans un projet y reste, se perd au
+# portage suivant, et diverge en silence de tous les autres projets. Le
+# manifeste déposé par `--export` permet à `lint.sh` et à `loop.sh` de VOIR
+# qu'un fichier du moteur a bougé, et de renvoyer vers la source — dont
+# l'adresse est une DONNÉE inscrite ici, jamais un nom écrit dans le moteur
+# (ce serait la RÈGLE 1 violée).
+if command -v sha256sum >/dev/null 2>&1; then
+  sha256() { sha256sum "$@"; }
+elif command -v shasum >/dev/null 2>&1; then
+  sha256() { shasum -a 256 "$@"; }
+else
+  sha256() { echo "sha256-indisponible  -"; }
+fi
+# Empreinte NORMALISÉE : les `\r` sont retirés avant hachage. Sans ça, un dépôt
+# Windows en `core.autocrlf=true` rendrait le manifeste faux dès le clone, et
+# l'alerte crierait sur des fichiers que personne n'a touchés — un signal qui
+# crie tout le temps ne se lit plus.
+file_sha() { tr -d '\r' < "$1" | sha256 | cut -d' ' -f1; }
+
+write_manifest() {   # $1 = destination, $2 = version exportée
+  local dest="$1" ver="$2" f d remote=""
+  remote="$(git -C "$HERE" config --get remote.origin.url 2>/dev/null)"
+  {
+    echo "# Empreintes du MOTEUR, posées par « init.sh --export ». Ne pas éditer."
+    echo "#"
+    echo "# LA PRÉSENCE DE CE FICHIER SIGNIFIE : CETTE INSTALLATION EST UNE COPIE."
+    echo "# Le moteur ne se corrige qu'à sa SOURCE (règle 3). Corrigé ici, un"
+    echo "# changement se perd au prochain portage et diverge en silence."
+    echo "# Marche à suivre : porter le changement à la source, y rejouer"
+    echo "# lint.sh puis selftest.sh, et redéployer par init.sh --export."
+    echo "#"
+    echo "# source  : $HERE"
+    [ -n "$remote" ] && echo "# remote  : $remote"
+    echo "# version : $ver"
+    for f in $ENGINE_FILES; do
+      [ -f "$dest/$f" ] && printf '%s  %s\n' "$(file_sha "$dest/$f")" "$f"
+    done
+    for d in $ENGINE_DIRS; do
+      [ -d "$dest/$d" ] || continue
+      for f in $(cd "$dest" && find "$d" -type f 2>/dev/null | sort); do
+        printf '%s  %s\n' "$(file_sha "$dest/$f")" "$f"
+      done
+    done
+  } > "$dest/ENGINE.manifest"
+}
+
 # ══ EXPORT DU MOTEUR ════════════════════════════════════════════════════════
 # Ce qui EST le moteur, et ce qui ne l'est JAMAIS. Deux listes explicites
 # plutôt qu'une exclusion : une exclusion oublie le fichier qu'on vient
@@ -100,6 +147,16 @@ do_export() {   # $1 = dossier de destination
   # Exporter DANS la source (`--export harness/kit`) copierait le moteur sur
   # lui-même en cours de lecture, et le kit se retrouverait à s'auto-contenir.
   case "$dest/" in "$HERE"/*) die "--export vers un sous-dossier du harness source ($dest) : choisir un dossier HORS de $HERE" ;; esac
+
+  # Exporter DEPUIS une copie blanchirait l'origine : le kit produit dirait
+  # « source = cette copie » et la vraie source disparaîtrait de la chaîne.
+  # Averti, pas refusé — ré-essaimer un kit depuis une installation existante
+  # reste un usage légitime, à condition de savoir ce qu'on propage.
+  if [ -f "$HERE/ENGINE.manifest" ]; then
+    echo "⚠ export DEPUIS une copie du moteur (règle 3)." >&2
+    echo "  source réelle : $(sed -n 's/^# source  *: *//p' "$HERE/ENGINE.manifest" | head -1)" >&2
+    echo "  Le kit produit héritera de CETTE copie, y compris de ses écarts éventuels." >&2
+  fi
 
   # Deux usages, un seul mode. Le marqueur d'une installation existante, c'est
   # le moteur ou le project.sh : les fichiers de campagne peuvent manquer sur
@@ -135,6 +192,10 @@ do_export() {   # $1 = dossier de destination
     printf '%s+g%s\n' "$ver" "$sha" > "$dest/VERSION"
     ver="$ver+g$sha"
   fi
+
+  # Le manifeste se pose EN DERNIER : il fige l'état des fichiers qu'on vient
+  # d'écrire, sha du moteur compris.
+  write_manifest "$dest" "$ver"
 
   for f in $CAMPAIGN_FILES; do [ -e "$dest/$f" ] && left="$left $f"; done
   [ -d "$dest/logs" ] && left="$left logs/"
