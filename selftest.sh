@@ -382,7 +382,7 @@ if [ "$FILTER" = "" ]; then
                    || ko "init-pubspec-departage-flutter-et-dart :$pub_ko"
 
   # Le dépôt polyglotte : init.sh doit VOIR la seconde pile dans un sous-dossier
-  # (à toute profondeur — un monorepo range ses applications sous apps/) et
+  # (à toute profondeur — un dépôt multi-piles range ses applications sous apps/) et
   # l'écrire dans le project.sh généré ET dans sa sortie.
   sd="$ROOT/poly-detect"; mkdir -p "$sd/harness" "$sd/apps/mobile/test"
   printf '{"name":"racine"}\n' > "$sd/package.json"
