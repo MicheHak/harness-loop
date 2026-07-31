@@ -106,8 +106,29 @@ cat harness/logs/.gitignore
   tort, et le garde-fou « aucun commit » devient **inerte**. Si des logs ont
   déjà été commités : `git rm -r --cached harness/logs`.
 
-**Preuve à donner** : les deux sorties ci-dessus, et la ligne de version
-affichée par `init.sh`.
+Une troisième, à faire au moment d'ajouter le harness à l'index : **les scripts
+doivent être exécutables pour git, pas seulement sur le disque.** `init.sh` pose
+le bit sur ce qu'il écrit, mais git ne le mémorise que si la plateforme le lui
+rapporte — sous Windows, où `core.filemode` vaut `false` par défaut, il ne le
+rapporte pas. Le premier commit enregistre alors les scripts en `100644`, et
+**tout clone ultérieur sous Linux ou macOS reçoit des scripts non
+exécutables** : `./harness/loop.sh` répond « Permission denied », et aucune
+commande de ce document ne fonctionne. La panne frappe celui qui clone, pas
+celui qui a commité — exactement comme celle des fins de ligne CRLF, que le
+`.gitattributes` du moteur règle déjà (un `.gitattributes` ne peut pas porter le
+bit d'exécution).
+
+`--chmod` écrit le mode **dans l'index**, indépendamment de la plateforme : la
+commande est donc la même, et sûre, sous Windows, macOS et Linux.
+
+```bash
+git add harness
+git update-index --chmod=+x harness/*.sh
+git ls-files -s harness | grep '\.sh$'
+```
+
+**Preuve à donner** : les trois sorties ci-dessus — la dernière doit afficher
+`100755` sur chaque `.sh` — et la ligne de version affichée par `init.sh`.
 
 ---
 
