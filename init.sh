@@ -124,7 +124,7 @@ write_manifest() {   # $1 = destination, $2 = version exportée
 # plutôt qu'une exclusion : une exclusion oublie le fichier qu'on vient
 # d'ajouter et laisse fuir une campagne ; une inclusion ne livre au pire qu'un
 # kit incomplet, et `loop.sh` le dit à la première seconde.
-ENGINE_FILES="loop.sh digest.py init.sh lint.sh fake-agent.sh selftest.sh monitor-test.js harness-monitor.html README.md PORTAGE.md VERSION"
+ENGINE_FILES="loop.sh digest.py init.sh lint.sh fake-agent.sh selftest.sh monitor-test.js harness-monitor.html README.md PORTAGE.md VERSION .gitattributes"
 ENGINE_DIRS="templates ci"
 # Jamais exportés : ils appartiennent à la CAMPAGNE du projet d'origine. Un kit
 # qui les embarque fait échouer le préflight du projet d'accueil sur un fichier
@@ -313,7 +313,7 @@ stack_defaults() {   # $1 = pile
   node)
     T_TEST='npm test --silent'
     T_BUILD=''
-    T_COLLECT="grep -rhoE '(^|[^a-zA-Z])(it|test)(\.[a-z]+)?[[:space:]]*\(' --include='*.test.*' --include='*.spec.*' --exclude-dir=node_modules ."
+    T_COLLECT="git grep -hoE '(^|[^a-zA-Z])(it|test)(\.[a-z]+)?[[:space:]]*\(' -- '*.test.*' '*.spec.*'"
     T_PATTERN='\('
     T_TESTPATHS='(^|/)(test|tests|__tests__|spec)/|\.(test|spec)\.[jt]sx?$'
     T_CODEPATHS='\.(js|jsx|ts|tsx|mjs|cjs|vue|svelte)$' ;;
@@ -327,7 +327,7 @@ stack_defaults() {   # $1 = pile
   go)
     T_TEST='go test ./...'
     T_BUILD='go build ./...'
-    T_COLLECT="grep -rhoE '^func (Test|Benchmark|Example)[A-Za-z0-9_]*' --include='*_test.go' ."
+    T_COLLECT="git grep -hoE '^func (Test|Benchmark|Example)[A-Za-z0-9_]*' -- '*_test.go'"
     T_PATTERN='^func '
     T_TESTPATHS='_test\.go$'
     T_CODEPATHS='\.go$' ;;
@@ -341,14 +341,14 @@ stack_defaults() {   # $1 = pile
   maven)
     T_TEST='mvn -q test'
     T_BUILD='mvn -q -DskipTests compile'
-    T_COLLECT="grep -rho '@Test' --include='*.java' src/test"
+    T_COLLECT="git grep -ho '@Test' -- 'src/test/*.java'"
     T_PATTERN='@Test'
     T_TESTPATHS='(^|/)src/test/'
     T_CODEPATHS='\.(java|kt)$' ;;
   gradle)
     T_TEST='./gradlew test'
     T_BUILD='./gradlew assemble'
-    T_COLLECT="grep -rho '@Test' --include='*.java' --include='*.kt' src/test"
+    T_COLLECT="git grep -ho '@Test' -- 'src/test/*.java' 'src/test/*.kt'"
     T_PATTERN='@Test'
     T_TESTPATHS='(^|/)src/test/'
     T_CODEPATHS='\.(java|kt)$' ;;
@@ -358,14 +358,14 @@ stack_defaults() {   # $1 = pile
   flutter)
     T_TEST='flutter test'
     T_BUILD='flutter analyze'
-    T_COLLECT="grep -rhoE '(^|[^a-zA-Z])(test|testWidgets)[[:space:]]*\(' --include='*_test.dart' ."
+    T_COLLECT="git grep -hoE '(^|[^a-zA-Z])(test|testWidgets)[[:space:]]*\(' -- '*_test.dart'"
     T_PATTERN='\('
     T_TESTPATHS='(^|/)test/|_test\.dart$'
     T_CODEPATHS='\.dart$' ;;
   dart)
     T_TEST='dart test'
     T_BUILD='dart analyze'
-    T_COLLECT="grep -rhoE '(^|[^a-zA-Z])(test|testWidgets)[[:space:]]*\(' --include='*_test.dart' ."
+    T_COLLECT="git grep -hoE '(^|[^a-zA-Z])(test|testWidgets)[[:space:]]*\(' -- '*_test.dart'"
     T_PATTERN='\('
     T_TESTPATHS='(^|/)test/|_test\.dart$'
     T_CODEPATHS='\.dart$' ;;
@@ -378,7 +378,7 @@ stack_defaults() {   # $1 = pile
   php)
     T_TEST='vendor/bin/phpunit'
     T_BUILD=''
-    T_COLLECT="grep -rhoE '(function[[:space:]]+test[A-Za-z0-9_]*[[:space:]]*\(|#\[Test\])' --include='*Test.php' --exclude-dir=vendor ."
+    T_COLLECT="git grep -hoE '(function[[:space:]]+test[A-Za-z0-9_]*[[:space:]]*\(|#\[Test\])' -- '*Test.php'"
     T_PATTERN='(function|#\[Test\])'
     T_TESTPATHS='(^|/)tests?/|Test\.php$'
     T_CODEPATHS='\.php$' ;;
@@ -446,7 +446,21 @@ sig_stack() {   # $1 = chemin d'un fichier-signature → nom de pile
   esac
 }
 
-P2=""; S2=""; SIBLINGS=""; SIB_N=0; SEEN_DIRS=""
+# Un candidat n'est retenu que s'il porte VRAIMENT des fichiers de test pour sa
+# pile. Sans ce filtre, tout projet Flutter propose `android/app` (gradle) —
+# présent dans CHAQUE application Flutter, et dépourvu de `src/test/`. Mesuré
+# sur un portage réel : `android/app` retenu, `functions/` et ses 59 tests
+# mocha ignorés, et le TEST_CMD proposé aurait compté 0 test tout en laissant
+# la moitié du dépôt hors surveillance.
+has_tests_for() {   # $1 = dossier, $2 = pile → 0 si des fichiers de test y vivent
+  local re; re="$(stack_defaults "$2"; printf '%s' "$T_TESTPATHS")"
+  [ -n "$re" ] || return 1
+  git ls-files -- "$1" 2>/dev/null | grep -qE "$re"
+}
+
+# TOUTES les piles secondaires, pas seulement la première : un dépôt en héberge
+# couramment plusieurs, et n'en annoncer qu'une laisse les autres invisibles.
+SECOND=""; SEC_N=0; REJECTED=""; SIBLINGS=""; SIB_N=0; SEEN_DIRS=""
 _sigs="$(sub_signatures)"
 _oldifs="$IFS"; IFS='
 '
@@ -459,48 +473,80 @@ for _sig in $_sigs; do
   if [ "$_s" = "$STACK" ]; then
     SIB_N=$((SIB_N + 1))
     [ "$SIB_N" -le 6 ] && SIBLINGS="$SIBLINGS $_d"
-  elif [ -z "$P2" ]; then
-    P2="$_d"; S2="$_s"
+  elif has_tests_for "$_d" "$_s"; then
+    SEC_N=$((SEC_N + 1))
+    SECOND="$SECOND$_d $_s
+"
+  else
+    REJECTED="$REJECTED $_d($_s)"
   fi
 done
 IFS="$_oldifs"
+# Compatibilité de lecture : la PREMIÈRE pile secondaire sert d'exemple chiffré.
+P2="$(printf '%s' "$SECOND" | head -1 | cut -d' ' -f1)"
+S2="$(printf '%s' "$SECOND" | head -1 | cut -d' ' -f2)"
 
-# Les réglages de la seconde pile, sans écraser ceux de la première : un
+# Les réglages d'une pile secondaire, sans écraser ceux de la première : un
 # sous-shell par valeur, c'est deux forks et zéro effet de bord.
-S_TEST=""; S_COLLECT=""; S_COLLECT2=""; S_TESTPATHS=""; S_CODEPATHS=""
-if [ -n "$P2" ]; then
-  S_TEST="$(stack_defaults "$S2"; printf '%s' "$T_TEST")"
-  S_COLLECT="$(stack_defaults "$S2"; printf '%s' "$T_COLLECT")"
-  S_TESTPATHS="$(stack_defaults "$S2"; printf '%s' "$T_TESTPATHS")"
-  S_CODEPATHS="$(stack_defaults "$S2"; printf '%s' "$T_CODEPATHS")"
-  # `<collect 2>` doit chercher DANS le sous-dossier. Une collecte par grep se
-  # recible en changeant sa racine (le `.` final) ; une collecte qui lance un
-  # outil doit être jouée depuis là, d'où le `cd` en sous-shell — qui ne
-  # déplace pas le shell de la boucle.
-  case "$S_COLLECT" in
-    *" .") S_COLLECT2="${S_COLLECT% .} $P2" ;;
-    "")    S_COLLECT2="" ;;
-    *)     S_COLLECT2="( cd $P2 && $S_COLLECT )" ;;
-  esac
-fi
+# `<collect 2>` doit chercher DANS le sous-dossier — d'où le `cd` en sous-shell,
+# qui ne déplace pas le shell de la boucle (et `git grep` lancé d'un
+# sous-dossier limite d'office sa recherche à ce sous-arbre).
+sec_test()    { stack_defaults "$2"; printf '( cd %s && %s )' "$1" "$T_TEST"; }
+sec_collect() { stack_defaults "$2"
+                [ -n "$T_COLLECT" ] || return 0
+                printf '( cd %s && %s )' "$1" "$T_COLLECT"; }
+sec_paths()   { stack_defaults "$2"; printf '%s' "$T_TESTPATHS"; }
+sec_code()    { stack_defaults "$2"; printf '%s' "$T_CODEPATHS"; }
+
+# Les commandes composées, TOUTES piles secondaires chaînées.
+compose_test() {    local d s; printf '%s' "$T_TEST"
+  while read -r d s; do [ -n "$d" ] && printf ' && %s' "$(sec_test "$d" "$s")"; done <<COMPOSE
+$SECOND
+COMPOSE
+}
+compose_collect() { local d s; printf '{ %s' "$T_COLLECT"
+  while read -r d s; do [ -n "$d" ] && printf ' ; %s' "$(sec_collect "$d" "$s")"; done <<COMPOSE
+$SECOND
+COMPOSE
+  printf ' ; }'; }
+compose_re() {      local d s; printf '%s' "$1"
+  while read -r d s; do
+    [ -n "$d" ] || continue
+    if [ "$2" = paths ]; then printf '|%s' "$(sec_paths "$d" "$s")"
+    else printf '|%s' "$(sec_code "$d" "$s")"; fi
+  done <<COMPOSE
+$SECOND
+COMPOSE
+}
 
 # Le même bloc, à deux destinations : commenté dans le project.sh généré (où on
 # le relit au moment de régler), et brut dans la sortie finale (où on le lit
 # tout de suite). Un avertissement qui n'existe qu'à l'écran défile et se perd.
 poly_block() {   # $1 = préfixe de ligne (« # » pour project.sh, vide pour l'écran)
-  local p="$1"
-  [ -n "$P2" ] || [ "$SIB_N" -gt 0 ] || return 0
-  if [ -n "$P2" ]; then
-    printf '%s⚠ seconde pile détectée : %s (%s). TEST_CMD ne couvre QUE la pile\n' "$p" "$P2" "$S2"
-    printf "%s  principale. Composer, sinon un tour peut casser l'autre suite sans que la\n" "$p"
-    printf '%s  boucle le voie :\n' "$p"
-    printf '%s    TEST_CMD="%s && ( cd %s && %s )"\n' "$p" "$T_TEST" "$P2" "$S_TEST"
-    printf '%s    COLLECT_CMD="{ %s ; %s ; }"\n' "$p" "$T_COLLECT" "$S_COLLECT2"
-    printf '%s  et étendre TEST_PATHS_RE / CODE_PATHS_RE aux deux arborescences :\n' "$p"
-    printf '%s    TEST_PATHS_RE="%s|%s"\n' "$p" "$T_TESTPATHS" "$S_TESTPATHS"
-    printf '%s    CODE_PATHS_RE="%s|%s"\n' "$p" "$T_CODEPATHS" "$S_CODEPATHS"
-    printf '%s  ⚠ COLLECT_PATTERN doit retenir UNE ligne par test des DEUX sorties : le\n' "$p"
-    printf '%s    compte annoncé par `./%s/loop.sh --check` doit être la SOMME des deux.\n' "$p" "$H"
+  local p="$1" d s
+  [ "$SEC_N" -gt 0 ] || [ "$SIB_N" -gt 0 ] || [ -n "$REJECTED" ] || return 0
+  if [ "$SEC_N" -gt 0 ]; then
+    printf '%s⚠ %d pile(s) SECONDAIRE(S) détectée(s). TEST_CMD ne couvre QUE la pile\n' "$p" "$SEC_N"
+    printf "%s  principale (%s). Composer, sinon un tour peut casser l'autre suite sans\n" "$p" "$STACK"
+    printf '%s  que la boucle le voie :\n' "$p"
+    while read -r d s; do
+      [ -n "$d" ] && printf '%s      · %s (%s)\n' "$p" "$d" "$s"
+    done <<POLY
+$SECOND
+POLY
+    printf '%s    TEST_CMD="%s"\n' "$p" "$(compose_test)"
+    printf '%s    COLLECT_CMD="%s"\n' "$p" "$(compose_collect)"
+    printf '%s  et étendre TEST_PATHS_RE / CODE_PATHS_RE à toutes les arborescences :\n' "$p"
+    printf '%s    TEST_PATHS_RE="%s"\n' "$p" "$(compose_re "$T_TESTPATHS" paths)"
+    printf '%s    CODE_PATHS_RE="%s"\n' "$p" "$(compose_re "$T_CODEPATHS" code)"
+    printf '%s  ⚠ COLLECT_PATTERN doit retenir UNE ligne par test de CHAQUE sortie : le\n' "$p"
+    printf '%s    compte annoncé par `./%s/loop.sh --check` doit être leur SOMME.\n' "$p" "$H"
+  fi
+  # Une candidate écartée se DIT : le silence ferait croire qu'elle n'existe
+  # pas, alors qu'on a décidé pour l'humain qu'elle ne comptait pas.
+  if [ -n "$REJECTED" ]; then
+    printf '%s· signature(s) ignorée(s), aucun fichier de test trouvé :%s\n' "$p" "$REJECTED"
+    printf '%s  (normal pour android/ ou ios/ d'"'"'une application ; à vérifier sinon)\n' "$p"
   fi
   if [ "$SIB_N" -gt 0 ]; then
     printf '%s⚠ %d autre(s) racine(s) « %s » sous la racine :%s%s\n' \

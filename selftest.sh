@@ -335,10 +335,10 @@ if [ "$FILTER" = "" ]; then
     # le bug de guillemets rendant le compteur faux pour node, go, maven, gradle.
     canari=""
     case "$s" in
-      node)         canari="include='\*\.test\.\*'" ;;
-      go)           canari="include='\*_test\.go'" ;;
-      flutter|dart) canari="include='\*_test\.dart'" ;;
-      php)          canari="include='\*Test\.php' --exclude-dir=vendor" ;;
+      node)         canari="git grep .* '\*\.test\.\*' '\*\.spec\.\*'" ;;
+      go)           canari="git grep .* '\*_test\.go'" ;;
+      flutter|dart) canari="git grep .* '\*_test\.dart'" ;;
+      php)          canari="git grep .* '\*Test\.php'" ;;
       maven|gradle) canari="'@Test'" ;;
     esac
     if [ -n "$canari" ] && ! printf '%s' "$read_back" | grep -q "$canari"; then
@@ -384,22 +384,47 @@ if [ "$FILTER" = "" ]; then
   # Le dépôt polyglotte : init.sh doit VOIR la seconde pile dans un sous-dossier
   # (à toute profondeur — un monorepo range ses applications sous apps/) et
   # l'écrire dans le project.sh généré ET dans sa sortie.
-  sd="$ROOT/poly-detect"; mkdir -p "$sd/harness" "$sd/apps/mobile"
+  sd="$ROOT/poly-detect"; mkdir -p "$sd/harness" "$sd/apps/mobile/test"
   printf '{"name":"racine"}\n' > "$sd/package.json"
   printf 'name: mobile\ndependencies:\n  flutter:\n    sdk: flutter\n' > "$sd/apps/mobile/pubspec.yaml"
+  printf "void main() { test('x', () {}); }\n" > "$sd/apps/mobile/test/x_test.dart"
   ( cd "$sd" && git init -q . && git config user.email b@h.l && git config user.name B \
       && git add -A >/dev/null 2>&1 && cp -r "$HERE/templates" harness/ \
       && cp "$HERE/init.sh" harness/ && bash harness/init.sh >"$sd.out" 2>&1 )
-  if ! grep -q 'seconde pile détectée : apps/mobile (flutter)' "$sd/harness/project.sh"; then
+  if ! grep -q '· apps/mobile (flutter)' "$sd/harness/project.sh"; then
     ko "init-signale-la-seconde-pile : absente du project.sh généré"
     grep -i 'pile' "$sd/harness/project.sh" | head -3 | sed 's/^/      /'
-  elif ! grep -q 'seconde pile détectée : apps/mobile (flutter)' "$sd.out"; then
+  elif ! grep -q '· apps/mobile (flutter)' "$sd.out"; then
     ko "init-signale-la-seconde-pile : absente de la sortie finale"
   elif ! grep -q 'flutter test' "$sd/harness/project.sh"; then
     ko "init-signale-la-seconde-pile : la composition proposée ne cite pas la suite 2"
   else
     ok "init-signale-la-seconde-pile (apps/mobile, à deux niveaux de profondeur)"
   fi
+
+  # ── Le dépôt du rapport de portage : une application Flutter réelle ────────
+  # CHAQUE projet Flutter porte un `android/app/build.gradle` — signature gradle
+  # sans le moindre `src/test/`. Mesuré sur un portage réel : c'est LUI qui
+  # était retenu comme « seconde pile », pendant que `functions/` et ses tests
+  # mocha passaient inaperçus. Le TEST_CMD proposé aurait compté 0 test et
+  # laissé la moitié du dépôt hors surveillance.
+  sd="$ROOT/poly-flutter-reel"; mkdir -p "$sd/harness" "$sd/test" "$sd/android/app" "$sd/functions/test"
+  printf 'name: appli\ndependencies:\n  flutter:\n    sdk: flutter\n' > "$sd/pubspec.yaml"
+  printf "void main() { test('a', () {}); testWidgets('b', (t) async {}); }\n" > "$sd/test/x_test.dart"
+  printf 'android { compileSdk 34 }\n' > "$sd/android/app/build.gradle"
+  printf '{"name":"functions","scripts":{"test":"mocha"}}\n' > "$sd/functions/package.json"
+  printf "it('repond 200', () => {});\nit('refuse un jeton', () => {});\n" > "$sd/functions/test/api.test.ts"
+  ( cd "$sd" && git init -q . && git config user.email b@h.l && git config user.name B \
+      && git add -A >/dev/null 2>&1 && cp -r "$HERE/templates" harness/ \
+      && cp "$HERE/init.sh" harness/ && bash harness/init.sh >"$sd.out" 2>&1 )
+  poly_ko=""
+  grep -q '· functions (node)' "$sd.out"      || poly_ko="$poly_ko functions-non-signale"
+  grep -q '· android/app (gradle)' "$sd.out"  && poly_ko="$poly_ko android-retenu-a-tort"
+  grep -q 'android/app(gradle)' "$sd.out"     || poly_ko="$poly_ko android-ecarte-en-silence"
+  grep -q 'npm test' "$sd.out"                || poly_ko="$poly_ko composition-sans-la-suite-2"
+  [ -z "$poly_ko" ] \
+    && ok "init-ecarte-une-pile-sans-tests (android/app ignoré, functions retenu)" \
+    || { ko "init-ecarte-une-pile-sans-tests :$poly_ko"; grep -iE 'pile|ignor' "$sd.out" | head -5 | sed 's/^/      /'; }
 fi
 
 # ── `--export` ── deux usages, un seul mode. Le portage qui a coûté une

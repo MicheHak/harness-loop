@@ -477,7 +477,9 @@ preflight() {
     # main pour armer une campagne, alors que le préflight venait de le mesurer.
     local tc
     tc="$(test_count)" || die "tests injouables : « $COLLECT_CMD » (application encore lancée ? build cassé ?)"
-    say "  $tc test(s) découvert(s) — le compte de départ d'une nouvelle campagne"
+    say "  $tc test(s) découvert(s) — comptage STATIQUE (COLLECT_CMD + COLLECT_PATTERN) ;"
+    say "    un runner peut en exécuter davantage (cas paramétrés). Seule sa STABILITÉ"
+    say "    compte : c'est le point de départ du garde-fou « le compte ne baisse jamais »."
   fi
   # Comme pour COLLECT_CMD : un capteur coupé doit se dire au démarrage.
   [ "$CONTEXT_BUDGET" -gt 0 ] 2>/dev/null \
@@ -559,7 +561,7 @@ say "  modèle : ${MODEL:-défaut du CLI} · plafond agent : $AGENT_MAX_TURNS to
 if awk -v m="$MAX_COST" 'BEGIN{exit !(m+0>0)}'; then
   say "  plafond de coût : $MAX_COST \$ (MAX_COST)"
 else
-  say "  plafond de coût : aucun (MAX_COST non fixé)"
+  say "⚠ aucun plafond de coût (MAX_COST=0) — la facture n'est pas bornée"
 fi
 
 # Un compte à 0 rend le garde-fou « tests supprimés » inerte : il faut le dire.
