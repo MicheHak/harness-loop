@@ -440,6 +440,20 @@ if [ "$FILTER" = "" ] || case "export" in *"$FILTER"*) true ;; *) false ;; esac;
     ko "export-bits-executables : loop.sh ou selftest.sh non exécutable dans le kit"
   fi
 
+  # Un chemin d'export RELATIF doit se résoudre depuis le dossier où la
+  # commande a été TAPÉE. `init.sh` fait `cd` vers la racine de SON dépôt au
+  # démarrage : sans précaution, `--export kit` lancé d'ailleurs range le kit
+  # à côté du harness source, et la copie suivante échoue sur un dossier
+  # absent. Mesuré en portant le moteur depuis un vault cloné.
+  rel="$ROOT/export-relatif"; mkdir -p "$rel"
+  ( cd "$rel" && bash "$HERE/init.sh" --export kit >/dev/null 2>&1 )
+  if [ -f "$rel/kit/loop.sh" ]; then
+    ok "export-chemin-relatif-depuis-le-dossier-courant"
+  else
+    ko "export-chemin-relatif-depuis-le-dossier-courant : kit introuvable dans $rel/kit"
+    printf '      (parti dans %s ?)\n' "$(cd "$HERE/.." && pwd)/kit"
+  fi
+
   # `shift 2` sur une option privée de sa valeur ÉCHOUE sans faire sortir le
   # script (pas de `set -e`) : `$#` ne bouge plus et la boucle d'options tourne
   # à l'infini. Mesuré : `./init.sh --export` seul figeait le terminal, sans un

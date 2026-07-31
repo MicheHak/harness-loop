@@ -28,6 +28,11 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)" || exit 1
 H="$(basename "$HERE")"
+# Le dossier depuis lequel la commande a été TAPÉE. Le `cd` ci-dessous le perd,
+# et un `--export kit` relatif atterrirait alors à côté de la racine du dépôt
+# du harness au lieu du dossier courant — mesuré : le kit partait se ranger
+# dans le dépôt source, et la copie suivante échouait sur un dossier absent.
+INVOKED_FROM="$PWD"
 cd "$HERE/.." || exit 1
 
 die()  { echo "❌ $1" >&2; exit "${2:-1}"; }
@@ -83,6 +88,12 @@ CAMPAIGN_FILES="SPEC.md TODO.md PROGRESS.md DECISIONS.md BUGS.md CLAUDE.md promp
 do_export() {   # $1 = dossier de destination
   local dest="$1" mode f d ver sha copied="" left="" n=0
   [ -n "$dest" ] || die "--export attend un dossier : ./$H/init.sh --export ../harness-kit"
+  # Un chemin RELATIF se résout depuis le dossier où la commande a été tapée —
+  # pas depuis la racine du dépôt, où le `cd` du démarrage nous a menés.
+  case "$dest" in
+    /*|[A-Za-z]:[\\/]*|~*) ;;                    # déjà absolu (POSIX ou Windows)
+    *) dest="$INVOKED_FROM/$dest" ;;
+  esac
   mkdir -p "$dest" 2>/dev/null || die "impossible de créer « $dest »"
   dest="$(cd "$dest" && pwd)" || die "« $1 » inaccessible"
   [ "$dest" != "$HERE" ] || die "--export vers le harness lui-même : choisir un AUTRE dossier"
