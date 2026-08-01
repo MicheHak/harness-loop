@@ -160,6 +160,8 @@
   .bar.c{background:var(--info);opacity:.75}
   .bar.retry{background-image:repeating-linear-gradient(45deg,rgba(11,14,20,.55) 0 2px,transparent 2px 4px)}
   .bar.live{background:var(--warn);animation:breathe 2s ease-in-out infinite}
+  .bar.ghost{background:var(--faint);opacity:.22}
+  .ribbon:hover .bar.ghost{opacity:.15} .ribbon .bar.ghost:hover{opacity:.6}
   @keyframes breathe{50%{opacity:.45}}
 
   .flow-wrap{padding:22px 22px 0}
@@ -174,6 +176,15 @@
   .flow-legend{display:flex;gap:16px;flex-wrap:wrap;margin-top:9px;font-family:var(--mono);
                font-size:9px;letter-spacing:.13em;text-transform:uppercase;color:var(--faint)}
   .flow-legend i{display:inline-block;width:7px;height:7px;border-radius:2px;margin-right:5px;vertical-align:0}
+  /* Témoin d'activité : ambre = un outil tourne, gris = le modèle compose.
+     Même couleur que le segment `.now` du flux — c'est la même information. */
+  .flow-live{display:inline-flex;align-items:center;gap:7px;color:var(--warn)}
+  .flow-live.think{color:var(--dim)}
+  .flow-live b{display:inline-flex;gap:3px}
+  .flow-live b i{width:4px;height:4px;border-radius:50%;background:currentColor;animation:ld 1.2s ease-in-out infinite}
+  .flow-live b i:nth-child(2){animation-delay:.2s}
+  .flow-live b i:nth-child(3){animation-delay:.4s}
+  @keyframes ld{0%,100%{opacity:.2}50%{opacity:1}}
 
   /* ── onglets ──────────────────────────────────────────────────────────── */
   /* Cinq panneaux en grille, c'était cinq boîtes qui défilaient chacune dans
@@ -211,8 +222,13 @@
                      border:1px solid var(--line-soft);border-radius:4px;margin-bottom:0}
   .col.shut .colname .n{color:var(--ok)}
   .cards{display:flex;flex-direction:column;gap:8px}
-  .task{background:var(--raised);border:1px solid var(--line-soft);border-left:2px solid var(--line);
+  .task{position:relative;background:var(--raised);border:1px solid var(--line-soft);border-left:2px solid var(--line);
         border-radius:4px;padding:9px 11px}
+  /* Bilan par tâche, lu dans PROGRESS.md : ✓ = entrée de journal avec tests
+     verts, ⚠ = cochée sans entrée (sauvetage ?) ou sans bilan vert. */
+  .tmark{position:absolute;top:8px;right:10px;font-size:11px;line-height:1;cursor:help}
+  .tmark.ok{color:var(--ok)} .tmark.warn{color:var(--warn)}
+  .task.done:has(.tmark.warn){opacity:.75}
   .task.cur{border-left-color:var(--warn);background:rgba(217,164,65,.05)}
   /* Bordure qui tourne autour de la tâche RÉELLEMENT en cours (`.now` = la
      première non cochée du TODO entier, pas de chaque lot), et seulement quand
@@ -329,14 +345,18 @@
 </header>
 
 <div class="ribbons">
-  <div class="lbl"><span>durée par tour · rayé = reprise · ambre = max_turns</span><span id="rib-note"></span></div>
+  <div class="lbl"><span>durée par tour · rayé = reprise · ambre = max_turns · gris = prévisionnel</span><span id="rib-note"></span></div>
   <div class="ribbon dur" id="rib-dur"></div>
   <div class="lbl" style="margin-top:6px"><span>coût par tour ($)</span><span id="rib-cost-note"></span></div>
   <div class="ribbon cost" id="rib-cost"></div>
 </div>
 
 <div class="flow-wrap">
-  <div class="lbl"><span>flux du tour en cours · largeur = temps passé</span><span id="flow-note"></span></div>
+  <div class="lbl"><span>flux du tour en cours · largeur = temps passé</span>
+    <span style="display:inline-flex;gap:14px;align-items:center">
+      <span class="flow-live" id="flow-live" hidden><b><i></i><i></i><i></i></b><span id="flow-live-txt"></span></span>
+      <span id="flow-note"></span>
+    </span></div>
   <div class="flow" id="flow"></div>
   <div class="flow-legend">
     <span><i style="background:var(--ok)"></i>étape ok</span>
@@ -465,7 +485,10 @@ async function conditionalGet(path){
   if (!r.ok) throw new Error(path + ' → ' + r.status);
   const lm = r.headers.get('Last-Modified');
   if (lm) S.mtimes[path] = lm;
-  return await r.text();
+  // Un checkout Windows (autocrlf) livre TODO.md et consorts en CRLF ; or les
+  // parseurs ancrent leurs regex sur `$` et `.` ne matche pas `\r` — un fichier
+  // CRLF rendait le board vide. On normalise à l'entrée, une fois pour toutes.
+  return (await r.text()).replace(/\r\n/g, '\n');
 }
 
 /* Date de dernière modification sans télécharger le corps. Sert à connaître
@@ -620,7 +643,7 @@ function costTrack(turns, plannedTurns, limit){
    et doit rester lisible hors ligne. Aire pleine = dépensé, trait pointillé =
    projection, trait rouge = plafond (dessiné SEULEMENT s'il est connu — une
    ligne de limite inventée serait pire que pas de ligne). */
-function costChartSvg(t){
+function costChartSvg(t, sessionCap){
   const W = 960, H = 340, L = 56, R = 18, T = 18, B = 36;
   const maxY = Math.max(t.limit, t.forecast, t.spent, 1) * 1.12;
   const maxX = Math.max(t.planned, t.real.length, 2);
@@ -646,9 +669,18 @@ function costChartSvg(t){
        <text x="${W-R}" y="${(py(t.limit)-7).toFixed(1)}" text-anchor="end" font-size="10"
              fill="var(--err)">plafond ${t.limit} $</text>`
     : `<text x="${L}" y="${T+12}" font-size="10" fill="var(--faint)">plafond non annoncé par la boucle</text>`;
+  /* Repère « fin de session » (MAX_TURNS) : quand la campagne estimée dépasse
+     la session en cours, la projection continue au-delà de ce trait — c'est le
+     budget des SESSIONS SUIVANTES qu'on lit à droite. */
+  const cap = sessionCap && sessionCap < maxX
+    ? `<line x1="${px(sessionCap).toFixed(1)}" y1="${T}" x2="${px(sessionCap).toFixed(1)}" y2="${H-B}"
+             stroke="var(--faint)" stroke-width="1" stroke-dasharray="2 4"/>
+       <text x="${(px(sessionCap)+4).toFixed(1)}" y="${T+12}" font-size="10"
+             fill="var(--faint)">fin de session T${sessionCap}</text>`
+    : '';
   return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet"
                style="width:100%;height:auto;display:block" role="img">
-    ${grid}${area}
+    ${grid}${area}${cap}
     <path d="${path(t.proj)}" fill="none" stroke="var(--warn)" stroke-width="1.5" stroke-dasharray="5 4"/>
     <path d="${path(t.real)}" fill="none" stroke="var(--info)" stroke-width="2"/>
     ${t.real.map(p => `<circle cx="${px(p.turn).toFixed(1)}" cy="${py(p.cost).toFixed(1)}" r="2.5"
@@ -686,9 +718,9 @@ function parseTodo(raw){
       // Trois écritures d'identifiant rencontrées, toutes légitimes :
       //   « A2 — texte »        lots nommés par lettre (campagne d'audit)
       //   « **[T1]** texte »    gabarit générique de templates/TODO.md
-      //   « [T1] texte »        même chose, sans gras
+      //   « [T1] texte »        même chose, sans gras — suffixe toléré ([B02-env])
       let id = '', text = body, m2;
-      if ((m2 = body.match(/^\*{0,2}\[([A-Za-z]{1,3}\d+[a-z]?)\]\*{0,2}\s*[—–:-]?\s*(.*)$/))){
+      if ((m2 = body.match(/^\*{0,2}\[([A-Za-z]{1,3}\d+[A-Za-z0-9-]*)\]\*{0,2}\s*[—–:-]?\s*(.*)$/))){
         id = m2[1]; text = m2[2];
       } else if ((m2 = body.match(/^\*{0,2}([A-Z]{1,3}\d+[a-z]?)\*{0,2}\s*[—–-]\s*(.*)$/))){
         id = m2[1]; text = m2[2];
@@ -725,6 +757,23 @@ function parseBugs(raw){
   }
   const clean = t => t.replace(/\*\*/g,'').replace(/`/g,'').replace(/\s+/g,' ').trim();
   return {todo: todo.filter(t=>!t.done).map(t=>clean(t.text)), found: found.map(t=>clean(t.text))};
+}
+
+/* ----------------------------------------------------------------------------
+   PROGRESS.md — le bilan PAR TÂCHE.
+   Une entrée par tour : « - **[B03]** description — tests : n/n verts — note ».
+   C'est la seule source qui relie une TÂCHE à son issue : turns.tsv parle en
+   tours, loop.log en sessions. Le board s'en sert pour poser ✓ ou ⚠ sur les
+   cartes cochées — une case cochée SANS entrée ici est précisément la
+   signature d'un sauvetage : commité par la boucle, jamais journalisé.
+--------------------------------------------------------------------------- */
+function parseProgress(raw){
+  const map = new Map();
+  for (const line of (raw || '').split('\n')){
+    const m = line.match(/^\s*-\s+\*{0,2}\[([A-Za-z]{1,3}\d+[A-Za-z0-9-]*)\]\*{0,2}\s*(.*\S)\s*$/);
+    if (m) map.set(m[1], m[2]);
+  }
+  return map;
 }
 
 /* ----------------------------------------------------------------------------
@@ -1119,22 +1168,51 @@ function render(){
   });
   if (!finished && liveSec != null)
     bars.push(`<div class="bar live" style="height:${4+Math.round(46*liveSec/maxSec)}px" title="T${turnNo} en cours · ${secs(liveSec)}"></div>`);
+
+  /* Prévisionnel : les tours restants ESTIMÉS, en gris, à droite du présent.
+     Le total ne vient pas de MAX_TURNS (plafond de la session, pas de la
+     campagne) mais du rythme OBSERVÉ : tâches cochées / tours joués — repli à
+     une tâche par tour tant que rien n'est coché. Hauteur = durée médiane :
+     c'est une estimation, elle doit se lire comme telle. */
+  const liveBar = !finished && liveSec != null ? 1 : 0;
+  const nowWidth = bars.length * 10;
+  const remain  = Math.max(0, allTasks.length - doneTasks);
+  const pace    = turns.length && doneTasks ? doneTasks / turns.length : 1;
+  const toGo    = remain ? Math.ceil(remain / pace) : 0;
+  const estTot  = turns.length + toGo;
+  const ghosts  = Math.min(150, Math.max(0, toGo - liveBar));
+  const ghostH  = 4 + Math.round(46 * (medDur || maxSec / 3) / maxSec);
+  for (let i = 1; i <= ghosts; i++)
+    bars.push(`<div class="bar ghost" style="height:${ghostH}px" title="T${turns.length + liveBar + i} estimé · ~${secs(medDur || 0)}"></div>`);
   $('rib-dur').innerHTML = bars.join('') || '<span class="pmeta" style="align-self:center">aucun tour</span>';
   $('rib-cost').innerHTML = turns.map(t =>
     `<div class="bar c" style="height:${2+Math.round(22*t.cost/maxCost)}px" title="T${t.turn} · ${t.cost.toFixed(2)}$"></div>`).join('');
-  $('rib-note').textContent = turns.length ? turns.length + ' tours' : '';
+  const pctTurn = estTot ? Math.round(100 * turns.length / estTot) : 0;
+  const pctTask = allTasks.length ? Math.round(100 * doneTasks / allTasks.length) : 0;
+  $('rib-note').textContent = !turns.length ? ''
+    : remain ? `${turns.length}/${estTot} tours (~${pctTurn} %) · ${doneTasks}/${allTasks.length} tâches (${pctTask} %)`
+             : `${turns.length} tours · ${doneTasks}/${allTasks.length} tâches (${pctTask} %)`;
   $('rib-cost-note').textContent = maxCost ? 'max ' + maxCost.toFixed(2) + ' $' : '';
-  [$('rib-dur'), $('rib-cost')].forEach(r => r.scrollLeft = r.scrollWidth);
+  $('rib-cost').scrollLeft = $('rib-cost').scrollWidth;
+  // Garder le PRÉSENT en vue : coller au bout, c'était juste avant les fantômes ;
+  // avec eux, ce serait montrer le futur et cacher le tour en cours.
+  $('rib-dur').scrollLeft = Math.max(0, nowWidth - $('rib-dur').clientWidth + 80);
 
   /* --- budget : dépensé, projeté, plafond -------------------------------- */
   // Le plafond ANNONCÉ par la boucle prime sur le repli de CONFIG : l'un est
   // mesuré sur la session en cours, l'autre est saisi à la main et peut dater.
-  const track = costTrack(turns, LL.cap || LL.planned || 0, LL.costCap || CONFIG.costCap || 0);
-  $('budget').innerHTML = costChartSvg(track);
+  // La projection vise la FIN DE CAMPAGNE (estTot, même estimé que le ruban :
+  // rythme observé tâches/tour), pas le MAX_TURNS de la session — la question
+  // du graphe est « combien pour finir tous les lots », et une campagne tient
+  // rarement en une session. Sans TODO lisible, repli sur le plafond de session.
+  const sessionCap = LL.cap || LL.planned || 0;
+  const track = costTrack(turns, remain ? estTot : sessionCap, LL.costCap || CONFIG.costCap || 0);
+  $('budget').innerHTML = costChartSvg(track, sessionCap);
   $('budget-meta').textContent = turns.length
     ? `${track.spent.toFixed(2)} $ sur ${turns.length} tour(s) · ${track.avg.toFixed(2)} $/tour · `
-      + `projection ${track.forecast.toFixed(2)} $ à ${track.planned} tours`
-      + (track.limit ? (track.over ? ` · DÉPASSE le plafond de ${(track.forecast - track.limit).toFixed(2)} $`
+      + (remain ? `~${track.forecast.toFixed(2)} $ pour finir les ${allTasks.length} tâches (~${track.planned} tours au rythme observé)`
+                : `projection ${track.forecast.toFixed(2)} $ à ${track.planned} tours`)
+      + (track.limit ? (track.over ? ` · la fin de campagne DÉPASSE le plafond de session de ${(track.forecast - track.limit).toFixed(2)} $`
                                    : ` · reste ${(track.limit - track.spent).toFixed(2)} $ sous le plafond`) : '')
     : 'aucun tour facturé dans cette campagne';
 
@@ -1148,18 +1226,35 @@ function render(){
   // affiché sur la carte `.now` SEULEMENT verrou posé et tour non fini — sans
   // ces gardes, on montrerait le modèle d'un tour passé comme s'il tournait.
   const nowModel = S.locked === true && !finished && L.model ? L.model : '';
+  /* ✓ / ⚠ par carte cochée, d'après PROGRESS.md (cf. parseProgress). Une tâche
+     non cochée ne porte rien : son sort n'est pas encore écrit. */
+  const prog = parseProgress(S.progress);
+  const greenEntry = e => !!e && /tests?\s*:[^—]*vert/i.test(e);
+  const taskWarn = t => t.done && !greenEntry(t.id ? prog.get(t.id) : null);
+  const mark = t => {
+    if (!t.done) return '';
+    const e = t.id ? prog.get(t.id) : null;
+    if (!e) return `<span class="tmark warn" title="Cochée SANS entrée dans PROGRESS.md — signature d'un sauvetage : la boucle a commité, personne n'a journalisé ni relu (ou tâche traitée à la main).">⚠</span>`;
+    return greenEntry(e)
+      ? `<span class="tmark ok" title="${esc(e.slice(0,300))}">✓</span>`
+      : `<span class="tmark warn" title="Entrée de journal sans bilan de tests vert : ${esc(e.slice(0,260))}">⚠</span>`;
+  };
   $('board').innerHTML = todo.lots.map(l => {
     const d = l.tasks.filter(t => t.done).length;
     const shut = d === l.tasks.length && !S.showDone;
     const short = l.name.replace(/^Lot\s+/,'').split('—')[0].trim();
-    if (shut) return `<div class="col shut"><div class="colname"><span>${esc(short)}</span><span class="n">✓${d}</span></div></div>`;
+    if (shut){
+      const w = l.tasks.filter(taskWarn).length;
+      return `<div class="col shut"><div class="colname"><span>${esc(short)}</span><span class="n">✓${d}</span>${w
+        ? `<span style="color:var(--warn)" title="${w} tâche(s) cochée(s) sans bilan vert dans PROGRESS.md — déplier pour voir">⚠${w}</span>` : ''}</div></div>`;
+    }
     // première tâche non cochée du lot = la tâche courante probable
     const curIdx = l.tasks.findIndex(t => !t.done);
     return `<div class="col">
       <div class="colname"><span>${esc(l.name.replace(/^Lot\s+/,''))}</span><span>${d}/${l.tasks.length}</span></div>
       <div class="cards">${l.tasks.map((t,i) => `
         <div class="task${t.done?' done':''}${i===curIdx?' cur':''}${t===nowTask?' now':''}">
-          ${t.id ? `<div class="tid">${esc(t.id)}</div>` : ''}
+          ${mark(t)}${t.id ? `<div class="tid">${esc(t.id)}</div>` : ''}
           ${t===nowTask && nowModel ? `<div class="tmodel" title="modèle du tour en cours (reçu init du flux)">⚙ ${esc(nowModel)}</div>` : ''}
           <div class="tt">${esc(t.text.slice(0,150))}${t.text.length>150?'…':''}</div>
         </div>`).join('')}</div></div>`;
@@ -1255,6 +1350,26 @@ function render(){
   $('flow-note').textContent = steps.length
     ? steps.length + ' étapes · ' + steps.filter(s => s.k === 'ko').length + ' en échec'
     : 'aucune étape';
+
+  /* Témoin d'activité. Entre deux lignes du flux, RIEN ne bouge à l'écran
+     alors que tout va bien — indiscernable d'un blocage. La DERNIÈRE ligne lue
+     qualifie l'attente : après un tool_use dont le résultat n'est pas revenu,
+     c'est l'outil qui tourne ; après tout le reste (résultat, réflexion,
+     message), c'est le modèle qui compose. Verrou posé et tour non fini
+     seulement — un témoin qui « travaille » sur une boucle arrêtée mentirait.
+     Au-delà de stallMin sans ligne neuve, il s'efface : le bandeau
+     « silencieux » prend le relais, et les deux ne doivent pas se contredire. */
+  const lastEv = L.rows[L.rows.length - 1];
+  const flowStale = !S.lastLineAt || (Date.now() - S.lastLineAt) / 60000 > CONFIG.stallMin;
+  if (S.locked === true && !finished && lastEv && !flowStale){
+    const wait = ' · ' + ago(S.lastLineAt);
+    const busyTool = lastEv.kind === 'tool';
+    $('flow-live-txt').textContent = busyTool
+      ? (lastEv.name || 'outil') + ' en cours' + wait
+      : "l'agent réfléchit" + wait;
+    $('flow-live').className = 'flow-live' + (busyTool ? '' : ' think');
+    $('flow-live').hidden = false;
+  } else $('flow-live').hidden = true;
 
   /* --- flux du tour en cours -------------------------------------------- */
   const stream = $('stream');
