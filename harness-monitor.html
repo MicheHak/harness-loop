@@ -239,6 +239,7 @@
   .task.done{opacity:.4}
   .task.done .tt{text-decoration:line-through;text-decoration-thickness:1px;color:var(--dim)}
   .tid{font-size:9.5px;font-weight:600;color:var(--faint);letter-spacing:.1em}
+  .tmodel{font-size:9.5px;font-weight:600;color:var(--warn);letter-spacing:.05em;margin-top:2px}
   .tt{font-size:12.5px;line-height:1.5;margin-top:4px;color:var(--fg)}
 
   /* ── flux ─────────────────────────────────────────────────────────────── */
@@ -1143,6 +1144,10 @@ function render(){
   // la suivante de chaque lot — utile pour lire le board, mais ce n'est pas
   // « en cours ».
   const nowTask = allTasks.find(t => !t.done) || null;
+  // Le modèle du tour en cours, lu sur le reçu `init` du flux de l'agent :
+  // affiché sur la carte `.now` SEULEMENT verrou posé et tour non fini — sans
+  // ces gardes, on montrerait le modèle d'un tour passé comme s'il tournait.
+  const nowModel = S.locked === true && !finished && L.model ? L.model : '';
   $('board').innerHTML = todo.lots.map(l => {
     const d = l.tasks.filter(t => t.done).length;
     const shut = d === l.tasks.length && !S.showDone;
@@ -1155,6 +1160,7 @@ function render(){
       <div class="cards">${l.tasks.map((t,i) => `
         <div class="task${t.done?' done':''}${i===curIdx?' cur':''}${t===nowTask?' now':''}">
           ${t.id ? `<div class="tid">${esc(t.id)}</div>` : ''}
+          ${t===nowTask && nowModel ? `<div class="tmodel" title="modèle du tour en cours (reçu init du flux)">⚙ ${esc(nowModel)}</div>` : ''}
           <div class="tt">${esc(t.text.slice(0,150))}${t.text.length>150?'…':''}</div>
         </div>`).join('')}</div></div>`;
   }).join('') || '<p class="pmeta" style="padding:6px 2px 10px">TODO.md non lu.</p>';
