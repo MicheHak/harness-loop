@@ -638,7 +638,9 @@ CONT
 
     digest "$base"
     cat "$base.log"
-    res="$(grep -m1 '^HARNESS_RESULT' "$base.log" 2>/dev/null | sed 's/^HARNESS_RESULT //' || true)"
+    # -a : un octet NUL dans le log (sortie d'outil binaire relayée par le
+    # flux) ferait répondre « Binary file … matches » — bilan et coût perdus.
+    res="$(grep -a -m1 '^HARNESS_RESULT' "$base.log" 2>/dev/null | sed 's/^HARNESS_RESULT //' || true)"
     say "ℹ tour $turn : code $rc, ${elapsed}s — ${res:-pas de ligne résultat}"
     printf '%s\t%s\t%s\t%ss\t%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "T$turn" "essai$attempt" \
         "$elapsed" "rc=$rc" "${res:-—}" >> "$H/logs/turns.tsv"
