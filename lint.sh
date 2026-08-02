@@ -228,6 +228,9 @@ if [ -f "$MANIFEST" ]; then
   fi
   drift=""
   while read -r want rel; do
+    # Manifeste possiblement en CRLF (checkout Windows) : sans ce strip, le `\r`
+    # colle au chemin et TOUT le moteur passe pour « (supprimé) » (cf. loop.sh).
+    rel="${rel%$'\r'}"
     case "$want" in ''|\#*) continue ;; esac
     [ -n "$rel" ] || continue
     if [ ! -f "$H/$rel" ]; then

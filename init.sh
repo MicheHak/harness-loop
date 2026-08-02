@@ -572,11 +572,15 @@ $POLY_TXT
 # Nom affiché dans la bannière de démarrage.
 PROJECT_NAME="\${PROJECT_NAME:-$PROJECT}"
 
-# Préfixe des messages de commit que la BOUCLE écrit elle-même (sauvetages).
+# Préfixe des messages de commit que la BOUCLE écrit elle-même (sauvetages) :
+# le message composé est « <préfixe>: <texte> ». ⚠ Il doit rester compatible
+# avec les hooks commit-msg du dépôt hôte — face à du conventional-commits,
+# choisir un préfixe de la forme \`chore(scope): harness\`.
 COMMIT_PREFIX="\${COMMIT_PREFIX:-harness}"
 
-# Commande jouée AVANT toute compilation (arrêter une application qui verrouille
-# ses propres fichiers, par exemple). \`true\` s'il n'y a rien à arrêter.
+# Commande jouée par la boucle AVANT CHAQUE vérification de la suite (arrêter
+# une application qui verrouille ses propres fichiers, par exemple).
+# Best-effort : son échec ne rougit rien. \`true\` s'il n'y a rien à arrêter.
 STOP_APP="\${STOP_APP:-true}"
 
 # ⚠ LE réglage vital : code de sortie 0 = tout vert. C'est ce qui vérifie CHAQUE
@@ -632,6 +636,17 @@ FINISH_HINT="\${FINISH_HINT:-}"
 # existe. \`die "message"\` refuse le démarrage. Facultative.
 # project_preflight() {
 #   command -v node >/dev/null || die "node introuvable"
+# }
+
+# Assainissement joué par la boucle AVANT CHAQUE vérification de la suite —
+# appelée si elle existe, best-effort (son échec ne rougit rien). C'est ici
+# qu'on tue les résidus d'environnement qui fabriquent de FAUX ROUGES :
+# workers de test zombies qui verrouillent un fichier, serveur de dev resté
+# vivant sur le port de l'application. Vécu : trois arrêts injustifiés et un
+# COMPLETE légitime rejeté, uniquement à cause de ces deux causes.
+# project_preverify() {
+#   pkill -f "mon-runner-de-tests" 2>/dev/null
+#   true
 # }
 
 # ⚠ Refus nominal des outils. Avec --dangerously-skip-permissions, la denylist

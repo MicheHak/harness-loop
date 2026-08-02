@@ -14,3 +14,9 @@
 # le kit — un projet d'accueil sans `.gitattributes` le repayait intégralement.
 *.sh  text eol=lf
 *.py  text eol=lf
+
+# Le manifeste de la règle 3 aussi : rendu en CRLF par un checkout Windows du
+# dépôt d'ACCUEIL, ses chemins gardaient un `\r` résiduel et tout le moteur
+# passait pour « (supprimé) » au préflight (faux positif intégral, 02/08).
+# loop.sh et lint.sh strippent désormais le `\r` — ceinture ET bretelles.
+ENGINE.manifest text eol=lf

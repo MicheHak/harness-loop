@@ -167,6 +167,12 @@ case "$scenario" in
     echo COMPLETE > harness/status.txt
     git add -A >/dev/null 2>&1 && git commit -q -m "faux agent : COMPLETE menteur" >/dev/null 2>&1
     result success false 0.15 ;;
+  complete-costly)   # finit la campagne ET crève le plafond dans le MÊME tour :
+    # la certification (gratuite) doit passer AVANT l'arrêt code 10.
+    tick_all
+    echo COMPLETE > harness/status.txt
+    git add -A >/dev/null 2>&1 && git commit -q -m "faux agent : campagne terminée, tour cher" >/dev/null 2>&1
+    result success false 25.00 ;;
 
   # ── Incidents ──
   costly)

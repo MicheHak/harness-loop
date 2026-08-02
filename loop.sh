@@ -43,7 +43,7 @@
 #  10 plafond de coût atteint (MAX_COST) — arrêt propre, rien de perdu
 #  11 deux tours de suite laissent la suite de tests rouge (régression commitée)
 # Usage (depuis la racine ou n'importe où) :
-#   ./harness/loop.sh [--check | --reset | --rescue | --init]
+#   ./harness/loop.sh [--check | --reset | --rescue | --archive-done | --init]
 # Exemples : MODEL=opus ./harness/loop.sh    MAX_TURNS=10 ./harness/loop.sh
 #
 # L'agent tourne en --dangerously-skip-permissions : la seule barrière réelle
@@ -145,6 +145,8 @@ AGENT_CONTINUE_MAX="${AGENT_CONTINUE_MAX:-2}"
 # 36 tâches restantes se chiffrent donc en centaines de dollars — de quoi
 # vouloir borner une session lancée avant d'aller dormir.
 MAX_COST="${MAX_COST:-0}"
+# Rejeux d'une vérification ROUGE avant de la compter (cf. verify_suite).
+VERIFY_RETRIES="${VERIFY_RETRIES:-1}"
 # Capteur de contexte : poids (octets) du chemin de lecture OBLIGATOIRE d'un
 # tour — consigne, campagne relue (SPEC/PROGRESS/TODO), CLAUDE.md auto-chargés.
 # Chaque tour le repaie intégralement : quand les journaux enflent, les tours
@@ -254,7 +256,7 @@ harness_version() {
 MANIFEST="$HERE/ENGINE.manifest"
 engine_origin() {   # $1 = source | remote | version
   [ -f "$MANIFEST" ] || return 0
-  sed -n "s/^# $1  *: *//p" "$MANIFEST" | head -1
+  sed -n "s/^# $1  *: *//p" "$MANIFEST" | head -1 | tr -d '\r'
 }
 # Empreinte NORMALISÉE (`\r` retirés) : sinon un clone Windows en autocrlf
 # ferait crier l'alerte sur des fichiers que personne n'a touchés.
@@ -262,6 +264,13 @@ engine_drift() {    # une ligne par fichier du moteur qui a divergé
   [ -f "$MANIFEST" ] || return 0
   local want rel
   while read -r want rel; do
+    # Le MANIFESTE lui-même peut être en CRLF (checkout Windows en autocrlf,
+    # tant que le .gitattributes du kit ne le couvrait pas) : le `\r` résiduel
+    # colle au chemin, `test -f` échoue, et TOUT le moteur était annoncé
+    # « (supprimé) » — faux positif intégral, vécu le 02/08. On normalise le
+    # contenu des fichiers depuis toujours ; il fallait aussi normaliser les
+    # lignes du manifeste.
+    rel="${rel%$'\r'}"
     case "$want" in ''|\#*) continue ;; esac
     [ -n "$rel" ] || continue
     if [ ! -f "$HERE/$rel" ]; then printf '%s(supprimé) ' "$rel"
@@ -282,7 +291,39 @@ say_engine_drift() {   # $1 = liste des fichiers, $2 = contexte
   say "       bash <source>/init.sh --export \"\$PWD/$H\""
 }
 
-tests_pass()  { bash -c "$TEST_CMD" >/dev/null 2>&1; }
+# La vérification joue d'abord les crochets du PROJET : `STOP_APP` (arrêter ce
+# qui verrouille des fichiers — documenté depuis toujours dans project.sh mais
+# jamais invoqué par la boucle, défaut vécu en campagne), puis
+# `project_preverify` si project.sh la déclare (tuer des workers zombies,
+# vérifier qu'aucun serveur de dev ne tourne : les deux ont produit de FAUX
+# ROUGES qui ont coûté des tours et fait rejeter un COMPLETE légitime).
+# Best-effort : un crochet qui échoue ne rougit pas la suite.
+tests_pass()  {
+  bash -c "${STOP_APP:-true}" >/dev/null 2>&1
+  if type project_preverify >/dev/null 2>&1; then project_preverify >/dev/null 2>&1; fi
+  bash -c "$TEST_CMD" >/dev/null 2>&1
+}
+# Une suite rouge se REJOUE avant de compter : un flake (worker zombie, verrou
+# résiduel, port occupé) ne survit pas à deux runs, une vraie régression échoue
+# les deux. `VERIFY_RETRIES=0` restaure l'ancien comportement. Le « rouge au
+# 1er run, vert au rejeu » est un signal de santé de la suite : dit en clair et
+# noté dans turns.tsv (tag FLAKE), jamais avalé — c'était un contournement
+# écrit à la main dans chaque TEST_CMD, et 3 arrêts injustifiés avant lui.
+verify_suite() {   # $1 = contexte (tour N, sauvetage, complete)
+  tests_pass && return 0
+  local i=1
+  while [ "$i" -le "${VERIFY_RETRIES:-1}" ]; do
+    say "⚠ suite rouge (run $i) — rejeu $i/${VERIFY_RETRIES:-1} : un flake ne survit pas à deux runs"
+    if tests_pass; then
+      say "⚠ FLAKE : suite rouge au run $i, verte au run $((i+1)) ($1) — santé de la suite à surveiller"
+      [ -d "$H/logs" ] && printf '%s\tT%s\tFLAKE\trouge au run %s, verte au run %s (%s)\n' \
+        "$(date '+%Y-%m-%d %H:%M:%S')" "${turn:-0}" "$i" "$((i+1))" "$1" >> "$H/logs/turns.tsv"
+      return 0
+    fi
+    i=$((i + 1))
+  done
+  return 1
+}
 head_sha()    { git rev-parse HEAD 2>/dev/null || echo none; }
 # Sans liste, `sha256` lirait stdin et la boucle se figerait : on rend une
 # empreinte constante, le garde-fou se désactive de lui-même.
@@ -351,8 +392,13 @@ rescue() {   # $1 = étiquette pour le message de commit
     return 1
   fi
   say "… tests avant sauvetage (une minute environ)"
-  if tests_pass; then
-    if git add -A && git commit -q -m "$COMMIT_PREFIX : sauvetage du travail d'un tour coupé ($1) — tests verts, commit fait PAR le harness, à relire"; then
+  if verify_suite "sauvetage"; then
+    # « prefix: texte », SANS espace avant les deux-points : un hook commit-msg
+    # conventional-commits (`type(scope): desc`) rejette « prefix : texte » —
+    # mesuré le 01/08 : 3 sauvetages refusés par le dépôt hôte, travail perdu
+    # jusqu'au contournement. Le préfixe lui-même vient de project.sh et doit
+    # rester compatible avec les hooks du dépôt (ex. `chore(outil): harness`).
+    if git add -A && git commit -q -m "$COMMIT_PREFIX: sauvetage du travail d'un tour coupé ($1) — tests verts, commit fait PAR le harness, à relire"; then
       say "✔ sauvetage commité : $(git log -1 --oneline)"
       # Le harness a vérifié que les tests passent, PAS que la tâche est bien
       # faite : la case peut être cochée à tort. La dette de relecture s'inscrit
@@ -363,7 +409,7 @@ rescue() {   # $1 = étiquette pour le message de commit
       # Constaté le 30/07 : la dette pointait sur `0a35324`, introuvable.
       printf '\n- [ ] **Relire le commit de sauvetage `%s`** (%s) : commité par la\n      boucle, tests verts mais tâche non relue — vérifier que la case cochée\n      correspond à un travail réellement fini.\n' \
         "$(git rev-parse --short HEAD)" "$1" >> "$H/BUGS.md"
-      git add "$H/BUGS.md" && git commit -q -m "$COMMIT_PREFIX : dette de relecture du sauvetage $(git rev-parse --short HEAD)"
+      git add "$H/BUGS.md" && git commit -q -m "$COMMIT_PREFIX: dette de relecture du sauvetage $(git rev-parse --short HEAD)"
       return 0
     fi
     say "❌ le commit de sauvetage a échoué"
@@ -504,8 +550,52 @@ case "${1:-}" in
     check_boms
     rescue "sauvetage manuel" || die "sauvetage impossible : tests rouges ou test supprimé — inspecter, puis corriger à la main ou « git checkout -- . »" 9
     exit 0 ;;
+  # Chaque tour REPAIE la lecture de TODO.md : les cases cochées des lots finis
+  # sont de l'histoire que l'agent ne relit pas (consigne : « à partir de la
+  # première case non cochée ») mais que le contexte paie quand même — 16 Ko
+  # par tour mesurés sur une campagne enchaînée. Ce mode déplace les sections
+  # `## ` INTÉGRALEMENT cochées vers TODO-archive.md, ENTRE deux sessions (le
+  # verrou l'interdit pendant). L'invariant « le compte ne baisse jamais » est
+  # mesuré au DÉMARRAGE de chaque session : archiver entre deux n'y touche pas,
+  # et le total (restant + archivé) est vérifié avant d'écrire quoi que ce soit.
+  --archive-done)
+    [ -d "$H/.lock" ] && die "boucle en cours (verrou $H/.lock) — archiver ENTRE deux sessions, jamais pendant"
+    [ -f "$H/TODO.md" ] || die "$H/TODO.md absent"
+    n_before="$(todo_count)"
+    awk -v arch="$H/TODO-archive.md.part" '
+      /^##[[:space:]]/ { nb++; head[nb] = $0; next }
+      nb == 0 { print; next }
+      {
+        body[nb] = body[nb] $0 "\n"
+        if ($0 ~ /^[[:space:]]*-[[:space:]]*\[ \]/)    open[nb]++
+        if ($0 ~ /^[[:space:]]*-[[:space:]]*\[[xX]\]/) done[nb]++
+      }
+      END {
+        for (i = 1; i <= nb; i++) {
+          if (done[i] > 0 && !open[i]) printf "%s\n%s", head[i], body[i] > arch
+          else                         printf "%s\n%s", head[i], body[i]
+        }
+      }
+    ' "$H/TODO.md" > "$H/TODO.md.part" || die "archivage impossible (awk)"
+    if [ ! -s "$H/TODO-archive.md.part" ]; then
+      rm -f "$H/TODO.md.part" "$H/TODO-archive.md.part"
+      say "ℹ aucun lot (section ##) intégralement coché — rien à archiver"
+      exit 0
+    fi
+    n_kept="$(grep -cE '^[[:space:]]*-[[:space:]]*\[[ xX]\]' "$H/TODO.md.part" || true)"
+    n_arch="$(grep -cE '^[[:space:]]*-[[:space:]]*\[[ xX]\]' "$H/TODO-archive.md.part" || true)"
+    if [ "$((n_kept + n_arch))" -ne "$n_before" ]; then
+      rm -f "$H/TODO.md.part" "$H/TODO-archive.md.part"
+      die "archivage annulé : $n_before case(s) avant, $n_kept restante(s) + $n_arch archivée(s) après — RIEN n'a été modifié"
+    fi
+    { printf '\n═══ archivé le %s ═══\n\n' "$(date '+%Y-%m-%d %H:%M:%S')"; cat "$H/TODO-archive.md.part"; } >> "$H/TODO-archive.md"
+    mv "$H/TODO.md.part" "$H/TODO.md"
+    rm -f "$H/TODO-archive.md.part"
+    say "✔ $n_arch case(s) archivée(s) vers $H/TODO-archive.md — $n_kept restante(s) dans TODO.md"
+    say "  penser à COMMITER les deux fichiers avant la prochaine session"
+    exit 0 ;;
   "")      ;;
-  *)       die "option inconnue : $1 (--check | --reset | --rescue | --init)" ;;
+  *)       die "option inconnue : $1 (--check | --reset | --rescue | --archive-done | --init)" ;;
 esac
 
 # Le verrou est pris AVANT le préflight : celui-ci découvre les tests, donc
@@ -739,7 +829,7 @@ CONT
     # seule compilation de vérification. On ne se fie plus à la parole de
     # l'agent : un tour coûte des minutes, cette garantie coûte des secondes.
     say "… vérification de la suite (build + tests)"
-    if tests_pass; then
+    if verify_suite "tour $turn"; then
       # Le VERT doit se dire, pas seulement le rouge : sans cette ligne,
       # `loop.log` ne contient un verdict que les jours où ça casse, et un
       # tableau de bord ne peut pas distinguer « suite verte » de « la boucle
@@ -826,16 +916,22 @@ CONT
 
   say "ℹ état : $(todo_done)/$TODOS tâche(s) cochée(s), $TESTS test(s), $(git rev-list --count "$START_SHA"..HEAD 2>/dev/null || echo '?') commit(s) cette session, ${SPENT} \$ dépensés"
 
+  # La revendication de fin se tranche AVANT le plafond de coût : la
+  # vérification ne coûte aucun token, seulement du temps machine. Dans l'autre
+  # ordre, un tour qui FINIT la campagne en crevant le plafond sortait en
+  # code 10 sans certifier — il fallait repayer une session entière juste pour
+  # rejouer les tests (vécu le 02/08 : 1,61 $ pour certifier un COMPLETE déjà
+  # commité). Une revendication fausse, elle, retombe sur l'arrêt code 10.
+  if is_complete; then
+    verify_suite complete && { say "✔ COMPLETE vérifié par le harness en $turn tour(s)"; [ -n "${FINISH_HINT:-}" ] && say "ℹ $FINISH_HINT"; exit 0; }
+    say "⚠ COMPLETE revendiqué mais les tests échouent → refusé, on continue"
+    echo IN_PROGRESS > "$H/status.txt"
+  fi
+
   # Plafond de facture : vérifié en FIN de tour, sur un arbre propre et commité,
   # pour que l'arrêt ne perde jamais de travail.
   if awk -v s="$SPENT" -v m="$MAX_COST" 'BEGIN{exit !(m+0>0 && s+0>=m+0)}'; then
     die "plafond de coût atteint : ${SPENT} \$ ≥ ${MAX_COST} \$ (MAX_COST) — campagne interrompue proprement, relancer pour continuer" 10
-  fi
-
-  if is_complete; then
-    tests_pass && { say "✔ COMPLETE vérifié par le harness en $turn tour(s)"; [ -n "${FINISH_HINT:-}" ] && say "ℹ $FINISH_HINT"; exit 0; }
-    say "⚠ COMPLETE revendiqué mais les tests échouent → refusé, on continue"
-    echo IN_PROGRESS > "$H/status.txt"
   fi
 done
 
