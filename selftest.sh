@@ -857,6 +857,13 @@ if [ "$FILTER" = "" ] || case "lint" in *"$FILTER"*) true ;; *) false ;; esac; t
   lint_case "lint-sed-i-gnu"        1 "echo 'sed -i s/a/b/ fichier' >> harness/loop.sh"
   lint_case "lint-drapeau-gnu"      1 "echo 'readlink -f \"\$0\"' >> harness/loop.sh"
 # lint-ignore-end
+  # Le nom du DOSSIER du dépôt est déduit lui aussi : un dossier dont le nom
+  # est une SOUS-CHAÎNE d'un identifiant légitime du moteur déclenchait un
+  # faux positif garanti — vécu avec un worktree au nom tronqué, morceau d'un
+  # nom de cas de CE banc. Les frontières de mot (alphanum + tiret) doivent
+  # l'absorber : le jeton injecté contient le nom du dossier du cas en
+  # sous-chaîne, borné par des tirets, et lint DOIT rester vert.
+  lint_case "harness-pro"           0 "echo '# voisin du cas lint-harness-propre du banc' >> harness/loop.sh"
 fi
 
 # ── `--archive-done` ── chaque tour repaie la lecture de TODO.md : les lots
