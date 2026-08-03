@@ -202,7 +202,21 @@ c'est la seule dépendance potentielle à PowerShell.
 - **Un agent coupé par son plafond d'outils est repris** (`--resume`, contexte
   intact), pas relancé de zéro.
 - **La facture est bornée** (`MAX_COST`), vérifiée en fin de tour sur un arbre
-  propre : l'arrêt ne perd jamais de travail.
+  propre : l'arrêt ne perd jamais de travail. Une revendication `COMPLETE` se
+  certifie AVANT cet arrêt — la vérification ne coûte aucun token, et sortir en
+  code 10 sur une campagne finie obligeait à repayer une session pour rien.
+- **Une vérification rouge se rejoue une fois** (`VERIFY_RETRIES`, défaut 1,
+  0 = coupé) : un flake d'environnement (worker zombie, verrou résiduel) ne
+  survit pas à deux runs, une vraie régression échoue les deux. Le « rouge
+  puis vert » est signalé (tag `FLAKE`, supervision + `turns.tsv`) — c'est un
+  signal de santé de la suite. Avant chaque run : `STOP_APP` puis
+  `project_preverify()` de `project.sh`, les crochets d'assainissement du
+  projet (best-effort).
+- **`--archive-done`** déplace les lots (`## `) intégralement cochés de
+  `TODO.md` vers `TODO-archive.md` — chaque tour repaie la lecture du TODO, et
+  les cases cochées d'une campagne enchaînée sont de l'histoire. Entre deux
+  sessions seulement (le verrou l'interdit pendant), et jamais au prix d'une
+  case perdue (total vérifié avant écriture).
 - **Le poids du chemin de lecture est surveillé** : consigne + campagne +
   `CLAUDE.md` sont pesés à chaque tour ; au-delà de `CONTEXT_BUDGET` (60 Ko par
   défaut, 0 = coupé), la boucle nomme les fichiers à résumer. Signal, jamais
@@ -211,6 +225,20 @@ c'est la seule dépendance potentielle à PowerShell.
   pas toutes seules.
 - **3 tours sans commit ⇒ arrêt** (code 5). `COMPLETE` est re-vérifié par la
   boucle : une revendication fausse est rejetée.
+- **La publication est refusée mécaniquement** : `DISALLOWED_PATTERNS`
+  (motifs à espaces séparés par `|`, ex. `Bash(git push:*)`) complète
+  `DISALLOWED` — la consigne interdit de publier, la denylist le REFUSE.
+- **Chaque tour connaît sa tâche** : l'identifiant part dans `turns.tsv`
+  (`task=B08` — coût par tâche, mapping exact du tableau de bord), et un tag
+  `[model:…]` sur la ligne de tâche choisit le modèle de CE tour — les tâches
+  mécaniques ne paient pas le tarif des tâches dures.
+- **Quota épuisé ≠ plantage** : un 429 / « usage limit » sur le stderr du tour
+  déclenche des attentes longues (`QUOTA_RETRY_WAIT`, 30 min ×
+  `QUOTA_RETRY_MAX` 12) au lieu du code 7 — la fenêtre se rouvre toute seule,
+  la session de nuit survit.
+- **Le préflight repère un `SPEC.md` d'une campagne précédente** (le TODO
+  nomme sa campagne « … », le SPEC doit la nommer aussi) — vécu : une campagne
+  entière jouée avec l'objectif gelé de la précédente.
 
 Codes de sortie : 2 objectif réécrit · 3 tests supprimés · 4 tâches effacées ·
 5 aucun commit · 6 limite de tours · 7 agent ou API en échec · 8 BOM perdu ·

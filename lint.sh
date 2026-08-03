@@ -119,8 +119,14 @@ for n in $names; do
   esac
   # ⚠ PAS `-F` avec `-i` : le grep de Git Bash meurt en core dump sur cette
   # combinaison. On échappe donc les métacaractères et on cherche en -E.
+  # FRONTIÈRES DE MOT (alphanum + tiret) obligatoires : un worktree dont le
+  # nom était un MORCEAU d'un nom de cas du banc matchait en sous-chaîne —
+  # faux positif garanti pour tout dossier dont le nom est un fragment d'un
+  # identifiant légitime du moteur. (Et ne JAMAIS écrire dans un commentaire
+  # du moteur un nom de dossier plausible : ces fichiers sont scannés aussi —
+  # ce correctif a dû être réécrit deux fois pour cette raison précise.)
   esc="$(printf '%s' "$n" | sed 's/[][\\.^$*+?(){}|]/\\&/g')"
-  found="$(scan -ril -E "$esc" $(all_files))"
+  found="$(scan -ril -E "(^|[^A-Za-z0-9-])$esc([^A-Za-z0-9-]|\$)" $(all_files))"
   if [ -n "$found" ]; then
     bad "le nom du projet « $n » apparaît dans le moteur ou les gabarits :"
     hits "$found"
@@ -228,6 +234,9 @@ if [ -f "$MANIFEST" ]; then
   fi
   drift=""
   while read -r want rel; do
+    # Manifeste possiblement en CRLF (checkout Windows) : sans ce strip, le `\r`
+    # colle au chemin et TOUT le moteur passe pour « (supprimé) » (cf. loop.sh).
+    rel="${rel%$'\r'}"
     case "$want" in ''|\#*) continue ;; esac
     [ -n "$rel" ] || continue
     if [ ! -f "$H/$rel" ]; then

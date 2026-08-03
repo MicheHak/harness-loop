@@ -602,6 +602,7 @@ function parseTurns(raw){
         agentTurns: +kv.num_turns || 0,
         cost: parseFloat(kv.cost_usd || 0) || 0,
         session: kv.session || '',
+        task: kv.task || '',
       });
     } else if (c.length >= 4){
       // Une seule forme de note existe aujourd'hui (loop.sh l.433) : SANS-TEST,
@@ -831,7 +832,7 @@ function parseLoopLog(raw){
       jamais relue) et chantiers laissés rouges.
 --------------------------------------------------------------------------- */
 function loopSignals(rows){
-  const S = {guards: [], suite: null, suiteAt: null, rescues: 0, resumes: 0,
+  const S = {guards: [], suite: null, suiteAt: null, rescues: 0, resumes: 0, flakes: 0,
              retries: 0, redLeft: 0, stop: null, tests: null, spent: null};
   for (const r of rows){
     const m = r.msg;
@@ -850,6 +851,7 @@ function loopSignals(rows){
     else if (/suite ROUGE après ce tour/.test(m)) { S.suite = false; S.suiteAt = r.at; }
 
     if (/sauvetage commité/.test(m)) S.rescues++;
+    if (/FLAKE/.test(m)) S.flakes++;
     if (/reprise de la session/.test(m)) S.resumes++;
     if (/erreur transitoire de l'API/.test(m)) S.retries++;
     if (/chantier rouge laissé en place/.test(m)) S.redLeft++;
@@ -1135,6 +1137,8 @@ function render(){
     B.push(['err', `Suite de tests <b>ROUGE</b> après le dernier tour (vérifiée par la boucle à ${esc(SIG.suiteAt||'')}). Le tour suivant doit la réparer avant toute nouvelle tâche ; au deuxième échec d'affilée la campagne s'arrête.`]);
   if (SIG.rescues)
     B.push(['warn', `${SIG.rescues} commit(s) de <b>sauvetage</b> : la boucle a commité elle-même le travail d'un tour coupé. Les tests étaient verts, mais <b>personne n'a relu la tâche</b> — la case peut être cochée à tort. La dette est inscrite dans <code>BUGS.md</code>.`]);
+  if (SIG.flakes)
+    B.push(['warn', `${SIG.flakes} FLAKE(s) : suite rouge au 1er run, verte au rejeu — la campagne continue, mais c'est un signal de <b>santé de la suite</b> (verrous résiduels, workers zombies). Détail dans <code>turns.tsv</code>.`]);
   if (SIG.redLeft)
     B.push(['warn', `Chantier laissé <b>rouge</b> et non commité (${SIG.redLeft}/2). Le tour suivant tentera de le reprendre.`]);
   if (L.rateLimit) B.push(['warn', `Limite de débit API atteinte ${L.rateLimit} fois pendant ce tour.`]);
@@ -1164,7 +1168,7 @@ function render(){
   const bars = turns.map(t => {
     const k = t.isError ? (t.subtype === 'error_max_turns' ? 'maxturns' : 'err') : '';
     return `<div class="bar ${k}${t.attempt > 1 ? ' retry' : ''}" style="height:${4+Math.round(46*t.sec/maxSec)}px"
-      title="T${t.turn} essai${t.attempt} · ${secs(t.sec)} · ${t.cost.toFixed(2)}$ · ${t.agentTurns} tours agent · ${t.subtype}"></div>`;
+      title="T${t.turn}${t.task ? ' [' + t.task + ']' : ''} essai${t.attempt} · ${secs(t.sec)} · ${t.cost.toFixed(2)}$ · ${t.agentTurns} tours agent · ${t.subtype}"></div>`;
   });
   if (!finished && liveSec != null)
     bars.push(`<div class="bar live" style="height:${4+Math.round(46*liveSec/maxSec)}px" title="T${turnNo} en cours · ${secs(liveSec)}"></div>`);
@@ -1267,9 +1271,12 @@ function render(){
   --------------------------------------------------------------------- */
   const bugs = parseBugs(S.bugs);
   const noTest = notes.filter(n => n.tag === 'SANS-TEST').slice(-12).reverse();
+  const flaky  = notes.filter(n => n.tag === 'FLAKE').slice(-8).reverse();
   const rev = [];
   for (const n of noTest)
     rev.push(`<div class="ev"><span class="g">✎</span><span class="d"><b>${esc(n.sha||'commit')}</b> ${esc(n.note.slice(0,150))}</span><span class="r">T${n.turn}</span></div>`);
+  for (const n of flaky)
+    rev.push(`<div class="ev rl"><span class="g">≈</span><span class="d">${esc(n.note.slice(0,180))}</span><span class="r">T${n.turn} flake</span></div>`);
   for (const d of bugs.found)
     rev.push(`<div class="ev rl"><span class="g">!</span><span class="d">${esc(d.slice(0,220))}</span><span class="r">défaut</span></div>`);
   for (const t of bugs.todo){
@@ -1281,7 +1288,7 @@ function render(){
   }
   $('review').innerHTML = rev.join('') || '<p class="pmeta" style="padding:9px 12px">Rien à relire.</p>';
   $('review-meta').textContent =
-    `${noTest.length} sans test · ${bugs.found.length} défaut(s) · ${bugs.todo.length} à faire`;
+    `${noTest.length} sans test · ${flaky.length} flake(s) · ${bugs.found.length} défaut(s) · ${bugs.todo.length} à faire`;
 
   /* --- supervision (logs/loop.log) ---------------------------------------
      Chronologique et collé en bas, comme le direct : on suit une boucle, pas

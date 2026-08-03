@@ -572,11 +572,15 @@ $POLY_TXT
 # Nom affiché dans la bannière de démarrage.
 PROJECT_NAME="\${PROJECT_NAME:-$PROJECT}"
 
-# Préfixe des messages de commit que la BOUCLE écrit elle-même (sauvetages).
+# Préfixe des messages de commit que la BOUCLE écrit elle-même (sauvetages) :
+# le message composé est « <préfixe>: <texte> ». ⚠ Il doit rester compatible
+# avec les hooks commit-msg du dépôt hôte — face à du conventional-commits,
+# choisir un préfixe de la forme \`chore(scope): harness\`.
 COMMIT_PREFIX="\${COMMIT_PREFIX:-harness}"
 
-# Commande jouée AVANT toute compilation (arrêter une application qui verrouille
-# ses propres fichiers, par exemple). \`true\` s'il n'y a rien à arrêter.
+# Commande jouée par la boucle AVANT CHAQUE vérification de la suite (arrêter
+# une application qui verrouille ses propres fichiers, par exemple).
+# Best-effort : son échec ne rougit rien. \`true\` s'il n'y a rien à arrêter.
 STOP_APP="\${STOP_APP:-true}"
 
 # ⚠ LE réglage vital : code de sortie 0 = tout vert. C'est ce qui vérifie CHAQUE
@@ -634,12 +638,29 @@ FINISH_HINT="\${FINISH_HINT:-}"
 #   command -v node >/dev/null || die "node introuvable"
 # }
 
+# Assainissement joué par la boucle AVANT CHAQUE vérification de la suite —
+# appelée si elle existe, best-effort (son échec ne rougit rien). C'est ici
+# qu'on tue les résidus d'environnement qui fabriquent de FAUX ROUGES :
+# workers de test zombies qui verrouillent un fichier, serveur de dev resté
+# vivant sur le port de l'application. Vécu : trois arrêts injustifiés et un
+# COMPLETE légitime rejeté, uniquement à cause de ces deux causes.
+# project_preverify() {
+#   pkill -f "mon-runner-de-tests" 2>/dev/null
+#   true
+# }
+
 # ⚠ Refus nominal des outils. Avec --dangerously-skip-permissions, la denylist
 # est la SEULE barrière : une allowlist ne fait que pré-approuver, elle
 # n'interdit rien. Elle dépend de la MACHINE autant que du projet — les serveurs
 # MCP branchés ici ne sont pas ceux d'ailleurs. À REVOIR avec \`claude mcp list\`
 # à chaque portage, en préfixant chaque serveur par \`mcp__\`.
 DISALLOWED="\${DISALLOWED:-WebFetch WebSearch Artifact CronCreate CronList CronDelete Workflow SendMessage PushNotification RemoteTrigger ToolSearch}"
+
+# Motifs d'outil À ESPACES (impossibles dans DISALLOWED, qui se découpe sur les
+# espaces), séparés par « | ». Par défaut : la PUBLICATION est refusée
+# MÉCANIQUEMENT — la boucle travaille, l'humain livre après relecture. Un agent
+# de clôture a déjà poussé et ouvert une PR sur la foi d'un fichier du projet.
+DISALLOWED_PATTERNS="\${DISALLOWED_PATTERNS:-Bash(git push:*)|Bash(gh pr create:*)|Bash(gh pr merge:*)|Bash(gh release:*)}"
 EOF
   note "✔ $H/project.sh écrit"
 fi

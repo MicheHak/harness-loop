@@ -23,6 +23,11 @@ FAILED_CASES=""
 cleanup() { [ "${KEEP:-0}" = "1" ] || rm -rf "$ROOT"; }
 trap cleanup EXIT
 
+# Même repli que le moteur : `sha256sum` (GNU/Git Bash) ou `shasum` (macOS).
+if command -v sha256sum >/dev/null 2>&1; then sha256() { sha256sum "$@"; }
+else sha256() { shasum -a 256 "$@"; }
+fi
+
 # ── Le projet synthétique : deux « tests » (un fichier = un test), un code
 # produit, une campagne de trois tâches. Tout est en shell : instantané.
 setup() {   # $1 = nom du cas → dépôt dans $ROOT/$1
@@ -161,6 +166,15 @@ if [ -n "${LAST_DIR:-}" ] && [ "$FILTER" = "" -o "${FILTER}" = "rescue" ]; then
   else
     ko "rescue-dette-tracable : sha « ${sha:-absent} » introuvable dans git log"
   fi
+  # « prefix: texte », SANS espace avant les deux-points : un hook commit-msg
+  # conventional-commits rejette « prefix : » — 3 sauvetages perdus le 01/08.
+  if git -C "$LAST_DIR" log --format=%s | grep -q '^harness: sauvetage'; then
+    ok "rescue-message-compatible-hooks (« prefix: », sans espace avant les deux-points)"
+  else
+    # Diagnostic COMPLET : un seul sujet filtré ne dit pas lequel manque ni
+    # pourquoi — imprimer TOUS les sujets du dépôt du cas.
+    ko "rescue-message-compatible-hooks : sujets = $(git -C "$LAST_DIR" log --format='«%s»' | tr '\n' ' ')"
+  fi
 fi
 expect "rescue-refuse-test-supprime" 3 "delete-test-dirty" "des tests ont disparu"
 # Garde-fou « tests supprimés » désactivé (COLLECT_CMD vide) : c'est le SEUL
@@ -234,6 +248,77 @@ if [ "$FILTER" = "" ]; then
   else
     ko "argv-denylist-pleine : la denylist n'atteint pas le CLI"
   fi
+  # Les motifs À ESPACES (Bash(git push:*)…) : impossibles dans DISALLOWED
+  # (découpé sur les espaces), ils passent par DISALLOWED_PATTERNS séparés par
+  # « | » et doivent arriver au CLI en UN argument chacun, intacts.
+  d="$(setup "argv-patterns")"
+  ( cd "$d" && FAKE_SCENARIOS=nothing AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \
+      DISALLOWED="WebFetch" DISALLOWED_PATTERNS='Bash(git push:*)|Bash(gh pr create:*)' \
+      bash ./harness/loop.sh >"$d.out" 2>&1 )
+  if grep -qxF -- 'Bash(git push:*)' "$d/harness/logs/.fake-argv" 2>/dev/null \
+     && grep -qxF -- 'Bash(gh pr create:*)' "$d/harness/logs/.fake-argv" 2>/dev/null; then
+    ok "argv-patterns (motifs à espaces intacts, un argument chacun)"
+  else
+    ko "argv-patterns : les motifs n'atteignent pas le CLI entiers"
+    grep -A4 -- '--disallowedTools' "$d/harness/logs/.fake-argv" 2>/dev/null | sed 's/^/      /'
+  fi
+  # DISALLOWED vide + motifs seuls : le drapeau doit quand même être posé.
+  d="$(setup "argv-patterns-seuls")"
+  ( cd "$d" && FAKE_SCENARIOS=nothing AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \
+      DISALLOWED="" DISALLOWED_PATTERNS='Bash(git push:*)' bash ./harness/loop.sh >"$d.out" 2>&1 )
+  if grep -q -- '--disallowedTools' "$d/harness/logs/.fake-argv" 2>/dev/null \
+     && grep -qxF -- 'Bash(git push:*)' "$d/harness/logs/.fake-argv" 2>/dev/null; then
+    ok "argv-patterns-seuls (drapeau posé même sans DISALLOWED)"
+  else
+    ko "argv-patterns-seuls"
+  fi
+
+  # Le tag [model:…] d'une tâche choisit le modèle de SON tour ; sans tag, le
+  # MODEL global s'applique — les tâches mécaniques ne paient plus le tarif
+  # des tâches dures.
+  d="$(setup "modele-par-tache")"
+  printf '# TODO — campagne « banc »\n\n- [ ] **[T1]** mécanique [model:sonnet-banc]\n- [ ] **[T2]** dure\n' > "$d/harness/TODO.md"
+  ( cd "$d" && git add -A >/dev/null 2>&1 && git commit -q -m "banc : todo modèle" >/dev/null 2>&1 )
+  ( cd "$d" && FAKE_SCENARIOS=commit-test AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \
+      MODEL=global-banc bash ./harness/loop.sh >"$d.out" 2>&1 )
+  if grep -A1 -x -- '--model' "$d/harness/logs/.fake-argv" 2>/dev/null | grep -q 'sonnet-banc'; then
+    ok "modele-par-tache (le tag [model:…] gagne sur MODEL global)"
+  else
+    ko "modele-par-tache : --model reçu = $(grep -A1 -x -- '--model' "$d/harness/logs/.fake-argv" 2>/dev/null | tail -1)"
+  fi
+  # …et la tâche du tour est écrite dans turns.tsv (task=T1) : coût par tâche,
+  # mapping exact du tableau de bord.
+  if grep -q 'task=T1' "$d/harness/logs/turns.tsv" 2>/dev/null; then
+    ok "turns-tsv-porte-la-tache (task=T1)"
+  else
+    ko "turns-tsv-porte-la-tache : $(tail -1 "$d/harness/logs/turns.tsv" 2>/dev/null)"
+  fi
+  d="$(setup "modele-global-sans-tag")"
+  ( cd "$d" && FAKE_SCENARIOS=commit-test AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \
+      MODEL=global-banc bash ./harness/loop.sh >"$d.out" 2>&1 )
+  if grep -A1 -x -- '--model' "$d/harness/logs/.fake-argv" 2>/dev/null | grep -q 'global-banc'; then
+    ok "modele-global-sans-tag (MODEL s'applique quand la tâche n'a pas de tag)"
+  else
+    ko "modele-global-sans-tag"
+  fi
+
+  # Le SPEC d'une campagne PRÉCÉDENTE (vécu : campagne mobile jouée avec le
+  # SPEC backend) : le préflight doit le voir quand le TODO nomme sa campagne.
+  d="$(setup "spec-perime")"
+  printf '# TODO — campagne « campagne-notre »\n\n- [ ] **[T1]** x\n' > "$d/harness/TODO.md"
+  ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh --check >"$d.out" 2>&1 )
+  if grep -q 'ne mentionne pas' "$d.out"; then
+    ok "preflight-spec-perime (SPEC muet sur la campagne du TODO → signalé)"
+  else
+    ko "preflight-spec-perime : rien signalé"
+  fi
+  printf '\ncampagne-notre\n' >> "$d/harness/SPEC.md"
+  ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh --check >"$d.out2" 2>&1 )
+  if ! grep -q 'ne mentionne pas' "$d.out2"; then
+    ok "preflight-spec-conforme (SPEC citant la campagne → silence)"
+  else
+    ko "preflight-spec-conforme : faux positif"
+  fi
 fi
 
 echo "── Incidents d'agent et d'API ──"
@@ -241,11 +326,84 @@ ENV="AGENT_CONTINUE_MAX=1" \
 expect "reprise-de-session"  0 "max-turns commit-test complete" "reprise de la session"
 ENV="API_RETRY_MAX=2" \
 expect "api-transitoire"     7 "api-error api-error api-error" "erreur transitoire"
+# Quota épuisé ≠ erreur passagère : deux 429 encaissés par des attentes
+# LONGUES (hors comptabilité API_RETRY_MAX), puis le tour aboutit — la
+# campagne se termine au lieu de mourir en code 7 au milieu de la nuit.
+ENV="API_RETRY_MAX=1 QUOTA_RETRY_WAIT=1 QUOTA_RETRY_MAX=2" \
+expect "quota-patiente"      0 "quota-error quota-error commit-test complete" "attente longue"
+# ... mais la patience est BORNÉE : quota_waits épuisé ⇒ code 7 comme avant.
+ENV="API_RETRY_MAX=1 QUOTA_RETRY_WAIT=1 QUOTA_RETRY_MAX=1" \
+expect "quota-borne"         7 "quota-error quota-error quota-error" "API indisponible"
 ENV="FAIL_MAX=2" \
 expect "agent-plante"        7 "crash crash" "agent en erreur"
 expect "aucun-commit"        5 "nothing nothing nothing" "tours sans commit"
 ENV="MAX_COST=10" \
 expect "plafond-de-cout"    10 "costly" "plafond de coût atteint"
+# Le tour qui FINIT la campagne en crevant le plafond : la certification est
+# gratuite (aucun token), elle doit passer AVANT l'arrêt code 10 — sinon il
+# faut repayer une session entière juste pour rejouer les tests (1,61 $ vécu).
+ENV="MAX_COST=10" \
+expect "complete-certifie-avant-plafond" 0 "complete-costly" "COMPLETE vérifié"
+
+echo "── Crochets du projet avant chaque vérification ──"
+# STOP_APP est documentée « jouée avant toute vérification » : elle doit
+# laisser une trace À CHAQUE vérification. Le témoin vit HORS du dépôt (dans
+# le dépôt, il salirait l'arbre et déclencherait un sauvetage à tort).
+rm -f "$ROOT/stop-temoin"
+ENV="STOP_APP=date>>../stop-temoin" \
+MT=1 expect "stop-app-tour-vert" 6 "commit-test"
+if [ "$FILTER" = "" ]; then
+  if [ -s "$ROOT/stop-temoin" ]; then
+    ok "stop-app-invoquee (trace laissée avant la vérification)"
+  else
+    ko "stop-app-invoquee : témoin absent — STOP_APP n'est jamais jouée"
+  fi
+fi
+# project_preverify : même contrat, en fonction — l'assainissement du projet
+# (tuer un worker zombie, un serveur de dev) avant chaque vérification.
+if [ "$FILTER" = "" ]; then
+  d="$(setup "preverify-invoquee")"
+  printf 'project_preverify() { date >> ../preverify-temoin; }\n' >> "$d/harness/project.sh"
+  ( cd "$d" && git add -A >/dev/null 2>&1 && git commit -q -m "banc : preverify" >/dev/null 2>&1 )
+  MT=1 run_loop "$d" "commit-test"
+  if [ -s "$ROOT/preverify-temoin" ]; then
+    ok "preverify-invoquee (le crochet du projet est joué avant la vérification)"
+  else
+    ko "preverify-invoquee : témoin absent — project_preverify n'est jamais jouée"
+  fi
+fi
+
+# ── Vérification rejouée : un flake ne survit pas à deux runs ──────────────
+# Une suite qui échoue au 1er run et passe au 2e est un FLAKE (worker zombie,
+# verrou résiduel) : la boucle doit continuer, le dire, et le noter dans
+# turns.tsv. Une VRAIE régression, elle, échoue les deux runs (cas break plus
+# haut : toujours code 11). Le marqueur du flake vit HORS du dépôt.
+if [ "$FILTER" = "" ] || case "flake" in *"$FILTER"*) true ;; *) false ;; esac; then
+  echo "── Vérification rejouée (VERIFY_RETRIES) ──"
+  d="$(setup "verif-flake")"
+  printf '#!/usr/bin/env bash\nif [ -f ../verif-flake.marqueur ]; then exit 0; fi\ntouch ../verif-flake.marqueur\nexit 1\n' > "$d/flaky.sh"
+  printf 'TEST_CMD="bash run-tests.sh && bash flaky.sh"\n' >> "$d/harness/project.sh"
+  ( cd "$d" && git add -A >/dev/null 2>&1 && git commit -q -m "banc : suite flaky" >/dev/null 2>&1 )
+  MT=3 run_loop "$d" "commit-test complete"; got=$?
+  if [ "$got" -eq 0 ] && grep -q 'FLAKE' "$d.out" && grep -q 'FLAKE' "$d/harness/logs/turns.tsv" 2>/dev/null; then
+    ok "flake-rejoue-et-signale (campagne poursuivie, tag FLAKE en supervision et turns.tsv)"
+  else
+    ko "flake-rejoue-et-signale : code $got attendu 0, ou tag FLAKE absent"
+    tail -6 "$d.out" 2>/dev/null | sed 's/^/      /'
+  fi
+  # VERIFY_RETRIES=0 restaure l'ancien comportement : le flake compte rouge.
+  d="$(setup "verif-flake-off")"
+  printf '#!/usr/bin/env bash\nif [ -f ../verif-flake-off.marqueur ]; then exit 0; fi\ntouch ../verif-flake-off.marqueur\nexit 1\n' > "$d/flaky.sh"
+  printf 'TEST_CMD="bash run-tests.sh && bash flaky.sh"\n' >> "$d/harness/project.sh"
+  ( cd "$d" && git add -A >/dev/null 2>&1 && git commit -q -m "banc : suite flaky" >/dev/null 2>&1 )
+  ENV="VERIFY_RETRIES=0" MT=1 run_loop "$d" "commit-test"
+  if grep -q 'suite ROUGE' "$d.out" && ! grep -q 'FLAKE' "$d.out"; then
+    ok "flake-desactivable (VERIFY_RETRIES=0 = ancien comportement, rouge au 1er run)"
+  else
+    ko "flake-desactivable : rejeu joué malgré VERIFY_RETRIES=0, ou rouge non signalé"
+    tail -4 "$d.out" 2>/dev/null | sed 's/^/      /'
+  fi
+fi
 
 echo "── Démarrage ──"
 if [ "$FILTER" = "" ]; then
@@ -262,6 +420,20 @@ if [ "$FILTER" = "" ]; then
     ok "preflight-annonce-la-version-du-moteur"
   else
     ko "preflight-annonce-la-version-du-moteur"; grep -i 'moteur' "$d.out" | sed 's/^/      /'
+  fi
+
+  # Manifeste rendu en CRLF par un checkout Windows du dépôt d'ACCUEIL : le \r
+  # collait aux chemins et TOUT le moteur passait pour « (supprimé) » — faux
+  # positif intégral vécu le 02/08. Le préflight doit dire « copie conforme ».
+  d="$(setup "preflight-manifeste-crlf")"
+  shaval="$(tr -d '\r' < "$d/harness/loop.sh" | sha256 | cut -d' ' -f1)"
+  printf '# source  : banc-crlf\r\n# version : 0.0.0\r\n%s  loop.sh\r\n' "$shaval" > "$d/harness/ENGINE.manifest"
+  ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh --check >"$d.out" 2>&1 )
+  if grep -q 'copie conforme' "$d.out" && ! grep -q 'supprimé' "$d.out"; then
+    ok "preflight-manifeste-crlf (chemins nettoyés du \\r, copie annoncée conforme)"
+  else
+    ko "preflight-manifeste-crlf : le \\r du manifeste fausse encore le contrôle"
+    grep -iE 'moteur|manifest|supprim' "$d.out" | head -3 | sed 's/^/      /'
   fi
 
   d="$(setup "sans-projet")" && rm -f "$d/harness/project.sh"
@@ -527,6 +699,20 @@ if [ "$FILTER" = "" ] || case "export" in *"$FILTER"*) true ;; *) false ;; esac;
   else
     ok "regle3-copie-modifiee-rougit (fichier nommé, renvoi vers la source)"
   fi
+  # Le MANIFESTE lui-même en CRLF (checkout Windows) : la copie intacte doit
+  # RESTER conforme — avant le fix, le \r collait aux chemins et lint annonçait
+  # tout le moteur « (supprimé) ».
+  r3c="$ROOT/regle3-crlf"; mkdir -p "$r3c/harness"
+  cp -r "$kit/." "$r3c/harness/"
+  awk '{printf "%s\r\n", $0}' "$kit/ENGINE.manifest" > "$r3c/harness/ENGINE.manifest"
+  ( cd "$r3c" && git init -q . && bash harness/lint.sh >"$r3c.out" 2>&1 )
+  if [ $? -eq 0 ]; then
+    ok "regle3-manifeste-crlf-tolere (copie intacte conforme malgré un manifeste CRLF)"
+  else
+    ko "regle3-manifeste-crlf-tolere : faux positif intégral sur manifeste CRLF"
+    tail -4 "$r3c.out" | sed 's/^/      /'
+  fi
+
   # La SOURCE, elle, n'a pas de manifeste : aucune alerte ne doit s'y déclencher.
   rm -f "$r3/harness/ENGINE.manifest"
   ( cd "$r3" && bash harness/lint.sh >"$r3.src.out" 2>&1 )
@@ -673,6 +859,66 @@ if [ "$FILTER" = "" ] || case "lint" in *"$FILTER"*) true ;; *) false ;; esac; t
   lint_case "lint-sed-i-gnu"        1 "echo 'sed -i s/a/b/ fichier' >> harness/loop.sh"
   lint_case "lint-drapeau-gnu"      1 "echo 'readlink -f \"\$0\"' >> harness/loop.sh"
 # lint-ignore-end
+  # Le nom du DOSSIER du dépôt est déduit lui aussi : un dossier dont le nom
+  # est une SOUS-CHAÎNE d'un identifiant légitime du moteur déclenchait un
+  # faux positif garanti — vécu avec un worktree au nom tronqué, morceau d'un
+  # nom de cas de CE banc. Les frontières de mot (alphanum + tiret) doivent
+  # l'absorber : le jeton injecté contient le nom du dossier du cas en
+  # sous-chaîne, borné par des tirets, et lint DOIT rester vert.
+  lint_case "harness-pro"           0 "echo '# voisin du cas lint-harness-propre du banc' >> harness/loop.sh"
+fi
+
+# ── `--archive-done` ── chaque tour repaie la lecture de TODO.md : les lots
+# intégralement cochés partent dans TODO-archive.md, entre deux sessions
+# seulement, et jamais au prix d'une case perdue (total vérifié avant écriture).
+if [ "$FILTER" = "" ] || case "archive" in *"$FILTER"*) true ;; *) false ;; esac; then
+  echo "── --archive-done : les lots cochés sortent du chemin de lecture ──"
+  d="$(setup "archive-done")"
+  printf '# TODO\n\nintro hors lot\n\n## Lot A — fini\n\n- [x] **[A1]** faite\n- [x] **[A2]** faite aussi\n\n## Lot B — en cours\n\n- [x] **[B1]** faite\n- [ ] **[B2]** reste\n' > "$d/harness/TODO.md"
+  ( cd "$d" && bash ./harness/loop.sh --archive-done >"$d.out" 2>&1 ); got=$?
+  arch_ko=""
+  [ "$got" -eq 0 ] || arch_ko="$arch_ko code=$got"
+  grep -q '\[A1\]' "$d/harness/TODO-archive.md" 2>/dev/null || arch_ko="$arch_ko A1-non-archivee"
+  grep -q '\[A1\]' "$d/harness/TODO.md" && arch_ko="$arch_ko A1-restee"
+  grep -q '\[B1\]' "$d/harness/TODO.md" || arch_ko="$arch_ko B1-partie-lot-incomplet"
+  grep -q '\[B2\]' "$d/harness/TODO.md" || arch_ko="$arch_ko B2-partie"
+  grep -q 'intro hors lot' "$d/harness/TODO.md" || arch_ko="$arch_ko en-tete-perdu"
+  n_t="$(grep -cE '^[[:space:]]*-[[:space:]]*\[[ xX]\]' "$d/harness/TODO.md" || true)"
+  n_a="$(grep -cE '^[[:space:]]*-[[:space:]]*\[[ xX]\]' "$d/harness/TODO-archive.md" 2>/dev/null || true)"
+  [ "$((n_t + n_a))" -eq 4 ] || arch_ko="$arch_ko compte($n_t+$n_a!=4)"
+  [ -z "$arch_ko" ] && ok "archive-done-deplace-les-lots-finis (2 archivées, 2 restantes, en-tête intact)" \
+                    || ko "archive-done-deplace-les-lots-finis :$arch_ko"
+  # Rejouée sans rien de coché : ne doit RIEN toucher.
+  cp "$d/harness/TODO.md" "$d/harness/TODO.avant"
+  ( cd "$d" && bash ./harness/loop.sh --archive-done >"$d.out2" 2>&1 )
+  if grep -q 'rien à archiver' "$d.out2" && cmp -s "$d/harness/TODO.md" "$d/harness/TODO.avant"; then
+    ok "archive-done-idempotent (rien à archiver = rien modifié)"
+  else
+    ko "archive-done-idempotent"
+  fi
+  rm -f "$d/harness/TODO.avant"
+  # Verrou présent = boucle en cours : refus obligatoire.
+  mkdir -p "$d/harness/.lock"
+  ( cd "$d" && bash ./harness/loop.sh --archive-done >"$d.out3" 2>&1 )
+  if [ $? -ne 0 ] && grep -q 'boucle en cours' "$d.out3"; then
+    ok "archive-done-refuse-sous-verrou"
+  else
+    ko "archive-done-refuse-sous-verrou"
+  fi
+  rmdir "$d/harness/.lock" 2>/dev/null
+fi
+
+# ── Le gabarit de consigne interdit toute publication ── l'incident vécu :
+# un agent de clôture a lu un « /open-pr » dans un fichier du projet et a
+# PUBLIÉ. Le moteur ne peut pas l'empêcher (la denylist est la seule barrière
+# mécanique) : la consigne, elle, doit au moins l'interdire en toutes lettres.
+if [ "$FILTER" = "" ]; then
+  if grep -q 'ouvres JAMAIS de PR' "$HERE/templates/prompt.md" \
+     && grep -q 'git push' "$HERE/templates/prompt.md"; then
+    ok "gabarit-interdit-la-publication (push/PR interdits, même suggérés par un fichier du projet)"
+  else
+    ko "gabarit-interdit-la-publication : l'interdit a disparu de templates/prompt.md"
+  fi
 fi
 
 # ── Le tableau de bord ── il lit cinq formats produits par le moteur : c'est un
