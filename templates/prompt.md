@@ -48,6 +48,10 @@ Procédure :
      passe déjà avant, il ne teste pas ce que tu crois.
    - Un test qui passait avant et qui échoue maintenant est une régression :
      tu la corriges dans ce tour, tu ne passes pas à la suite.
+   - La preuve d'une tâche est un TEST — jamais un grep ni une commande ad hoc
+     que tu écris sur le moment : un motif mal écrit rend un verdict faux que
+     personne ne détecte (vécu : un `[A-Z_]*` qui ratait les noms à chiffres a
+     fait déclarer manquante une variable présente).
 6. Mets `@@HARNESS@@/` à jour — **au même moment que le commit, jamais avant** :
    une case cochée sans commit qui la porte fait croire au harness (et au tour
    suivant) que la tâche est finie.

@@ -225,6 +225,20 @@ c'est la seule dépendance potentielle à PowerShell.
   pas toutes seules.
 - **3 tours sans commit ⇒ arrêt** (code 5). `COMPLETE` est re-vérifié par la
   boucle : une revendication fausse est rejetée.
+- **La publication est refusée mécaniquement** : `DISALLOWED_PATTERNS`
+  (motifs à espaces séparés par `|`, ex. `Bash(git push:*)`) complète
+  `DISALLOWED` — la consigne interdit de publier, la denylist le REFUSE.
+- **Chaque tour connaît sa tâche** : l'identifiant part dans `turns.tsv`
+  (`task=B08` — coût par tâche, mapping exact du tableau de bord), et un tag
+  `[model:…]` sur la ligne de tâche choisit le modèle de CE tour — les tâches
+  mécaniques ne paient pas le tarif des tâches dures.
+- **Quota épuisé ≠ plantage** : un 429 / « usage limit » sur le stderr du tour
+  déclenche des attentes longues (`QUOTA_RETRY_WAIT`, 30 min ×
+  `QUOTA_RETRY_MAX` 12) au lieu du code 7 — la fenêtre se rouvre toute seule,
+  la session de nuit survit.
+- **Le préflight repère un `SPEC.md` d'une campagne précédente** (le TODO
+  nomme sa campagne « … », le SPEC doit la nommer aussi) — vécu : une campagne
+  entière jouée avec l'objectif gelé de la précédente.
 
 Codes de sortie : 2 objectif réécrit · 3 tests supprimés · 4 tâches effacées ·
 5 aucun commit · 6 limite de tours · 7 agent ou API en échec · 8 BOM perdu ·

@@ -176,6 +176,14 @@ MODEL="${MODEL:-}"                   # vide = modèle par défaut du CLI ; ex. M
 # la trace d'un tour RÉUSSI : grep -iE "$TRANSIENT_RE" harness/logs/*.jsonl
 # ne doit rien rendre.
 TRANSIENT_RE="${TRANSIENT_RE:-API Error: (429|5[0-9][0-9])|Overloaded|overloaded_error|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|fetch failed}"
+# Quota ÉPUISÉ (fenêtre d'abonnement, 429) ≠ erreur passagère : la fenêtre se
+# rouvre TOUTE SEULE — dormir vaut mieux que mourir en code 7 au milieu d'une
+# session de nuit. Motif appliqué au SEUL stderr du tour (.err), jamais au
+# .jsonl où les `rate_limit_event` de routine matcheraient à tous les coups
+# (même leçon que TRANSIENT_RE). 12 × 30 min = 6 h de patience par tour.
+QUOTA_RE="${QUOTA_RE:-429|usage limit|quota}"
+QUOTA_RETRY_WAIT="${QUOTA_RETRY_WAIT:-1800}"
+QUOTA_RETRY_MAX="${QUOTA_RETRY_MAX:-12}"
 
 # Les listes de project.sh sont des chaînes (surchargeables par l'environnement)
 # converties ici en tableaux — un chemin à espaces reste donc à éviter.
@@ -217,6 +225,21 @@ fi
 DISALLOWED_ARG=()
 # shellcheck disable=SC2206 — la denylist doit être éclatée en mots
 [ -n "$DISALLOWED" ] && DISALLOWED_ARG=(--disallowedTools ${DISALLOWED})
+# Les motifs d'outil À ESPACES (ex. `Bash(git push:*)`) ne survivent pas au
+# découpage de DISALLOWED : ils passent par CETTE variable, séparés par `|`.
+# C'est la seule façon de rendre MÉCANIQUE l'interdit de publication — un agent
+# de clôture a déjà poussé et ouvert une PR sur la foi d'un fichier du projet :
+# la consigne l'interdit, la denylist le REFUSE. `set -f` le temps du
+# découpage : un `*` dans un motif ne doit pas s'expanser en noms de fichiers.
+: "${DISALLOWED_PATTERNS:=}"
+if [ -n "$DISALLOWED_PATTERNS" ]; then
+  [ "${#DISALLOWED_ARG[@]}" -eq 0 ] && DISALLOWED_ARG=(--disallowedTools)
+  set -f; _oldifs="$IFS"; IFS='|'
+  for _p in $DISALLOWED_PATTERNS; do
+    [ -n "$_p" ] && DISALLOWED_ARG=(${DISALLOWED_ARG[@]+"${DISALLOWED_ARG[@]}"} "$_p")
+  done
+  IFS="$_oldifs"; set +f
+fi
 
 # Tout ce que la boucle dit d'ELLE-MÊME passe par `say` : affiché, et ajouté à
 # `logs/loop.log`. C'est la seule trace de la couche de SUPERVISION — sauvetages,
@@ -505,7 +528,16 @@ preflight() {
   # La denylist est la seule barrière réelle (§ ci-dessus). Elle dépend de la
   # MACHINE autant que du projet : les serveurs MCP branchés sur un poste ne
   # sont pas ceux d'un autre. À revoir (`claude mcp list`) à chaque portage.
-  [ -n "$DISALLOWED" ] || say "⚠⚠ DISALLOWED vide : l'agent tourne SANS aucun refus d'outil (réseau et MCP compris) — cf. $H/project.sh"
+  [ -n "$DISALLOWED$DISALLOWED_PATTERNS" ] || say "⚠⚠ DISALLOWED vide : l'agent tourne SANS aucun refus d'outil (réseau et MCP compris) — cf. $H/project.sh"
+  # Le SPEC de la campagne PRÉCÉDENTE est le piège des campagnes enchaînées :
+  # vécu, une campagne entière jouée avec l'objectif gelé de la précédente,
+  # arbitré au doigt mouillé par l'agent de clôture. Le titre du TODO nomme la
+  # campagne (« … ») : le SPEC doit la nommer aussi.
+  local camp
+  camp="$(head -5 "$H/TODO.md" 2>/dev/null | sed -n 's/.*«[[:space:]]*\(.*[^[:space:]]\)[[:space:]]*».*/\1/p' | head -1)"
+  if [ -n "$camp" ] && [ -f "$H/SPEC.md" ] && ! grep -qF "$camp" "$H/SPEC.md"; then
+    say "⚠ SPEC.md ne mentionne pas « $camp » (la campagne du TODO) — SPEC d'une campagne précédente ? Le réécrire AVANT le tour 1"
+  fi
 
   # Vérifications propres au projet, s'il en déclare (project.sh).
   if type project_preflight >/dev/null 2>&1; then project_preflight; fi
@@ -622,8 +654,6 @@ SESSION="$(date '+%m%d-%H%M')"
 printf '\n═══ session %s · %s · %s ═══\n' "$SESSION" "$PROJECT_NAME" "$(date '+%Y-%m-%d %H:%M:%S')" >> "$H/logs/loop.log"
 
 preflight
-MODEL_ARG=()
-if [ -n "$MODEL" ]; then MODEL_ARG=(--model "$MODEL"); fi
 
 # Un arbre sale AU DÉMARRAGE = la session précédente a été coupée. On tranche
 # avant de lancer le moindre agent, sinon le travail orphelin part dans le
@@ -659,14 +689,27 @@ fi
 
 while [ "$turn" -lt "$MAX_TURNS" ]; do
   turn=$((turn + 1)); before="$(head_sha)"; attempt=0
-  resume_sid=""; continuations=0
+  resume_sid=""; continuations=0; quota_waits=0
+
+  # La tâche du tour, lue UNE fois en tête : son identifiant part dans
+  # turns.tsv (`task=B08` — coût par tâche et mapping exact du tableau de
+  # bord, qui devait le deviner via PROGRESS.md), et son éventuel tag
+  # `[model:…]` choisit le modèle de CE tour — les tâches mécaniques d'une
+  # campagne n'ont pas à payer le tarif du modèle des tâches dures.
+  task_line="$(awk '/^[[:space:]]*-[[:space:]]*\[ \]/{print; exit}' "$H/TODO.md" 2>/dev/null)"
+  task_id="$(printf '%s' "$task_line" | grep -oE '\[[A-Za-z]{1,3}[0-9]+[A-Za-z0-9-]*\]' | head -1 | tr -d '[]')"
+  task_model="$(printf '%s' "$task_line" | sed -n 's/.*\[model:\([A-Za-z0-9._-]*\)\].*/\1/p')"
+  TURN_MODEL="${task_model:-$MODEL}"
+  TURN_MODEL_ARG=()
+  [ -n "$TURN_MODEL" ] && TURN_MODEL_ARG=(--model "$TURN_MODEL")
+  [ -n "$task_model" ] && say "ℹ modèle du tour : $task_model (tag [model:…]${task_id:+ de $task_id})"
 
   # Capteur de contexte (cf. CONTEXT_BUDGET) : répété tant que c'est vrai —
   # comme « aucun commit », c'est un ÉTAT à corriger, pas un événement. Phrase
   # NOUVELLE : le tableau de bord ignore ce qu'il ne connaît pas, rien ne casse.
   if [ "$CONTEXT_BUDGET" -gt 0 ] 2>/dev/null; then
     ctx="$(ctx_bytes)"
-    [ "$ctx" -gt "$CONTEXT_BUDGET" ] && say "⚠ chemin de lecture obligatoire : $((ctx / 1024)) Ko (budget : $((CONTEXT_BUDGET / 1024)) Ko) — les plus lourds : $(ctx_top) → résumer les journaux / archiver, chaque tour repaie ce poids"
+    [ "$ctx" -gt "$CONTEXT_BUDGET" ] && say "⚠ chemin de lecture obligatoire : $((ctx / 1024)) Ko (budget : $((CONTEXT_BUDGET / 1024)) Ko) — les plus lourds : $(ctx_top) → résumer les journaux, et « ./$H/loop.sh --archive-done » entre deux sessions pour sortir les lots cochés ; chaque tour repaie ce poids"
   fi
 
   # Boucle interne : une erreur transitoire de l'API rejoue le MÊME tour, un
@@ -719,7 +762,7 @@ CONT
     ${TIMEOUT_CMD[@]+"${TIMEOUT_CMD[@]}"} "$AGENT_BIN" -p "$(cat "$base.prompt.md")" \
         --dangerously-skip-permissions --max-turns "$AGENT_MAX_TURNS" \
         ${DISALLOWED_ARG[@]+"${DISALLOWED_ARG[@]}"} \
-        ${MODEL_ARG[@]+"${MODEL_ARG[@]}"} ${RESUME_ARG[@]+"${RESUME_ARG[@]}"} \
+        ${TURN_MODEL_ARG[@]+"${TURN_MODEL_ARG[@]}"} ${RESUME_ARG[@]+"${RESUME_ARG[@]}"} \
         --output-format stream-json --verbose \
         --debug-file "$base.debug.log" \
         > "$base.jsonl" 2> "$base.err"
@@ -732,8 +775,10 @@ CONT
     # flux) ferait répondre « Binary file … matches » — bilan et coût perdus.
     res="$(grep -a -m1 '^HARNESS_RESULT' "$base.log" 2>/dev/null | sed 's/^HARNESS_RESULT //' || true)"
     say "ℹ tour $turn : code $rc, ${elapsed}s — ${res:-pas de ligne résultat}"
+    # `task=` s'ajoute au champ clé=valeur existant : les lecteurs de turns.tsv
+    # (monitor, digest) parsent des paires `\w+=\S+` — aucun format ne casse.
     printf '%s\t%s\t%s\t%ss\t%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "T$turn" "essai$attempt" \
-        "$elapsed" "rc=$rc" "${res:-—}" >> "$H/logs/turns.tsv"
+        "$elapsed" "rc=$rc" "${res:-—}${task_id:+ task=$task_id}" >> "$H/logs/turns.tsv"
 
     # Facture cumulée : le seul garde-fou qui protège d'une nuit à 300 $.
     cost="$(printf '%s' "$res" | sed -n 's/.*cost_usd=\([0-9.]*\).*/\1/p')"
@@ -768,6 +813,15 @@ CONT
       *) grep -qiE "$TRANSIENT_RE" "$base.jsonl" "$base.err" 2>/dev/null && transient=1 ;;
     esac
     if [ "$rc" -ne 0 ] && [ "$transient" -eq 1 ]; then
+      # Quota épuisé : attente LONGUE hors comptabilité des tentatives — la
+      # fenêtre se rouvre toute seule, mourir en code 7 gâcherait la session
+      # de nuit. Détection sur .err SEULEMENT (cf. QUOTA_RE).
+      if grep -qiE "$QUOTA_RE" "$base.err" 2>/dev/null && [ "$quota_waits" -lt "$QUOTA_RETRY_MAX" ]; then
+        quota_waits=$((quota_waits + 1))
+        say "⚠ quota épuisé (429 / limite de fenêtre) — attente longue ${QUOTA_RETRY_WAIT}s ($quota_waits/$QUOTA_RETRY_MAX) plutôt qu'un abandon"
+        sleep "$QUOTA_RETRY_WAIT"
+        continue
+      fi
       if [ "$attempt" -gt "$API_RETRY_MAX" ]; then
         die "API indisponible après $attempt tentatives (surcharge, quota ou réseau) → $base.err et $base.debug.log" 7
       fi

@@ -655,6 +655,12 @@ FINISH_HINT="\${FINISH_HINT:-}"
 # MCP branchés ici ne sont pas ceux d'ailleurs. À REVOIR avec \`claude mcp list\`
 # à chaque portage, en préfixant chaque serveur par \`mcp__\`.
 DISALLOWED="\${DISALLOWED:-WebFetch WebSearch Artifact CronCreate CronList CronDelete Workflow SendMessage PushNotification RemoteTrigger ToolSearch}"
+
+# Motifs d'outil À ESPACES (impossibles dans DISALLOWED, qui se découpe sur les
+# espaces), séparés par « | ». Par défaut : la PUBLICATION est refusée
+# MÉCANIQUEMENT — la boucle travaille, l'humain livre après relecture. Un agent
+# de clôture a déjà poussé et ouvert une PR sur la foi d'un fichier du projet.
+DISALLOWED_PATTERNS="\${DISALLOWED_PATTERNS:-Bash(git push:*)|Bash(gh pr create:*)|Bash(gh pr merge:*)|Bash(gh release:*)}"
 EOF
   note "✔ $H/project.sh écrit"
 fi

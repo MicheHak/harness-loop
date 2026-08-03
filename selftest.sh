@@ -248,6 +248,77 @@ if [ "$FILTER" = "" ]; then
   else
     ko "argv-denylist-pleine : la denylist n'atteint pas le CLI"
   fi
+  # Les motifs À ESPACES (Bash(git push:*)…) : impossibles dans DISALLOWED
+  # (découpé sur les espaces), ils passent par DISALLOWED_PATTERNS séparés par
+  # « | » et doivent arriver au CLI en UN argument chacun, intacts.
+  d="$(setup "argv-patterns")"
+  ( cd "$d" && FAKE_SCENARIOS=nothing AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \
+      DISALLOWED="WebFetch" DISALLOWED_PATTERNS='Bash(git push:*)|Bash(gh pr create:*)' \
+      bash ./harness/loop.sh >"$d.out" 2>&1 )
+  if grep -qxF -- 'Bash(git push:*)' "$d/harness/logs/.fake-argv" 2>/dev/null \
+     && grep -qxF -- 'Bash(gh pr create:*)' "$d/harness/logs/.fake-argv" 2>/dev/null; then
+    ok "argv-patterns (motifs à espaces intacts, un argument chacun)"
+  else
+    ko "argv-patterns : les motifs n'atteignent pas le CLI entiers"
+    grep -A4 -- '--disallowedTools' "$d/harness/logs/.fake-argv" 2>/dev/null | sed 's/^/      /'
+  fi
+  # DISALLOWED vide + motifs seuls : le drapeau doit quand même être posé.
+  d="$(setup "argv-patterns-seuls")"
+  ( cd "$d" && FAKE_SCENARIOS=nothing AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \
+      DISALLOWED="" DISALLOWED_PATTERNS='Bash(git push:*)' bash ./harness/loop.sh >"$d.out" 2>&1 )
+  if grep -q -- '--disallowedTools' "$d/harness/logs/.fake-argv" 2>/dev/null \
+     && grep -qxF -- 'Bash(git push:*)' "$d/harness/logs/.fake-argv" 2>/dev/null; then
+    ok "argv-patterns-seuls (drapeau posé même sans DISALLOWED)"
+  else
+    ko "argv-patterns-seuls"
+  fi
+
+  # Le tag [model:…] d'une tâche choisit le modèle de SON tour ; sans tag, le
+  # MODEL global s'applique — les tâches mécaniques ne paient plus le tarif
+  # des tâches dures.
+  d="$(setup "modele-par-tache")"
+  printf '# TODO — campagne « banc »\n\n- [ ] **[T1]** mécanique [model:sonnet-banc]\n- [ ] **[T2]** dure\n' > "$d/harness/TODO.md"
+  ( cd "$d" && git add -A >/dev/null 2>&1 && git commit -q -m "banc : todo modèle" >/dev/null 2>&1 )
+  ( cd "$d" && FAKE_SCENARIOS=commit-test AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \
+      MODEL=global-banc bash ./harness/loop.sh >"$d.out" 2>&1 )
+  if grep -A1 -x -- '--model' "$d/harness/logs/.fake-argv" 2>/dev/null | grep -q 'sonnet-banc'; then
+    ok "modele-par-tache (le tag [model:…] gagne sur MODEL global)"
+  else
+    ko "modele-par-tache : --model reçu = $(grep -A1 -x -- '--model' "$d/harness/logs/.fake-argv" 2>/dev/null | tail -1)"
+  fi
+  # …et la tâche du tour est écrite dans turns.tsv (task=T1) : coût par tâche,
+  # mapping exact du tableau de bord.
+  if grep -q 'task=T1' "$d/harness/logs/turns.tsv" 2>/dev/null; then
+    ok "turns-tsv-porte-la-tache (task=T1)"
+  else
+    ko "turns-tsv-porte-la-tache : $(tail -1 "$d/harness/logs/turns.tsv" 2>/dev/null)"
+  fi
+  d="$(setup "modele-global-sans-tag")"
+  ( cd "$d" && FAKE_SCENARIOS=commit-test AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \
+      MODEL=global-banc bash ./harness/loop.sh >"$d.out" 2>&1 )
+  if grep -A1 -x -- '--model' "$d/harness/logs/.fake-argv" 2>/dev/null | grep -q 'global-banc'; then
+    ok "modele-global-sans-tag (MODEL s'applique quand la tâche n'a pas de tag)"
+  else
+    ko "modele-global-sans-tag"
+  fi
+
+  # Le SPEC d'une campagne PRÉCÉDENTE (vécu : campagne mobile jouée avec le
+  # SPEC backend) : le préflight doit le voir quand le TODO nomme sa campagne.
+  d="$(setup "spec-perime")"
+  printf '# TODO — campagne « campagne-notre »\n\n- [ ] **[T1]** x\n' > "$d/harness/TODO.md"
+  ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh --check >"$d.out" 2>&1 )
+  if grep -q 'ne mentionne pas' "$d.out"; then
+    ok "preflight-spec-perime (SPEC muet sur la campagne du TODO → signalé)"
+  else
+    ko "preflight-spec-perime : rien signalé"
+  fi
+  printf '\ncampagne-notre\n' >> "$d/harness/SPEC.md"
+  ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh --check >"$d.out2" 2>&1 )
+  if ! grep -q 'ne mentionne pas' "$d.out2"; then
+    ok "preflight-spec-conforme (SPEC citant la campagne → silence)"
+  else
+    ko "preflight-spec-conforme : faux positif"
+  fi
 fi
 
 echo "── Incidents d'agent et d'API ──"
@@ -255,6 +326,14 @@ ENV="AGENT_CONTINUE_MAX=1" \
 expect "reprise-de-session"  0 "max-turns commit-test complete" "reprise de la session"
 ENV="API_RETRY_MAX=2" \
 expect "api-transitoire"     7 "api-error api-error api-error" "erreur transitoire"
+# Quota épuisé ≠ erreur passagère : deux 429 encaissés par des attentes
+# LONGUES (hors comptabilité API_RETRY_MAX), puis le tour aboutit — la
+# campagne se termine au lieu de mourir en code 7 au milieu de la nuit.
+ENV="API_RETRY_MAX=1 QUOTA_RETRY_WAIT=1 QUOTA_RETRY_MAX=2" \
+expect "quota-patiente"      0 "quota-error quota-error commit-test complete" "attente longue"
+# ... mais la patience est BORNÉE : quota_waits épuisé ⇒ code 7 comme avant.
+ENV="API_RETRY_MAX=1 QUOTA_RETRY_WAIT=1 QUOTA_RETRY_MAX=1" \
+expect "quota-borne"         7 "quota-error quota-error quota-error" "API indisponible"
 ENV="FAIL_MAX=2" \
 expect "agent-plante"        7 "crash crash" "agent en erreur"
 expect "aucun-commit"        5 "nothing nothing nothing" "tours sans commit"
@@ -780,6 +859,13 @@ if [ "$FILTER" = "" ] || case "lint" in *"$FILTER"*) true ;; *) false ;; esac; t
   lint_case "lint-sed-i-gnu"        1 "echo 'sed -i s/a/b/ fichier' >> harness/loop.sh"
   lint_case "lint-drapeau-gnu"      1 "echo 'readlink -f \"\$0\"' >> harness/loop.sh"
 # lint-ignore-end
+  # Le nom du DOSSIER du dépôt est déduit lui aussi : un dossier dont le nom
+  # est une SOUS-CHAÎNE d'un identifiant légitime du moteur déclenchait un
+  # faux positif garanti — vécu avec un worktree au nom tronqué, morceau d'un
+  # nom de cas de CE banc. Les frontières de mot (alphanum + tiret) doivent
+  # l'absorber : le jeton injecté contient le nom du dossier du cas en
+  # sous-chaîne, borné par des tirets, et lint DOIT rester vert.
+  lint_case "harness-pro"           0 "echo '# voisin du cas lint-harness-propre du banc' >> harness/loop.sh"
 fi
 
 # ── `--archive-done` ── chaque tour repaie la lecture de TODO.md : les lots
