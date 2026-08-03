@@ -171,7 +171,9 @@ if [ -n "${LAST_DIR:-}" ] && [ "$FILTER" = "" -o "${FILTER}" = "rescue" ]; then
   if git -C "$LAST_DIR" log --format=%s | grep -q '^harness: sauvetage'; then
     ok "rescue-message-compatible-hooks (« prefix: », sans espace avant les deux-points)"
   else
-    ko "rescue-message-compatible-hooks : « $(git -C "$LAST_DIR" log --format=%s | grep -i sauvetage | head -1) »"
+    # Diagnostic COMPLET : un seul sujet filtré ne dit pas lequel manque ni
+    # pourquoi — imprimer TOUS les sujets du dépôt du cas.
+    ko "rescue-message-compatible-hooks : sujets = $(git -C "$LAST_DIR" log --format='«%s»' | tr '\n' ' ')"
   fi
 fi
 expect "rescue-refuse-test-supprime" 3 "delete-test-dirty" "des tests ont disparu"
