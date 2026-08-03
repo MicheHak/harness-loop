@@ -77,6 +77,11 @@ chk('SIG : suite ROUGE en dernier', SIG.suite === false, SIG.suite);
 chk('SIG : 277 tests lus',        SIG.tests === 277, SIG.tests);
 chk('SIG : 7.21 $ lus',           SIG.spent === 7.21, SIG.spent);
 chk('SIG : 1 sauvetage',          SIG.rescues === 1, SIG.rescues);
+const SIGF = T.loopSignals(T.parseLoopLog([
+  '═══ session x ═══',
+  '2026-08-03 10:00:01\t⚠ FLAKE : suite rouge au run 1, verte au run 2 (tour 3)',
+].join('\n')).rows);
+chk('SIG : 1 flake', SIGF.flakes === 1, SIGF.flakes);
 chk('SIG : 1 reprise, 1 rejeu',   SIG.resumes === 1 && SIG.retries === 1, [SIG.resumes, SIG.retries]);
 chk("SIG : motif d'arrêt",        /suite ROUGE/.test(SIG.stop || ''), SIG.stop);
 
@@ -130,6 +135,9 @@ const tr = T.parseTurns('2026-07-30 15:14:00\tT28\tessai1\t1198s\trc=0\tsubtype=
 chk('turns : 1 tour + 1 note', tr.filter(x=>x.kind==='turn').length===1 && tr.filter(x=>x.kind==='note').length===1, tr.map(x=>x.kind));
 chk('turns : coût 10.04', tr[0].cost === 10.04, tr[0].cost);
 chk('turns : note SANS-TEST + sha', tr[1].tag==='SANS-TEST' && tr[1].sha==='f570dad', tr[1]);
+const trt = T.parseTurns('2026-08-03 10:00:00	T3	essai1	200s	rc=0	subtype=success is_error=False num_turns=9 cost_usd=1.10 session=y task=B08');
+chk('turns : task= exposé', trt[0].task === 'B08', trt[0].task);
+chk('turns : task= absent ⇒ vide', tr[0].task === '', tr[0].task);
 
 // Coût cumulé : le tour EN COURS ne compte que tant que la boucle n'a pas
 // écrit sa ligne. Sans dédup par session, le dernier tour comptait deux fois

@@ -188,6 +188,9 @@ case "$scenario" in
   api-error)
     echo "API Error: 529 Overloaded" >&2
     exit 1 ;;
+  quota-error)   # quota épuisé (fenêtre d'abonnement) : la boucle doit DORMIR, pas mourir
+    echo "API Error: 429 usage limit reached" >&2
+    exit 1 ;;
   crash)
     echo "boom" >&2
     exit 3 ;;
