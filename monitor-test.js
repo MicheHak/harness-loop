@@ -30,8 +30,12 @@ const html = fs.readFileSync(require('path').join(__dirname, 'harness-monitor.ht
 const OPEN = '\n<script>\n', CLOSE = '\n</script>\n';
 const start = html.indexOf(OPEN) + OPEN.length;
 const body  = html.slice(start, html.indexOf(CLOSE, start));
-const pure  = body.slice(0, body.lastIndexOf('/* ====', body.indexOf('   RENDU')));
-eval(pure + '\nglobalThis.T={parseTurns,parseTodo,parseBugs,parseLoopLog,loopSignals,sniffVerdict,readLive,totalSpent,ctxWindow,costTrack,costChartSvg};');
+// ⚠ L'ancre vise la LIGNE de titre de la bannière, seule sur sa ligne — pas la
+// simple sous-chaîne : un commentaire qui contenait le mot en tête de ligne a
+// déplacé la coupe en amont, et la moitié des fonctions pures disparaissait
+// (« parseTurns is not defined », loin de la vraie cause).
+const pure  = body.slice(0, body.lastIndexOf('/* ====', body.indexOf('\n   RENDU\n')));
+eval(pure + '\nglobalThis.T={parseTurns,parseTodo,parseBugs,parseLoopLog,loopSignals,sniffVerdict,readLive,totalSpent,ctxWindow,costTrack,costChartSvg,todoRibbon,escHtml};');
 const T = globalThis.T;
 let ko = 0;
 const chk = (nom, cond, got) => { if (cond) console.log('  ok  ' + nom); else { console.log('  KO  ' + nom + '  →  ' + JSON.stringify(got)); ko++; } };
@@ -52,6 +56,39 @@ chk('TODO : id « A2b »', all[1].id === 'A2b', all[1]);
 chk('TODO : id « **[T1]** »', all[2].id === 'T1' && all[2].text === 'tâche du gabarit générique', all[2]);
 chk('TODO : id « [T2] »', all[3].id === 'T2', all[3]);
 chk('TODO : sans id', all[4].id === '' && all[4].text === 'sans identifiant du tout', all[4]);
+
+/* --- frise des tickets ----------------------------------------------------
+   Une case par ticket, l'ambre sur la PREMIÈRE non cochée, le gris sur tout ce
+   qui suit : c'est la lecture « ce qu'il reste à faire » d'un coup d'œil. */
+const frise = T.todoRibbon(todo.lots);
+chk('frise : une case par ticket', (frise.match(/<i class="tick/g) || []).length === 5, frise);
+chk('frise : la 1re cochée est « done »', /^<i class="tick done"/.test(frise), frise.slice(0, 60));
+chk('frise : la 1re NON cochée est « now »', (frise.match(/tick now/g) || []).length === 1, frise);
+chk('frise : les suivantes sont « todo » (gris)', (frise.match(/tick todo/g) || []).length === 3, frise);
+// L'écart entre lots ne se pose jamais sur la toute première case : sinon la
+// frise démarre décalée du bord, et l'œil croit à un lot vide devant.
+chk('frise : écart de lot posé une seule fois (pas sur la 1re case)',
+    (frise.match(/ lot"/g) || []).length === 1 && !/^<i class="tick done lot"/.test(frise), frise);
+chk('frise : libellé et lot dans l\'infobulle', /title="Lot A — premier · \[A1\] tâche finie — fait"/.test(frise), frise);
+chk('frise : aucun ticket → chaîne vide (le rendu pose son repli)', T.todoRibbon([]) === '', T.todoRibbon([]));
+// Les libellés viennent de TODO.md, écrit à la main : un guillemet ou un chevron
+// y est banal et casserait l'attribut title — ou pire, injecterait du balisage.
+const frisePiege = T.todoRibbon([{name:'Lot "X" <b>', tasks:[{done:false, id:'Z1', text:'a < b & "c"'}]}]);
+chk('frise : titre échappé', !/<b>/.test(frisePiege) && /&quot;/.test(frisePiege) && /&lt;/.test(frisePiege), frisePiege);
+// Un TODO autoportant porte des lignes de 400 caractères : l'infobulle tronque.
+const friseLong = T.todoRibbon([{name:'L', tasks:[{done:false, id:'A1', text:'x'.repeat(400)}]}]);
+chk('frise : infobulle tronquée', /…/.test(friseLong) && friseLong.length < 300, friseLong.length);
+
+/* Contrat réparti CSS ↔ JS ↔ légende : les trois doivent exister ensemble,
+   sinon la frise sort invisible ou muette sans qu'aucun test ne rougisse. */
+chk('frise : règle CSS du gris « à faire »', /\.tick\.todo\{background:var\(--faint\)/.test(html), null);
+chk('frise : règle CSS de la case en cours', /\.tick\.now\{background:var\(--warn\)/.test(html), null);
+chk('frise : conteneur déclaré dans le HTML', /id="rib-todo"/.test(html) && /id="rib-todo-note"/.test(html), null);
+chk('frise : légende annonce le gris', /gris = à faire/.test(html), null);
+// Archiver ne doit pas faire reculer l'avancement : le monitor lit l'archive.
+chk('archive : fichier configuré', /todoArchiveFile:\s*'TODO-archive\.md'/.test(body), null);
+chk('archive : relue à chaque tick', /conditionalGet\(CONFIG\.todoArchiveFile\)/.test(body), null);
+chk('archive : comptée dans les totaux', /const allLots\s*=\s*\[\.\.\.arch\.lots,\s*\.\.\.todo\.lots\]/.test(body), null);
 
 const log = [
 '═══ session 0730-1800 · projet · 2026-07-30 18:00:00 ═══',

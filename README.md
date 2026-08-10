@@ -151,6 +151,14 @@ et le nombre de tests découverts) et `./harness/loop.sh`.
 | `DISALLOWED` | l'agent tourne en `--dangerously-skip-permissions` : le refus nominal est la **seule** barrière (une allowlist ne fait que pré-approuver, elle n'interdit rien). Cette liste dépend de la **machine** autant que du projet — les serveurs MCP branchés ici ne sont pas ceux d'ailleurs. La revoir avec `claude mcp list` à chaque portage. |
 | `TEST_PATHS_RE` | sert à trois choses : savoir quand recompter les tests, retrancher les chemins de test du signal `SANS-TEST`, et **refuser un sauvetage automatique quand un fichier de test a été supprimé**. Un motif qui ne correspond pas à l'arborescence réelle rend ce dernier garde-fou muet. |
 
+Un quatrième, moins délicat mais plus cher : **`MODEL`**. Laissé vide, c'est le
+défaut du CLI qui décide — un choix que personne n'a fait, alors que c'est le
+premier levier de coût d'une campagne (mesuré : 5,9 $ le tour sur le modèle le
+plus capable, sur des dizaines de tours). `init.sh` l'écrit désormais dans le
+`project.sh` généré, à côté des autres réglages : le régler là plutôt qu'à
+chaque lancement évite qu'une session lancée à la hâte reparte sur autre chose
+que les précédentes.
+
 ### Le piège du dépôt polyglotte
 
 Le harness n'a **qu'un** `TEST_CMD`. Sur un dépôt qui héberge deux suites — un
@@ -217,12 +225,16 @@ c'est la seule dépendance potentielle à PowerShell.
   les cases cochées d'une campagne enchaînée sont de l'histoire. Entre deux
   sessions seulement (le verrou l'interdit pendant), et jamais au prix d'une
   case perdue (total vérifié avant écriture).
-- **Le poids du chemin de lecture est surveillé** : consigne + campagne +
-  `CLAUDE.md` sont pesés à chaque tour ; au-delà de `CONTEXT_BUDGET` (60 Ko par
-  défaut, 0 = coupé), la boucle nomme les fichiers à résumer. Signal, jamais
-  blocage — des journaux qui enflent renchérissent et dégradent chaque tour
-  suivant, et les règles « journaux maigres » de la consigne ne se vérifient
-  pas toutes seules.
+- **Le poids du chemin de lecture est surveillé** : consigne + campagne
+  (`SPEC`, `PROGRESS`, `DECISIONS`, `TODO`) + `CLAUDE.md` sont pesés à chaque
+  tour ; au-delà de `CONTEXT_BUDGET` (60 Ko par défaut, 0 = coupé), la boucle
+  nomme les fichiers à résumer. Signal, jamais blocage — des journaux qui
+  enflent renchérissent et dégradent chaque tour suivant, et les règles
+  « journaux maigres » de la consigne ne se vérifient pas toutes seules.
+  `DECISIONS.md` en fait partie depuis la v1.5.0 : la consigne ne l'impose pas
+  explicitement, mais un fichier dont la raison d'être est « qu'un tour suivant
+  ne défasse pas un choix délibéré » n'a d'effet que relu — mesuré à 45 Ko sur
+  une campagne de 39 tours, plus lourd que `TODO.md`, et jusque-là invisible.
 - **3 tours sans commit ⇒ arrêt** (code 5). `COMPLETE` est re-vérifié par la
   boucle : une revendication fausse est rejetée.
 - **La publication est refusée mécaniquement** : `DISALLOWED_PATTERNS`
@@ -316,6 +328,19 @@ Vient ensuite le **verdict de la suite rejouée par la boucle** après chaque to
 bord suffixe d'un `?` un verdict lu dans le flux de l'agent et non vérifié. Puis
 la dette : commits sans test neuf, commits de **sauvetage** (faits par la boucle,
 tests verts mais tâche jamais relue), défauts trouvés hors tâche.
+
+Trois rubans, trois axes. **Durée par tour** et **coût par tour** racontent la
+session ; la **frise des tickets** raconte la campagne : une case par tâche,
+dans l'ordre de `TODO.md`, verte si faite, ambre sur celle du tour, **grise
+tant qu'elle attend**. Les rubans du haut portent bien un prévisionnel gris,
+mais ses barres sont des *tours* estimés et anonymes — elles disent « il reste
+sans doute douze tours », jamais *ce qu'il reste à faire*. La frise répond à
+l'autre question, sans dérouler l'onglet des lots : les lots y sont séparés
+d'un écart, l'infobulle donne l'identifiant et le libellé, et la vue se
+recentre toute seule sur la case ambre. Elle lit **aussi `TODO-archive.md`** :
+sans cela, `--archive-done` faisait reculer l'avancement affiché, effondrait
+le rythme observé et doublait le prévisionnel — les tâches sorties de
+`TODO.md` restent des tâches faites.
 
 Les cinq vues — lots, revue humaine, direct, outils, supervision — sont des
 **onglets** : une seule à l'écran, sur toute la hauteur. En grille, chacune

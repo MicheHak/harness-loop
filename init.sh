@@ -572,6 +572,16 @@ $POLY_TXT
 # Nom affiché dans la bannière de démarrage.
 PROJECT_NAME="\${PROJECT_NAME:-$PROJECT}"
 
+# Modèle de l'agent de tour. VIDE = le défaut du CLI, c'est-à-dire un choix que
+# personne n'a fait : c'est pourtant le premier levier de coût de la campagne —
+# mesuré sur une campagne réelle, 5,9 \$ le tour sur le modèle le plus capable,
+# et la facture d'un lot de 60 tâches en dépend plus que de tout le reste.
+# Le régler ICI plutôt qu'à chaque lancement évite qu'une session lancée à la
+# hâte reparte sur autre chose que les précédentes (le monitor affiche le
+# modèle du tour en cours, mais après coup).
+# Surchargeable à la volée :  MODEL=… ./$H/loop.sh
+MODEL="\${MODEL:-}"
+
 # Préfixe des messages de commit que la BOUCLE écrit elle-même (sauvetages) :
 # le message composé est « <préfixe>: <texte> ». ⚠ Il doit rester compatible
 # avec les hooks commit-msg du dépôt hôte — face à du conventional-commits,

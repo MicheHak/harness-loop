@@ -239,6 +239,18 @@ claude mcp list
 Chaque serveur listé doit y figurer, préfixé de `mcp__`. Si un serveur doit
 rester autorisé, dis **lequel et pourquoi** — c'est une décision, pas un oubli.
 
+### `MODEL` — le réglage le plus cher, et le seul qu'on oublie
+
+Vide, c'est le défaut du CLI qui décide : un choix que personne n'a fait, alors
+que c'est le premier levier de coût d'une campagne (mesuré : 5,9 $ le tour sur
+le modèle le plus capable, sur des dizaines de tours — le double d'un modèle de
+palier inférieur, pour un travail souvent équivalent sur des tâches cadrées).
+
+**Preuve** : la valeur retenue, et la raison. Un modèle de raisonnement haut de
+gamme se justifie pour une campagne de conception ; pour un lot de corrections
+guidées par un document, le palier en dessous suffit le plus souvent. Demande à
+l'humain — c'est sa facture.
+
 ### `STOP_APP`, `BUILD_CMD`, `PROJECT_NOTES`, `COMMIT_PREFIX`, `FINISH_HINT`
 
 - `STOP_APP` : `true` s'il n'y a pas d'application qui verrouille ses propres

@@ -164,6 +164,17 @@
   .ribbon:hover .bar.ghost{opacity:.15} .ribbon .bar.ghost:hover{opacity:.6}
   @keyframes breathe{50%{opacity:.45}}
 
+  /* Frise des tickets : cases de pleine hauteur (≠ barres, dont la hauteur code
+     une durée — ici rien à coder, un ticket vaut un ticket). Le gris reprend
+     celui du prévisionnel : dans les rubans, gris = ce qui n'a pas eu lieu. */
+  .ribbon.tickets{height:16px;align-items:stretch}
+  .tick{flex:0 0 8px;border-radius:2px;background:var(--ok);opacity:.55;transition:opacity .15s}
+  .ribbon:hover .tick{opacity:.3} .ribbon .tick:hover{opacity:1}
+  .tick.todo{background:var(--faint);opacity:.32}
+  .ribbon:hover .tick.todo{opacity:.2} .ribbon .tick.todo:hover{opacity:.75}
+  .tick.now{background:var(--warn);opacity:1;animation:breathe 2s ease-in-out infinite}
+  .tick.lot{margin-left:7px}
+
   .flow-wrap{padding:22px 22px 0}
   .flow{display:flex;gap:1px;height:26px;align-items:stretch;border-radius:4px;
         overflow:hidden;background:var(--surface);border:1px solid var(--line)}
@@ -349,6 +360,8 @@
   <div class="ribbon dur" id="rib-dur"></div>
   <div class="lbl" style="margin-top:6px"><span>coût par tour ($)</span><span id="rib-cost-note"></span></div>
   <div class="ribbon cost" id="rib-cost"></div>
+  <div class="lbl" style="margin-top:6px"><span>tickets de la campagne · vert = fait · ambre = en cours · gris = à faire</span><span id="rib-todo-note"></span></div>
+  <div class="ribbon tickets" id="rib-todo"></div>
 </div>
 
 <div class="flow-wrap">
@@ -435,6 +448,13 @@
 const CONFIG = {
   statusFile:  'status.txt',
   todoFile:    'TODO.md',
+  /* Les lots entièrement cochés que « loop.sh --archive-done » a sortis de
+     TODO.md. Sans eux, archiver FAUSSE tout ce qui se compte : les tâches
+     finies disparaissent, le pourcentage d'avancement s'effondre, le rythme
+     observé (tâches/tour) s'écroule et le prévisionnel promet une campagne
+     deux fois plus longue. Absent tant que rien n'a été archivé → 404 attendu,
+     avalé comme pour BUGS/PROGRESS. */
+  todoArchiveFile: 'TODO-archive.md',
   turnsFile:   'logs/turns.tsv',
   logsDir:     'logs/',
   bugsFile:    'BUGS.md',       // file d'action humaine : dettes + défauts trouvés
@@ -457,7 +477,7 @@ const CONFIG = {
    ÉTAT — le dashboard ne fait que lire, tout son état tient ici
    ========================================================================= */
 const S = {
-  status: '', todo: '', turnsRaw: '', bugs: '', progress: '', loop: '',
+  status: '', todo: '', todoArchive: '', turnsRaw: '', bugs: '', progress: '', loop: '',
   locked: null,            // true/false/null — une boucle tourne-t-elle vraiment ?
   err: '',                 // stderr du tour en cours : une panne dure y atterrit
                            // AVANT que le .jsonl ait pu écrire sa ligne `result`
@@ -697,6 +717,12 @@ function totalSpent(turns, result){
   return base + (result.total_cost_usd || 0);
 }
 
+/* Échappement HTML. Il vit ICI, dans la zone PURE, et non avec les helpers de
+   rendu : le banc (monitor-test.js) n'évalue que ce qui précède la bannière de
+   rendu, donc toute fonction testable qui compose du balisage a besoin de lui
+   au-dessus. `esc`, plus bas, n'en est que l'alias historique. */
+const escHtml = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
 /* ============================================================================
    PARSING DE TODO.md
    "## Lot X — titre" = colonne. "- [ ] ID — texte" = tâche, avec ses lignes
@@ -735,6 +761,45 @@ function parseTodo(raw){
     if (!line.trim()) task = null;
   }
   return {title, lots: lots.filter(l => l.tasks.length)};
+}
+
+/* ============================================================================
+   FRISE DES TICKETS — une case = un ticket, dans l'ordre de la campagne
+   ----------------------------------------------------------------------------
+   Le ruban de durée porte déjà un prévisionnel gris, mais ses barres sont des
+   TOURS estimés et anonymes : elles disent « il reste sans doute 12 tours »,
+   jamais CE QU'IL RESTE À FAIRE. Cette frise-ci travaille sur l'autre axe —
+   les tickets eux-mêmes, archive comprise — pour qu'un coup d'œil, sans
+   dérouler l'onglet des lots, réponde à « où en est la campagne et qu'est-ce
+   qui attend ? ». Vert = fait, ambre = en cours, GRIS = à faire.
+
+   L'ambre marque la PREMIÈRE case non cochée : l'ordre de TODO.md est
+   contractuel (il encode les dépendances), donc c'est bien la tâche du tour.
+   Les lots sont séparés par un écart — sans lui, 60 tickets font une bouillie
+   où l'on ne situe plus rien.
+
+   Pure et testable : rend une chaîne, ne touche à aucun DOM.
+   ========================================================================= */
+function todoRibbon(lots){
+  const cells = [];
+  let currentSeen = false;
+  for (const lot of lots){
+    let head = true;
+    for (const t of lot.tasks){
+      const now = !t.done && !currentSeen;
+      if (now) currentSeen = true;
+      const k = t.done ? 'done' : now ? 'now' : 'todo';
+      const etat = t.done ? 'fait' : now ? 'en cours' : 'à faire';
+      // Libellé tronqué : un TODO autoportant porte des lignes de 400 caractères,
+      // et une infobulle de cette taille est illisible autant qu'inutile.
+      const label = (t.id ? '[' + t.id + '] ' : '') + t.text;
+      const court = label.length > 120 ? label.slice(0, 120) + '…' : label;
+      cells.push(`<i class="tick ${k}${head && cells.length ? ' lot' : ''}"`
+        + ` title="${escHtml(lot.name)} · ${escHtml(court)} — ${etat}"></i>`);
+      head = false;
+    }
+  }
+  return cells.join('');
 }
 
 /* ============================================================================
@@ -1052,7 +1117,7 @@ function ctxWindow(model){
    RENDU
    ========================================================================= */
 const $ = id => document.getElementById(id);
-const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const esc = escHtml;   // défini plus haut, dans la zone que le banc peut évaluer
 const hms = t => t ? new Date(t).toLocaleTimeString('fr-FR',{hour12:false}) : '';
 const secs = s => s == null ? '—' : s < 60 ? s + 's' : Math.floor(s/60) + 'm' + String(s%60).padStart(2,'0');
 const ago = t => { const s = Math.round((Date.now()-t)/1000);
@@ -1063,6 +1128,7 @@ function render(){
   const turns = parseTurns(S.turnsRaw).filter(r => r.kind === 'turn');
   const notes = parseTurns(S.turnsRaw).filter(r => r.kind === 'note');
   const todo  = parseTodo(S.todo);
+  const arch  = parseTodo(S.todoArchive);
   const L     = readLive(S.live);
   const LL    = parseLoopLog(S.loop);
   const SIG   = loopSignals(LL.rows);
@@ -1078,7 +1144,13 @@ function render(){
   const turnNo   = S.base ? +(S.base.match(/^turn-(\d+)/)||[])[1] : (turns.length ? turns[turns.length-1].turn : null);
   const finished = !!L.result;
 
-  const allTasks = todo.lots.flatMap(l => l.tasks);
+  /* Les lots archivés viennent EN TÊTE : on n'archive que du entièrement coché,
+     donc ils précèdent dans l'ordre de la campagne. Tout ce qui se COMPTE les
+     inclut — sans quoi « --archive-done » ferait reculer l'avancement affiché,
+     effondrerait le rythme observé et doublerait le prévisionnel. Le board,
+     lui, ne montre que le TODO actif : c'est un plan de travail, pas l'histoire. */
+  const allLots  = [...arch.lots, ...todo.lots];
+  const allTasks = allLots.flatMap(l => l.tasks);
   const doneTasks= allTasks.filter(t => t.done).length;
 
   /* --- statut ------------------------------------------------------------ */
@@ -1198,6 +1270,22 @@ function render(){
              : `${turns.length} tours · ${doneTasks}/${allTasks.length} tâches (${pctTask} %)`;
   $('rib-cost-note').textContent = maxCost ? 'max ' + maxCost.toFixed(2) + ' $' : '';
   $('rib-cost').scrollLeft = $('rib-cost').scrollWidth;
+
+  /* --- frise des tickets : ce qu'il reste à faire, nommé ------------------ */
+  $('rib-todo').innerHTML = todoRibbon(allLots)
+    || '<span class="pmeta" style="align-self:center">aucun ticket dans TODO.md</span>';
+  const nowLot = (allLots.find(l => l.tasks.some(t => !t.done)) || {}).name || '';
+  const nArch  = arch.lots.flatMap(l => l.tasks).length;
+  $('rib-todo-note').textContent = !allTasks.length ? ''
+    : `${doneTasks}/${allTasks.length} faits · ${remain} à faire`
+      + (nowLot ? ` · en cours : ${nowLot}` : '')
+      + (nArch  ? ` · ${nArch} archivés` : '');
+  // Garder la case AMBRE en vue : sur 60 tickets la frise déborde, et la seule
+  // position qui compte est le présent. offsetLeft plutôt qu'un calcul de
+  // largeur : les écarts entre lots fausseraient l'arithmétique.
+  const nowTick = $('rib-todo').querySelector('.tick.now');
+  if (nowTick)
+    $('rib-todo').scrollLeft = Math.max(0, nowTick.offsetLeft - $('rib-todo').clientWidth + 120);
   // Garder le PRÉSENT en vue : coller au bout, c'était juste avant les fantômes ;
   // avec eux, ce serait montrer le futur et cacher le tour en cours.
   $('rib-dur').scrollLeft = Math.max(0, nowWidth - $('rib-dur').clientWidth + 80);
@@ -1451,6 +1539,7 @@ async function tick(){
   const r = await Promise.allSettled([
     conditionalGet(CONFIG.statusFile).then(v => { if (v != null) S.status = v; }),
     conditionalGet(CONFIG.todoFile).then(v   => { if (v != null) S.todo = v; }),
+    conditionalGet(CONFIG.todoArchiveFile).then(v => { if (v != null) S.todoArchive = v; }).catch(()=>{}),
     conditionalGet(CONFIG.turnsFile).then(v  => { if (v != null) S.turnsRaw = v; }),
     conditionalGet(CONFIG.bugsFile).then(v   => { if (v != null) S.bugs = v; }).catch(()=>{}),
     conditionalGet(CONFIG.progressFile).then(v => { if (v != null) S.progress = v; }).catch(()=>{}),

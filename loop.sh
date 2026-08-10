@@ -360,7 +360,13 @@ is_complete() { [ "$(tr -d '[:space:]' < "$H/status.txt" 2>/dev/null)" = "COMPLE
 # Mesure brute en octets — il ne s'agit pas de compter des tokens, mais de
 # voir la DÉRIVE : un journal qui triple se voit très bien en octets.
 ctx_files() { local f
-  for f in "$H/prompt.md" "$H/CLAUDE.md" "$H/SPEC.md" "$H/PROGRESS.md" "$H/TODO.md" CLAUDE.md; do
+  # DECISIONS.md en fait partie : la consigne ne l'impose pas explicitement,
+  # mais un fichier dont la raison d'être est « qu'un tour suivant ne défasse
+  # pas un choix délibéré » n'a d'effet QUE relu — et il grossit d'une entrée
+  # par décision. Mesuré sur une campagne de 39 tours : 45 Ko, plus lourd que
+  # TODO.md, et totalement invisible au capteur tant qu'il n'était pas compté.
+  for f in "$H/prompt.md" "$H/CLAUDE.md" "$H/SPEC.md" "$H/PROGRESS.md" \
+           "$H/DECISIONS.md" "$H/TODO.md" CLAUDE.md; do
     [ -f "$f" ] && printf '%s\n' "$f"
   done; return 0; }
 ctx_bytes() { local f t=0; for f in $(ctx_files); do t=$((t + $(wc -c < "$f"))); done; printf '%s\n' "$t"; }
