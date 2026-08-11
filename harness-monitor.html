@@ -625,9 +625,11 @@ function parseTurns(raw){
         task: kv.task || '',
       });
     } else if (c.length >= 4){
-      // Une seule forme de note existe aujourd'hui (loop.sh l.433) : SANS-TEST,
-      // écrite quand un tour commite sans que le compte de tests bouge. C'est
-      // donc la file de relecture prioritaire, pas la liste des commits.
+      // Notes écrites par la boucle, distinguées par leur tag : SANS-TEST (un
+      // tour a commité sans que le compte de tests bouge — la file de
+      // relecture prioritaire, pas la liste des commits), FLAKE (suite rouge
+      // au 1er run, verte au rejeu) et QUOTA (attente longue de réouverture de
+      // fenêtre : ce qui explique un tour de plusieurs heures).
       const m = (c[3] || '').match(/^([0-9a-f]{7,40})\s+(.*)$/);
       out.push({kind: 'note', ts: c[0], turn: +(c[1] || '').replace(/^T/, ''),
                 tag: (c[2] || '').trim(), sha: m ? m[1] : '',

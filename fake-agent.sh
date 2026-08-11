@@ -191,6 +191,13 @@ case "$scenario" in
   quota-error)   # quota épuisé (fenêtre d'abonnement) : la boucle doit DORMIR, pas mourir
     echo "API Error: 429 usage limit reached" >&2
     exit 1 ;;
+  quota-nu)   # MÊME épuisement, libellé SANS code HTTP — la forme que le CLI
+    # emploie pour la fenêtre d'abonnement. Elle ne matche AUCUN motif réseau :
+    # tant que la détection du quota dépendait de TRANSIENT_RE, ce cas partait
+    # dans le chemin « l'agent plante » sans la moindre attente. Le fixture
+    # `quota-error` masquait le trou en écrivant les deux libellés à la fois.
+    echo "Claude usage limit reached · your limit will reset at 10pm" >&2
+    exit 1 ;;
   crash)
     echo "boom" >&2
     exit 3 ;;

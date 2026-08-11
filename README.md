@@ -247,7 +247,14 @@ c'est la seule dépendance potentielle à PowerShell.
 - **Quota épuisé ≠ plantage** : un 429 / « usage limit » sur le stderr du tour
   déclenche des attentes longues (`QUOTA_RETRY_WAIT`, 30 min ×
   `QUOTA_RETRY_MAX` 12) au lieu du code 7 — la fenêtre se rouvre toute seule,
-  la session de nuit survit.
+  la session de nuit survit. La détection est INDÉPENDANTE de `TRANSIENT_RE`
+  (un libellé sans code HTTP compte aussi), l'attente est tracée dans
+  `turns.tsv` (`QUOTA`), et elle ne prélève RIEN sur le budget de rejeu des
+  erreurs transitoires — celui-ci a son propre compteur.
+- **Un comptage de tests en BAISSE se rejoue avant le verdict** : le run de
+  découverte d'un vrai projet se tronque sous charge (suite verte, aucun test
+  supprimé, et pourtant un arrêt code 3). Le meilleur de deux comptages fait
+  foi ; une vraie suppression échoue aux deux.
 - **Le préflight repère un `SPEC.md` d'une campagne précédente** (le TODO
   nomme sa campagne « … », le SPEC doit la nommer aussi) — vécu : une campagne
   entière jouée avec l'objectif gelé de la précédente.

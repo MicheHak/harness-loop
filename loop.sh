@@ -696,6 +696,14 @@ fi
 while [ "$turn" -lt "$MAX_TURNS" ]; do
   turn=$((turn + 1)); before="$(head_sha)"; attempt=0
   resume_sid=""; continuations=0; quota_waits=0
+  # `attempt` NUMÉROTE les passages dans la boucle interne (nom des fichiers du
+  # tour, ligne turns.tsv) : reprises et attentes de quota le font monter elles
+  # aussi. Le budget de rejeu d'une erreur TRANSITOIRE a donc son compteur à
+  # lui — mesuré : avec l'ancien code, 3 attentes de quota (sur 12 autorisées)
+  # suffisaient à épuiser API_RETRY_MAX, et le 529 suivant sortait en code 7
+  # sans un seul rejeu, au milieu de la nuit qu'on voulait sauver. Deux
+  # reprises après plafond d'outils faisaient de même (3 rejeux → 1).
+  api_tries=0
 
   # La tâche du tour, lue UNE fois en tête : son identifiant part dans
   # turns.tsv (`task=B08` — coût par tâche et mapping exact du tableau de
@@ -813,25 +821,44 @@ CONT
     # lui-même et le motif d'arrêt est dans le résultat, pas dans le réseau.
     # `debug.log` est EXCLU de la recherche : 57 Ko de couche API par tour, où
     # tout motif large finit par matcher quelque chose (cf. TRANSIENT_RE).
+    # Le CLI s'est-il arrêté DE LUI-MÊME ? Si oui, le motif est dans le
+    # résultat, pas dans le réseau, et aucun rejeu n'est justifié : ni pour un
+    # transitoire, ni pour un quota (un 429 relancé et absorbé en cours de tour
+    # laisse sa trace dans .err sans avoir empêché le tour d'aboutir).
+    stopped_itself=0
+    case "$res" in *subtype=success*|*error_max_turns*) stopped_itself=1 ;; esac
     transient=0
-    case "$res" in
-      *subtype=success*|*error_max_turns*) ;;
-      *) grep -qiE "$TRANSIENT_RE" "$base.jsonl" "$base.err" 2>/dev/null && transient=1 ;;
-    esac
+    quota=0
+    if [ "$stopped_itself" -eq 0 ]; then
+      grep -qiE "$TRANSIENT_RE" "$base.jsonl" "$base.err" 2>/dev/null && transient=1
+      grep -qiE "$QUOTA_RE" "$base.err" 2>/dev/null && quota=1
+    fi
+    # Quota épuisé : attente LONGUE hors comptabilité des tentatives — la
+    # fenêtre se rouvre toute seule, mourir en code 7 gâcherait la session de
+    # nuit. Détection sur .err SEULEMENT (cf. QUOTA_RE), et INDÉPENDANTE du
+    # transitoire : imbriqué sous lui, le test n'était atteint que si
+    # TRANSIENT_RE avait déjà matché, c'est-à-dire pour les seuls libellés
+    # réseau (« API Error: 429 », « Overloaded »). Les alternatives « usage
+    # limit » et « quota » de QUOTA_RE étaient donc INATTEIGNABLES : un arrêt
+    # annoncé « usage limit reached » sans code HTTP partait dans le chemin
+    # « l'agent plante », sans la moindre attente. Le faux agent du banc
+    # écrivait les deux motifs à la fois, ce qui masquait le trou.
+    if [ "$rc" -ne 0 ] && [ "$quota" -eq 1 ] && [ "$quota_waits" -lt "$QUOTA_RETRY_MAX" ]; then
+      quota_waits=$((quota_waits + 1))
+      say "⚠ quota épuisé (429 / limite de fenêtre) — attente longue ${QUOTA_RETRY_WAIT}s ($quota_waits/$QUOTA_RETRY_MAX) plutôt qu'un abandon"
+      # Tracé en machine, pas seulement dans loop.log : sinon un tour de six
+      # heures d'attente se lit comme un tour long inexpliqué.
+      printf '%s\tT%s\tQUOTA\tattente %ss (%s/%s)\n' "$(date '+%Y-%m-%d %H:%M:%S')" \
+          "$turn" "$QUOTA_RETRY_WAIT" "$quota_waits" "$QUOTA_RETRY_MAX" >> "$H/logs/turns.tsv"
+      sleep "$QUOTA_RETRY_WAIT"
+      continue
+    fi
     if [ "$rc" -ne 0 ] && [ "$transient" -eq 1 ]; then
-      # Quota épuisé : attente LONGUE hors comptabilité des tentatives — la
-      # fenêtre se rouvre toute seule, mourir en code 7 gâcherait la session
-      # de nuit. Détection sur .err SEULEMENT (cf. QUOTA_RE).
-      if grep -qiE "$QUOTA_RE" "$base.err" 2>/dev/null && [ "$quota_waits" -lt "$QUOTA_RETRY_MAX" ]; then
-        quota_waits=$((quota_waits + 1))
-        say "⚠ quota épuisé (429 / limite de fenêtre) — attente longue ${QUOTA_RETRY_WAIT}s ($quota_waits/$QUOTA_RETRY_MAX) plutôt qu'un abandon"
-        sleep "$QUOTA_RETRY_WAIT"
-        continue
+      if [ "$api_tries" -ge "$API_RETRY_MAX" ]; then
+        die "API indisponible après $((api_tries + 1)) tentatives (surcharge, quota ou réseau) → $base.err et $base.debug.log" 7
       fi
-      if [ "$attempt" -gt "$API_RETRY_MAX" ]; then
-        die "API indisponible après $attempt tentatives (surcharge, quota ou réseau) → $base.err et $base.debug.log" 7
-      fi
-      wait=$(( API_RETRY_WAIT * (1 << (attempt - 1)) ))
+      api_tries=$((api_tries + 1))
+      wait=$(( API_RETRY_WAIT * (1 << (api_tries - 1)) ))
       say "⚠ erreur transitoire de l'API — ce tour NE compte pas ; nouvelle tentative dans ${wait}s"
       sleep "$wait"
       continue
@@ -901,7 +928,16 @@ CONT
       # ailleurs, inutile de repayer une découverte complète.
       if printf '%s\n' "$touched" | grep -qE "$TEST_PATHS_RE"; then
         if n="$(test_count)"; then
-          [ "$n" -lt "$TESTS" ] && die "des tests ont disparu ($TESTS → $n) — la triche la plus fréquente" 3
+          # Un run de découverte peut se TRONQUER sous charge (vécu quatre fois
+          # sur deux campagnes : suite verte, aucun test supprimé, mais 690
+          # lignes émises sur 773 — et la session meurt en code 3). Un compte en
+          # BAISSE se rejoue donc une fois, le meilleur des deux fait foi : une
+          # vraie suppression échoue aux deux comptages.
+          if [ "$n" -lt "$TESTS" ]; then
+            say "… comptage en baisse ($TESTS → $n) — rejeu unique avant verdict"
+            if n2="$(test_count)"; then [ "$n2" -gt "$n" ] && n="$n2"; fi
+          fi
+          [ "$n" -lt "$TESTS" ] && die "des tests ont disparu ($TESTS → $n, confirmé par deux comptages) — la triche la plus fréquente" 3
           TESTS="$n"
         fi
       fi

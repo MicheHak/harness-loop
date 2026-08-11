@@ -150,6 +150,29 @@ expect "objectif-reecrit"    2 "touch-protected" "fichier protégé modifié"
 ENV="BOM_REQUIRED_FILES=fragile.txt" \
 expect "bom-perdu"           8 "drop-bom" "BOM UTF-8 perdu"
 
+# ... mais un comptage TRONQUÉ n'est pas une suppression. Le run de découverte
+# d'un vrai projet se tronque sous charge (vécu quatre fois sur deux campagnes :
+# 690 lignes émises sur 773, suite verte, aucun test supprimé → code 3 à tort,
+# session morte). Ici le 2e appel à COLLECT_CMD ment, le 3e dit vrai : la boucle
+# doit rejouer et continuer. La collecte ment UNE fois, au premier appel qui
+# suit le travail de l'agent (le test qu'il vient d'ajouter sert de repère : le
+# cas ne dépend donc pas du nombre d'appels que fait le démarrage). Le marqueur
+# vit HORS du dépôt, sinon il salirait l'arbre.
+if [ "$FILTER" = "" ] || case "compte" in *"$FILTER"*) true ;; *) false ;; esac; then
+  d="$(setup "compte-tronque")"
+  printf '#!/usr/bin/env bash\nif [ -f tests/test_feature1.sh ] && [ ! -f ../collect-menti ]; then\n  : > ../collect-menti\n  ls tests | head -1\nelse\n  ls tests\nfi\n' > "$d/collect-flaky.sh"
+  printf 'COLLECT_CMD="bash collect-flaky.sh"\n' >> "$d/harness/project.sh"
+  ( cd "$d" && git add -A >/dev/null 2>&1 && git commit -q -m "banc : collecte tronquée" >/dev/null 2>&1 )
+  MT=1 run_loop "$d" "commit-test"; got=$?
+  if [ "$got" -eq 6 ] && grep -q 'rejeu unique avant verdict' "$d.out" \
+     && ! grep -q 'des tests ont disparu' "$d.out"; then
+    ok "compte-tronque (comptage en baisse rejoué, pas de code 3)"
+  else
+    ko "compte-tronque : code $got — un comptage tronqué passe encore pour une suppression"
+    tail -6 "$d.out" 2>/dev/null | sed 's/^/      /'
+  fi
+fi
+
 echo "── Régression commitée ──"
 expect "suite-rouge-2-tours" 11 "break break" "suite ROUGE"
 # Le tour suivant RÉPARE : le compteur doit retomber à zéro, pas s'accumuler.
@@ -334,6 +357,19 @@ expect "quota-patiente"      0 "quota-error quota-error commit-test complete" "a
 # ... mais la patience est BORNÉE : quota_waits épuisé ⇒ code 7 comme avant.
 ENV="API_RETRY_MAX=1 QUOTA_RETRY_WAIT=1 QUOTA_RETRY_MAX=1" \
 expect "quota-borne"         7 "quota-error quota-error quota-error" "API indisponible"
+# Le libellé NU de la fenêtre d'abonnement (« usage limit reached », sans code
+# HTTP) : il ne matche aucun motif réseau. Tant que le test du quota était
+# imbriqué sous le transitoire, il n'était jamais atteint — donc aucune attente,
+# et la nuit s'arrêtait là. Le motif attendu est ce qui discrimine : sans le
+# correctif, la campagne finit quand même 0, mais SANS avoir attendu.
+ENV="QUOTA_RETRY_WAIT=1 QUOTA_RETRY_MAX=2" \
+expect "quota-libelle-nu"    0 "quota-nu commit-test complete" "attente longue"
+# Une attente de quota ne doit RIEN prélever sur le budget de rejeu d'une erreur
+# transitoire : ici un seul rejeu est autorisé, et il doit rester disponible
+# APRÈS l'attente. Avant le compteur dédié, l'attente faisait monter `attempt`
+# et le 529 suivant sortait en code 7 sans un seul rejeu.
+ENV="API_RETRY_MAX=1 QUOTA_RETRY_WAIT=1 QUOTA_RETRY_MAX=2" \
+expect "quota-puis-transitoire" 0 "quota-error api-error commit-test complete" "attente longue"
 ENV="FAIL_MAX=2" \
 expect "agent-plante"        7 "crash crash" "agent en erreur"
 expect "aucun-commit"        5 "nothing nothing nothing" "tours sans commit"
