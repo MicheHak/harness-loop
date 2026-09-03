@@ -716,7 +716,7 @@ mkdir -p "$H/logs" && printf '*\n' > "$H/logs/.gitignore"
 
 # ── Commandes Claude Code — le cycle de vie complet, sans quoi il faut se
 # souvenir de l'ordre des scripts. Elles ne nomment aucun projet.
-# Sans ce dossier, les six commandes n'existent PAS dans le projet d'accueil :
+# Sans ce dossier, les huit commandes n'existent PAS dans le projet d'accueil :
 # c'est init.sh qui les y dépose, et lui seul.
 if [ -d "$HERE/templates/commands" ]; then
   mkdir -p .claude/commands

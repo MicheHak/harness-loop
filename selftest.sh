@@ -1043,10 +1043,21 @@ if [ "$FILTER" = "" ]; then
     ko "init-scaffolde-un-depot-neuf : pile node non détectée"
   elif ! grep -q 'dépôt init' "$d/harness/prompt.md"; then
     ko "init-scaffolde-un-depot-neuf : gabarit non substitué (@@PROJECT@@ resté ?)"
-  elif [ -f "$d/.claude/commands/start-harness-loop.md" ] || [ ! -d "$HERE/templates/commands" ]; then
-    ok "init-scaffolde-un-depot-neuf (pile node, gabarits substitués)"
   else
-    ko "init-scaffolde-un-depot-neuf : commandes Claude Code non installées"
+    # CHAQUE gabarit de templates/commands/ doit atterrir dans .claude/commands/.
+    # Vérifier le seul start-harness-loop.md laissait passer une commande ajoutée
+    # à la source et jamais installée : elle n'existe alors dans aucun projet, et
+    # rien ne le dit — c'est exactement ce qu'un banc doit voir.
+    miss_cmd=""
+    for f in "$HERE"/templates/commands/*.md; do
+      [ -f "$f" ] || continue
+      [ -f "$d/.claude/commands/$(basename "$f")" ] || miss_cmd="$miss_cmd $(basename "$f")"
+    done
+    if [ -n "$miss_cmd" ]; then
+      ko "init-scaffolde-un-depot-neuf : commandes non installées :$miss_cmd"
+    else
+      ok "init-scaffolde-un-depot-neuf (pile node, gabarits substitués, commandes installées)"
+    fi
   fi
 
   # Copie du dossier ENTIER depuis un autre projet : init.sh doit REFUSER

@@ -85,6 +85,16 @@ refuse d'écrire sur sa propre source, ou dans un sous-dossier de celle-ci) :
 bash /chemin/du/kit/init.sh --export /projet/harness
 ```
 
+Dans un projet déjà branché, `/harness-update` déroule cette séquence en entier :
+il arrête une boucle en cours et sauve son tour, commite l'état comme point de
+retour, tire la source dont l'adresse est inscrite dans `ENGINE.manifest`,
+exporte, puis vérifie par `lint.sh`, `selftest.sh` et le préflight. Il rattrape
+surtout les quatre choses que `--export` **ne fait pas** : installer une
+commande NOUVELLE dans `.claude/commands/` (un fichier déjà présent y est
+toujours conservé), et rappeler que `prompt.md`, `project.sh` et le `CLAUDE.md`
+du harness sont gardés — donc possiblement en retard d'un réglage sur le moteur
+qui vient d'arriver.
+
 > **Une campagne d'avant la v1.7.0 tourne telle quelle.** Son `project.sh` ne
 > connaît aucun réglage `AUDIT` : les défauts s'appliquent, et son `prompt.md`
 > n'a pas besoin d'être réécrit — la consigne d'un tour de correction se suffit
@@ -113,7 +123,7 @@ dépôt d'accueil, et le préflight refusait de démarrer sur ce seul motif.
 **flutter**, **dart**, **php**), écrit `project.sh` avec des valeurs proposées,
 dépose une campagne vierge à partir de `templates/`, et installe les commandes
 Claude Code dans `.claude/commands/` — un dossier que la plupart des dépôts
-n'ont pas, et sans lequel aucune des six commandes n'existe. Il n'écrase rien
+n'ont pas, et sans lequel aucune des huit commandes n'existe. Il n'écrase rien
 sans `--force`.
 
 Il cherche aussi, **dans les sous-dossiers et à toute profondeur**, les
@@ -578,6 +588,8 @@ Pour repartir d'un compteur propre, archiver le fichier entre deux sessions :
 | `/stop-harness-loop` | arrêt propre (processus + verrou) |
 | `/finish-harness-campaign` | clôture : vérification du fini, relecture des commits, reste-à-faire humain |
 | `/new-harness-campaign` | réamorce le harness pour un nouvel objectif |
+| `/harness-update` | met à jour le moteur depuis sa source, après avoir arrêté et sauvé la campagne en cours |
+| `/harness-reset` | remet le harness à neuf : campagne effacée et archivée dans git, moteur intact |
 
 ## Trois pièges de portage déjà payés
 

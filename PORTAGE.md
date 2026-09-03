@@ -97,10 +97,11 @@ ls .claude/commands/
 cat harness/logs/.gitignore
 ```
 
-- `.claude/commands/` doit contenir **les six commandes** :
+- `.claude/commands/` doit contenir **les huit commandes** :
   `prepare-plan-to-harness-loop.md`, `start-harness-loop.md`,
   `harness-status.md`, `stop-harness-loop.md`, `finish-harness-campaign.md`,
-  `new-harness-campaign.md`. Beaucoup de dépôts n'ont pas de `.claude/commands/`
+  `new-harness-campaign.md`, `harness-update.md`,
+  `harness-reset.md`. Beaucoup de dépôts n'ont pas de `.claude/commands/`
   du tout : c'est `init.sh` qui le crée, et lui seul. Tant qu'il n'a pas tourné,
   aucune de ces commandes n'existe.
 - `harness/logs/.gitignore` doit contenir `*`. Sans lui, les traces entrent dans
