@@ -42,8 +42,10 @@ Arrête et rends la main à l'humain si **l'une** de ces conditions est vraie :
   campagne, ni `logs/` — il annonce d'ailleurs ce qu'il a laissé en place.
 - `harness/logs/turns.tsv` existe et n'est pas vide → une campagne a déjà tourné
   ici. Rien ne doit être réécrit sans décision humaine explicite.
-- `harness/.lock` existe → une boucle tourne peut-être en ce moment. Vérifie
-  (`ps aux | grep loop.sh`) avant quoi que ce soit.
+- `harness/.lock` existe → une boucle tourne peut-être en ce moment. Lis
+  `harness/.lock/info` (PID, branche, heure) et vérifie que le PID vit
+  (`kill -0 <pid>`) avant quoi que ce soit ; verrou orphelin :
+  `./harness/loop.sh --stop` le lève.
 
 Si `PROJECT_NAME` désigne un **autre** projet, ce n'est pas un blocage : c'est
 le cas de l'étape 1 (dossier copié en entier).
@@ -251,6 +253,19 @@ gamme se justifie pour une campagne de conception ; pour un lot de corrections
 guidées par un document, le palier en dessous suffit le plus souvent. Demande à
 l'humain — c'est sa facture.
 
+### `AUDIT_MODEL` — celui qui décide de la valeur de l'examen
+
+Après chaque tour vérifié, un **second agent** relit le diff et rend un verdict ;
+ses retouches deviennent la tâche du tour suivant (voir *L'examen de chaque tour*
+dans `README.md`). Il tourne sur `AUDIT_MODEL`, et le laisser vide fait tourner
+l'examinateur sur le même modèle que le rédacteur — ce qui lui fait hériter des
+mêmes angles morts, et signer à peu près tout.
+
+**Preuve** : la valeur retenue, et la raison. Un modèle du palier en dessous
+suffit largement à relire un diff, et l'examen coûte alors une fraction du tour
+qu'il vérifie. `AUDIT=0` coupe l'examen — c'est aussi ce qui rend à une campagne
+déjà en cours le comportement exact qu'elle avait avant la v1.7.0.
+
 ### `STOP_APP`, `BUILD_CMD`, `PROJECT_NOTES`, `COMMIT_PREFIX`, `FINISH_HINT`
 
 - `STOP_APP` : `true` s'il n'y a pas d'application qui verrouille ses propres
@@ -369,6 +384,9 @@ résumé.
 - `lint.sh` : code 0. S'il rougit, **répare** — ne désactive pas le contrôle.
 - `loop.sh --check` : doit afficher `✔ préflight ok`, la **version du moteur**,
   et le **nombre de tests découverts**. Ce nombre est celui vérifié à l'étape 3.
+  Avant la première session, `--check` le **scelle lui-même** dans `SPEC.md`
+  (à la place de « à mesurer (…) ») et le commite si le fichier était propre —
+  sinon il dit « à COMMITER » : fais-le avant de lancer.
   Tout `⚠` affiché ici est un garde-fou **inactif** : note-le pour l'étape 8.
 - `selftest.sh` : tous les cas au vert. Il monte des dépôts git jetables et ne
   touche pas à ce dépôt. S'il échoue, le moteur est cassé ou incomplètement
@@ -420,6 +438,7 @@ sache — une campagne peut se dérouler « parfaitement » avec l'anti-triche i
 | BOM UTF-8 (code 8) | `BOM_REQUIRED_FILES` | actif / **inactif** | vide ⇒ normal si le dépôt n'a pas ce piège |
 | Plafond de coût (code 10) | `MAX_COST` | actif / **inactif** | 0 ⇒ aucun plafond |
 | Poids du chemin de lecture | `CONTEXT_BUDGET` | actif / **inactif** | 0 ⇒ capteur coupé |
+| Examen de chaque tour | `AUDIT` + `AUDIT_MODEL` | actif / **inactif** | 0 ⇒ personne ne vérifie que les tâches sont FAITES ; `AUDIT_MODEL` vide ⇒ examinateur aux angles morts du rédacteur |
 | Couverture des deux suites | `TEST_CMD` composé | actif / **inactif** | une seule suite jouée (étape 4) |
 
 Ajoute, en clair :

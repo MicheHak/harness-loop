@@ -35,7 +35,7 @@ const body  = html.slice(start, html.indexOf(CLOSE, start));
 // déplacé la coupe en amont, et la moitié des fonctions pures disparaissait
 // (« parseTurns is not defined », loin de la vraie cause).
 const pure  = body.slice(0, body.lastIndexOf('/* ====', body.indexOf('\n   RENDU\n')));
-eval(pure + '\nglobalThis.T={parseTurns,parseTodo,parseBugs,parseLoopLog,loopSignals,sniffVerdict,readLive,totalSpent,ctxWindow,costTrack,costChartSvg,todoRibbon,escHtml};');
+eval(pure + '\nglobalThis.T={parseTurns,parseTodo,parseBugs,parseLoopLog,loopSignals,sniffVerdict,readLive,totalSpent,ctxWindow,costTrack,costChartSvg,todoRibbon,auditsByTask,escHtml};');
 const T = globalThis.T;
 let ko = 0;
 const chk = (nom, cond, got) => { if (cond) console.log('  ok  ' + nom); else { console.log('  KO  ' + nom + '  →  ' + JSON.stringify(got)); ko++; } };
@@ -71,6 +71,39 @@ chk('frise : écart de lot posé une seule fois (pas sur la 1re case)',
     (frise.match(/ lot"/g) || []).length === 1 && !/^<i class="tick done lot"/.test(frise), frise);
 chk('frise : libellé et lot dans l\'infobulle', /title="Lot A — premier · \[A1\] tâche finie — fait"/.test(frise), frise);
 chk('frise : aucun ticket → chaîne vide (le rendu pose son repli)', T.todoRibbon([]) === '', T.todoRibbon([]));
+
+/* --- l'EXAMEN, par tâche --------------------------------------------------
+   `loop.sh` écrit une annotation AUDIT par examen, chronologique et en TOURS ;
+   ce qu'on veut lire est par TÂCHE : combien d'examens elle a coûtés, et
+   combien de retouches à chacun. C'est un contrat de format de plus entre le
+   moteur et le front — donc un contrat à éprouver. */
+const audNotes = T.parseTurns([
+  '2026-08-02 10:00:00\tT1\tAUDIT\ttask=B08 examen=1/3 retouches=4 verdict=retouches',
+  '2026-08-02 10:20:00\tT2\tAUDIT\ttask=B08 examen=2/3 retouches=2 verdict=retouches',
+  '2026-08-02 10:40:00\tT3\tAUDIT\ttask=B08 examen=3/3 retouches=0 verdict=clean',
+  '2026-08-02 11:00:00\tT4\tAUDIT\ttask=B09 examen=1/3 retouches=0 verdict=clean',
+].join('\n'));
+chk('examen : les annotations AUDIT sont des notes', audNotes.length === 4 && audNotes.every(n => n.tag === 'AUDIT'), audNotes[0]);
+const AUD = T.auditsByTask(audNotes);
+chk('examen : B08 a coûté 3 tours', AUD.B08 && AUD.B08.rounds === 3, AUD.B08);
+chk('examen : historique des retouches 4→2→0', AUD.B08 && AUD.B08.hist.join('→') === '4→2→0', AUD.B08);
+chk('examen : verdict final retenu', AUD.B08 && AUD.B08.verdict === 'clean', AUD.B08);
+chk('examen : B09 passée du premier coup', AUD.B09 && AUD.B09.rounds === 1 && AUD.B09.hist[0] === 0, AUD.B09);
+// Une tâche RÉEXAMINÉE dans une session ultérieure repart à 1 côté moteur :
+// additionner les deux séries donnerait un historique qui n'a jamais existé.
+const AUD2 = T.auditsByTask(T.parseTurns([
+  '2026-08-02 10:00:00\tT1\tAUDIT\ttask=B08 examen=1/3 retouches=4 verdict=retouches',
+  '2026-08-03 09:00:00\tT1\tAUDIT\ttask=B08 examen=1/3 retouches=1 verdict=retouches',
+].join('\n')));
+chk('examen : une reprise de session écrase, elle ne cumule pas',
+    AUD2.B08.rounds === 1 && AUD2.B08.hist.join('→') === '1', AUD2.B08);
+// …et la frise le porte : un ticket repris n'est pas un ticket passé du
+// premier coup, alors que la case cochée est la même.
+const friseEx = T.todoRibbon([{name:'Lot', tasks:[{done:true, id:'B08', text:'reprise'}]}], AUD);
+chk('frise : l\'examen dans l\'infobulle', /examen : 3 tour\(s\), retouches 4→2→0/.test(friseEx), friseEx);
+chk('frise : le ticket repris est marqué', /tick done revu/.test(friseEx), friseEx);
+const frisePremier = T.todoRibbon([{name:'Lot', tasks:[{done:true, id:'B09', text:'nette'}]}], AUD);
+chk('frise : un ticket passé du premier coup n\'est pas marqué', !/revu/.test(frisePremier), frisePremier);
 // Les libellés viennent de TODO.md, écrit à la main : un guillemet ou un chevron
 // y est banal et casserait l'attribut title — ou pire, injecterait du balisage.
 const frisePiege = T.todoRibbon([{name:'Lot "X" <b>', tasks:[{done:false, id:'Z1', text:'a < b & "c"'}]}]);
@@ -114,6 +147,24 @@ chk('SIG : suite ROUGE en dernier', SIG.suite === false, SIG.suite);
 chk('SIG : 277 tests lus',        SIG.tests === 277, SIG.tests);
 chk('SIG : 7.21 $ lus',           SIG.spent === 7.21, SIG.spent);
 chk('SIG : 1 sauvetage',          SIG.rescues === 1, SIG.rescues);
+// L'examen : ce que la BOUCLE a décidé, pas ce que l'examinateur a dit. Un
+// abandon au plafond laisse du travail douteux commité — c'est un bandeau.
+const SIGA = T.loopSignals(T.parseLoopLog([
+  '═══ session x ═══',
+  '2026-08-03 10:00:01\t⚠ EXAMEN de B08 : 4 retouche(s) — examen 1/3, retouches 4 ; le tour suivant les corrige (aucune nouvelle tâche)',
+  '2026-08-03 10:20:01\t✔ EXAMEN de B08 : CLEAN — 2 examen(s), retouches 4→0',
+  '2026-08-03 10:40:01\t⚠ EXAMEN de B09 ABANDONNÉ après 3 examens — retouches 2→2→2 ; le reste part dans BUGS.md, la campagne avance',
+  '2026-08-03 11:00:01\t⚠ examen indisponible pour ce tour — non bloquant, la campagne continue',
+].join('\n')).rows);
+chk('SIG : 2 examens comptés', SIGA.audits === 2, SIGA.audits);
+chk('SIG : 1 examen a demandé une correction', SIGA.auditFixes === 1, SIGA.auditFixes);
+chk('SIG : 1 abandon au plafond', SIGA.auditGiveUp === 1, SIGA.auditGiveUp);
+chk('SIG : 1 examen indisponible', SIGA.auditDown === 1, SIGA.auditDown);
+const SIGO = T.loopSignals(T.parseLoopLog([
+  '═══ session x ═══',
+  '2026-08-03 10:00:00\t⚠ examen DÉSACTIVÉ (AUDIT=0) — un tour vert mais CREUX ne sera repéré par personne',
+].join('\n')).rows);
+chk('SIG : examen coupé signalé', SIGO.auditOff === true, SIGO.auditOff);
 const SIGF = T.loopSignals(T.parseLoopLog([
   '═══ session x ═══',
   '2026-08-03 10:00:01\t⚠ FLAKE : suite rouge au run 1, verte au run 2 (tour 3)',

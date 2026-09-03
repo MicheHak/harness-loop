@@ -582,6 +582,26 @@ PROJECT_NAME="\${PROJECT_NAME:-$PROJECT}"
 # Surchargeable à la volée :  MODEL=… ./$H/loop.sh
 MODEL="\${MODEL:-}"
 
+# ── L'EXAMEN ── après chaque tour vérifié, un SECOND agent relit le diff (la
+# tâche annoncée et le diff, rien d'autre : ni journal, ni décisions) et rend un
+# verdict. Ses retouches deviennent la tâche du tour suivant, et l'on assèche
+# jusqu'à ce que ce soit propre. C'est la seule garantie du harness qui porte
+# sur le CONTENU du travail — tout le reste vérifie qu'on n'a rien cassé.
+# Il double le nombre d'agents lancés : 0 le coupe.
+AUDIT="\${AUDIT:-1}"
+
+# ⚠ Le réglage qui décide de la valeur de l'examen : le prendre DIFFÉRENT de
+# MODEL. Un examinateur qui raisonne comme le rédacteur hérite de ses angles
+# morts et signe tout — et un modèle plus léger suffit largement à relire un
+# diff. Vide = défaut du CLI.
+AUDIT_MODEL="\${AUDIT_MODEL:-}"
+
+# Tours d'assèchement par tâche. Au-delà, les retouches restantes sont
+# consignées dans BUGS.md et la campagne avance : un examinateur zélé trouvera
+# toujours une virgule, et trois tours payés sur une tâche coûtent plus que la
+# retouche ne rapporte.
+AUDIT_MAX_ROUNDS="\${AUDIT_MAX_ROUNDS:-3}"
+
 # Préfixe des messages de commit que la BOUCLE écrit elle-même (sauvetages) :
 # le message composé est « <préfixe>: <texte> ». ⚠ Il doit rester compatible
 # avec les hooks commit-msg du dépôt hôte — face à du conventional-commits,

@@ -6,11 +6,13 @@ Tu rends compte de l'état de la campagne du harness. **Strictement en lecture s
 
 ## 1. Collecte
 
-- `@@HARNESS@@/.lock` présent ? Si oui, vérifie qu'une boucle tourne VRAIMENT : un processus dont la **ligne de commande** contient `loop.sh` ou `claude -p … --dangerously-skip-permissions` (jamais le seul nom du processus — plusieurs instances du même binaire peuvent coexister). Verrou sans processus = verrou orphelin : le signaler (levée via `/stop-harness-loop`).
+- `@@HARNESS@@/.lock` présent ? Si oui, lis `@@HARNESS@@/.lock/info` (`pid=`, `branche=`, `depuis=`, `session=`) et vérifie que le PID vit encore (`kill -0 <pid>`). PID mort = verrou orphelin : le signaler (levée via `/stop-harness-loop`, qui joue `loop.sh --stop`). Ne cherche pas la boucle dans `ps` : les sous-shells de `loop.sh` portent la même ligne de commande.
+- `git branch --show-current` comparé à `branche=` du verrou : différents = quelqu'un a changé de branche dans ce répertoire pendant la campagne — la boucle s'arrêtera (ou s'est arrêtée) en code 12.
 - `@@HARNESS@@/logs/loop.log` — c'est ce que la BOUCLE a décidé (sauvetages, verdict de la suite après chaque tour, rejeux d'API, reprises de session, motif d'arrêt). Le bandeau `═══ session … ═══` délimite les sessions : lis la dernière.
 - `@@HARNESS@@/status.txt` ; compte des cases de `@@HARNESS@@/TODO.md` (cochées / total, par section s'il y en a) ; dernières lignes de `@@HARNESS@@/PROGRESS.md` ; `@@HARNESS@@/BUGS.md` ; `@@HARNESS@@/DECISIONS.md`.
 - Dernier log d'agent : le `@@HARNESS@@/logs/turn-N*.log` le plus récent — ses ~30 dernières lignes. La ligne `HARNESS_RESULT` donne le motif d'arrêt, les appels d'outils consommés et le coût.
-- `@@HARNESS@@/logs/turns.tsv` : une ligne par tentative. Les lignes `SANS-TEST` marquent les commits de code produit sans test neuf — la file de relecture humaine.
+- `@@HARNESS@@/logs/turns.tsv` : une ligne par tentative. Les lignes `SANS-TEST` marquent les commits de code produit sans test neuf — la file de relecture humaine ; les lignes `AUDIT` portent le verdict de l'examen de chaque tour (`task=… examen=1/3 retouches=4 verdict=…`).
+- `@@HARNESS@@/logs/audit.tsv` : l'EXAMEN, tâche par tâche — combien de tours d'examen elle a coûtés et combien de retouches y ont été trouvées à chacun. Une tâche à plusieurs tours d'examen, ou un examen `ABANDONNÉ` dans `loop.log` (retouches non corrigées, consignées dans `BUGS.md`), est ce qui mérite une relecture humaine en premier.
 - Commits de la campagne : `git log --oneline` filtré sur les identifiants de tâche. `git status --porcelain` : chantier ouvert (tour coupé) ?
 
 ## 2. Rendu

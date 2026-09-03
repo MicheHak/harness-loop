@@ -15,6 +15,13 @@ tour) et en tire ce digest lisible (`turn-N.log`), plus une dernière ligne
 machine `HARNESS_RESULT …` que `loop.sh` relit pour décider.
 
 Usage : python harness/digest.py <turn-N.jsonl> [turn-N.err]
+        python harness/digest.py --reponse <turn-N.jsonl>
+
+`--reponse` rend la RÉPONSE FINALE de l'agent, intacte. Le digest, lui, écrase
+les retours à la ligne et tronque à 2000 caractères : c'est ce qu'on veut pour
+relire un tour, jamais pour relayer un rapport d'examen — une liste numérotée de
+retouches y devient un paragraphe illisible, et c'est cette liste que le tour
+suivant doit corriger.
 """
 import json
 import sys
@@ -39,10 +46,53 @@ def tool_args(payload):
     return short(json.dumps(payload, ensure_ascii=False))
 
 
+def final_text(path):
+    """Le texte de la ligne `result`, ou à défaut le dernier message de l'agent.
+
+    Le repli compte : quand le CLI meurt sans écrire sa ligne `result`, le
+    dernier bloc `text` est tout ce qui reste — et il porte souvent le verdict.
+    """
+    result, last = None, ""
+    with open(path, encoding="utf-8", errors="replace") as stream:
+        for raw in stream:
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                event = json.loads(raw)
+            except ValueError:
+                continue
+            if event.get("type") == "result":
+                result = event
+            elif event.get("type") == "assistant":
+                for block in event.get("message", {}).get("content", []) or []:
+                    if block.get("type") == "text" and block.get("text", "").strip():
+                        last = block["text"].strip()
+    if result and (result.get("result") or "").strip():
+        return result["result"].strip()
+    return last
+
+
 def main():
     if len(sys.argv) < 2:
         print("usage: digest.py <turn-N.jsonl> [turn-N.err]", file=sys.stderr)
         return 2
+    if sys.argv[1] == "--reponse":
+        if len(sys.argv) < 3:
+            print("usage: digest.py --reponse <turn-N.jsonl>", file=sys.stderr)
+            return 2
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except AttributeError:
+            pass
+        try:
+            text = final_text(sys.argv[2])
+        except OSError:
+            return 1
+        if not text:
+            return 1
+        print(text)
+        return 0
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except AttributeError:  # python < 3.7 : on fait sans

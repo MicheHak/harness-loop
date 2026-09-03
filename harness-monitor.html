@@ -65,6 +65,10 @@
     rate_limit_event — invisibles dans turns.tsv pour certains.
   · La FILE DE RELECTURE humaine : commits sans test neuf, commits de sauvetage
     (faits par la boucle, jamais relus), défauts trouvés hors tâche.
+  · L'EXAMEN de chaque tour : combien de tours d'examen une tâche a coûtés et
+    combien de retouches y ont été trouvées, tour par tour (« 4→2→0 »). C'est
+    la seule mesure de la QUALITÉ du travail — tout le reste mesure son
+    innocuité.
 
   FORMAT DE turns.tsv — les deux formes gérées
   --------------------------------------------
@@ -73,6 +77,8 @@
                                                         num_turns=109 duration_ms=… cost_usd=… session=…
   4 colonnes, annotation de commit :
     2026-07-30 15:14:23 ⇥ T28 ⇥ SANS-TEST ⇥ f570dad harness : … — …
+  4 colonnes, verdict d'EXAMEN (un second agent relit le tour, cf. loop.sh) :
+    2026-08-02 11:02:10 ⇥ T28 ⇥ AUDIT ⇥ task=B08 examen=1/3 retouches=4 verdict=retouches
 
   RÉGLAGES : objet CONFIG en haut du <script>.
   THÈME    : les 12 variables de :root en haut du <style>. Le fond est un
@@ -168,6 +174,10 @@
      une durée — ici rien à coder, un ticket vaut un ticket). Le gris reprend
      celui du prévisionnel : dans les rubans, gris = ce qui n'a pas eu lieu. */
   .ribbon.tickets{height:16px;align-items:stretch}
+  /* Un ticket qui a demandé plus d'un examen : liseré, pas une couleur de plus.
+     Le vert/ambre/gris code l'AVANCEMENT ; la reprise est une autre dimension,
+     elle ne doit pas se disputer la même. */
+  .tick.revu{box-shadow:inset 0 -3px 0 var(--warn)}
   .tick{flex:0 0 8px;border-radius:2px;background:var(--ok);opacity:.55;transition:opacity .15s}
   .ribbon:hover .tick{opacity:.3} .ribbon .tick:hover{opacity:1}
   .tick.todo{background:var(--faint);opacity:.32}
@@ -782,7 +792,7 @@ function parseTodo(raw){
 
    Pure et testable : rend une chaîne, ne touche à aucun DOM.
    ========================================================================= */
-function todoRibbon(lots){
+function todoRibbon(lots, audits){
   const cells = [];
   let currentSeen = false;
   for (const lot of lots){
@@ -796,12 +806,46 @@ function todoRibbon(lots){
       // et une infobulle de cette taille est illisible autant qu'inutile.
       const label = (t.id ? '[' + t.id + '] ' : '') + t.text;
       const court = label.length > 120 ? label.slice(0, 120) + '…' : label;
-      cells.push(`<i class="tick ${k}${head && cells.length ? ' lot' : ''}"`
-        + ` title="${escHtml(lot.name)} · ${escHtml(court)} — ${etat}"></i>`);
+      // L'examen de CETTE tâche : combien de tours il a fallu, et combien de
+      // retouches à chacun. C'est la question « est-ce que ce ticket est passé
+      // du premier coup ? », à laquelle rien d'autre ne répond — ni la case
+      // cochée, ni le coût, ni le journal.
+      const a = audits && t.id ? audits[t.id] : null;
+      const ex = a ? ` · examen : ${a.rounds} tour(s), retouches ${a.hist.join('→')}`
+                     + (a.verdict === 'retouches' ? ' (en cours)' : '') : '';
+      cells.push(`<i class="tick ${k}${head && cells.length ? ' lot' : ''}${a && a.rounds > 1 ? ' revu' : ''}"`
+        + ` title="${escHtml(lot.name)} · ${escHtml(court)} — ${etat}${escHtml(ex)}"></i>`);
       head = false;
     }
   }
   return cells.join('');
+}
+
+/* ----------------------------------------------------------------------------
+   L'EXAMEN, PAR TÂCHE — l'indicateur.
+   Les annotations `AUDIT` de turns.tsv sont chronologiques et parlent en TOURS ;
+   ce qu'on veut lire est par TÂCHE : combien d'examens elle a coûtés, combien de
+   retouches à chacun, et si l'assèchement est fini. Une tâche reprise dans une
+   session ultérieure repart à 1 côté moteur — on garde donc l'ordre d'arrivée
+   et on écrase, plutôt que d'additionner des séries qui n'ont pas de rapport.
+--------------------------------------------------------------------------- */
+function auditsByTask(notes){
+  const by = {};
+  for (const n of notes){
+    if (n.tag !== 'AUDIT') continue;
+    const kv = {};
+    for (const m of (n.note || '').matchAll(/(\w+)=([^\s]+)/g)) kv[m[1]] = m[2];
+    const id = kv.task && kv.task !== '?' ? kv.task : '';
+    if (!id) continue;
+    const round = +(kv.examen || '').split('/')[0] || 1;
+    const e = (round === 1 || !by[id]) ? (by[id] = {rounds: 0, hist: [], verdict: '', turns: []}) : by[id];
+    e.rounds = round;
+    if (round === 1) { e.hist = []; e.turns = []; }
+    e.hist.push(+kv.retouches || 0);
+    e.turns.push(n.turn);
+    e.verdict = kv.verdict || '';
+  }
+  return by;
 }
 
 /* ============================================================================
@@ -900,7 +944,8 @@ function parseLoopLog(raw){
 --------------------------------------------------------------------------- */
 function loopSignals(rows){
   const S = {guards: [], suite: null, suiteAt: null, rescues: 0, resumes: 0, flakes: 0,
-             retries: 0, redLeft: 0, stop: null, tests: null, spent: null};
+             retries: 0, redLeft: 0, stop: null, tests: null, spent: null,
+             audits: 0, auditFixes: 0, auditGiveUp: 0, auditOff: false, auditDown: 0};
   for (const r of rows){
     const m = r.msg;
     if (/DISALLOWED vide/.test(m))
@@ -916,6 +961,14 @@ function loopSignals(rows){
 
     if (/suite verte/.test(m)) { S.suite = true;  S.suiteAt = r.at; }
     else if (/suite ROUGE après ce tour/.test(m)) { S.suite = false; S.suiteAt = r.at; }
+
+    // L'examen. Compté ici plutôt que dans turns.tsv parce que c'est la BOUCLE
+    // qui tranche : un verdict rendu n'est pas une décision, l'assèchement si.
+    if (/^✔ EXAMEN/.test(m)) S.audits++;
+    if (/^⚠ EXAMEN .* retouche\(s\)/.test(m)) { S.audits++; S.auditFixes++; }
+    if (/EXAMEN .*ABANDONNÉ/.test(m)) S.auditGiveUp++;
+    if (/examen indisponible/.test(m)) S.auditDown++;
+    if (/examen DÉSACTIVÉ/.test(m)) S.auditOff = true;
 
     if (/sauvetage commité/.test(m)) S.rescues++;
     if (/FLAKE/.test(m)) S.flakes++;
@@ -1211,6 +1264,14 @@ function render(){
     B.push(['err', `Suite de tests <b>ROUGE</b> après le dernier tour (vérifiée par la boucle à ${esc(SIG.suiteAt||'')}). Le tour suivant doit la réparer avant toute nouvelle tâche ; au deuxième échec d'affilée la campagne s'arrête.`]);
   if (SIG.rescues)
     B.push(['warn', `${SIG.rescues} commit(s) de <b>sauvetage</b> : la boucle a commité elle-même le travail d'un tour coupé. Les tests étaient verts, mais <b>personne n'a relu la tâche</b> — la case peut être cochée à tort. La dette est inscrite dans <code>BUGS.md</code>.`]);
+  // Un examen ABANDONNÉ est la seule sortie de l'assèchement qui laisse du
+  // travail douteux commité : le moteur a renoncé, il n'y a plus que l'humain.
+  if (SIG.auditGiveUp)
+    B.push(['warn', `${SIG.auditGiveUp} examen(s) <b>abandonnés au plafond</b> : la boucle a renoncé à faire corriger les retouches et les a consignées dans <code>BUGS.md</code>. Ce travail est commité et <b>personne ne l'a validé</b>.`]);
+  if (SIG.auditOff)
+    B.push(['warn', `<b>Examen désactivé</b> (<code>AUDIT=0</code>) : la boucle vérifie que rien ne casse, personne ne vérifie que les tâches sont faites.`]);
+  if (SIG.auditDown)
+    B.push(['warn', `${SIG.auditDown} examen(s) sans verdict lisible : l'examinateur n'a rien rendu d'exploitable. Non bloquant, mais ces tours-là sont passés sans relecture.`]);
   if (SIG.flakes)
     B.push(['warn', `${SIG.flakes} FLAKE(s) : suite rouge au 1er run, verte au rejeu — la campagne continue, mais c'est un signal de <b>santé de la suite</b> (verrous résiduels, workers zombies). Détail dans <code>turns.tsv</code>.`]);
   if (SIG.redLeft)
@@ -1274,14 +1335,21 @@ function render(){
   $('rib-cost').scrollLeft = $('rib-cost').scrollWidth;
 
   /* --- frise des tickets : ce qu'il reste à faire, nommé ------------------ */
-  $('rib-todo').innerHTML = todoRibbon(allLots)
+  const AUD = auditsByTask(notes);
+  $('rib-todo').innerHTML = todoRibbon(allLots, AUD)
     || '<span class="pmeta" style="align-self:center">aucun ticket dans TODO.md</span>';
   const nowLot = (allLots.find(l => l.tasks.some(t => !t.done)) || {}).name || '';
   const nArch  = arch.lots.flatMap(l => l.tasks).length;
+  // Deux tâches reprises sur trente, ce n'est pas la même campagne que vingt :
+  // le compte des tickets qui ont demandé plus d'un examen se lit ici, à côté
+  // de l'avancement, pas au fond d'un onglet.
+  const repris = Object.values(AUD).filter(a => a.rounds > 1).length;
+  const retouches = Object.values(AUD).reduce((s, a) => s + a.hist.reduce((x, y) => x + y, 0), 0);
   $('rib-todo-note').textContent = !allTasks.length ? ''
     : `${doneTasks}/${allTasks.length} faits · ${remain} à faire`
       + (nowLot ? ` · en cours : ${nowLot}` : '')
-      + (nArch  ? ` · ${nArch} archivés` : '');
+      + (nArch  ? ` · ${nArch} archivés` : '')
+      + (retouches ? ` · ${retouches} retouche(s) d'examen sur ${repris} ticket(s)` : '');
   // Garder la case AMBRE en vue : sur 60 tickets la frise déborde, et la seule
   // position qui compte est le présent. offsetLeft plutôt qu'un calcul de
   // largeur : les écarts entre lots fausseraient l'arithmétique.
@@ -1362,7 +1430,13 @@ function render(){
   const bugs = parseBugs(S.bugs);
   const noTest = notes.filter(n => n.tag === 'SANS-TEST').slice(-12).reverse();
   const flaky  = notes.filter(n => n.tag === 'FLAKE').slice(-8).reverse();
+  // Les examens qui ont TROUVÉ quelque chose : un verdict CLEAN n'appelle
+  // personne, une retouche dit où le travail a dû être repris.
+  const audits = notes.filter(n => n.tag === 'AUDIT' && /retouches=[1-9]/.test(n.note || ''))
+                      .slice(-12).reverse();
   const rev = [];
+  for (const n of audits)
+    rev.push(`<div class="ev rl"><span class="g">⚖</span><span class="d">${esc(n.note.slice(0,180))}</span><span class="r">T${n.turn} examen</span></div>`);
   for (const n of noTest)
     rev.push(`<div class="ev"><span class="g">✎</span><span class="d"><b>${esc(n.sha||'commit')}</b> ${esc(n.note.slice(0,150))}</span><span class="r">T${n.turn}</span></div>`);
   for (const n of flaky)
@@ -1378,7 +1452,7 @@ function render(){
   }
   $('review').innerHTML = rev.join('') || '<p class="pmeta" style="padding:9px 12px">Rien à relire.</p>';
   $('review-meta').textContent =
-    `${noTest.length} sans test · ${flaky.length} flake(s) · ${bugs.found.length} défaut(s) · ${bugs.todo.length} à faire`;
+    `${audits.length} examen(s) avec retouches · ${noTest.length} sans test · ${flaky.length} flake(s) · ${bugs.found.length} défaut(s) · ${bugs.todo.length} à faire`;
 
   /* --- supervision (logs/loop.log) ---------------------------------------
      Chronologique et collé en bas, comme le direct : on suit une boucle, pas
