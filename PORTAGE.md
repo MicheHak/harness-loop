@@ -227,7 +227,16 @@ for f in $PROTECTED_FILES; do [ -f "$f" ] && echo "ok   $f" || echo "ABSENT $f";
 
 **Preuve** : cette sortie, sans aucun `ABSENT`.
 
-### `DISALLOWED` — la seule barrière réelle, et elle dépend de la MACHINE
+### Fournisseur et permissions
+
+Choisir `AGENT_BIN` et `AGENT_PROVIDER` explicitement. Claude applique la
+denylist ci-dessous. Codex est lancé par l'adaptateur via `codex exec --json`,
+en sandbox `workspace-write` pour l'exécution et `read-only` pour l'examen : la
+denylist Claude n'est pas transposable et le préflight le signale. Sa politique
+d'approbation vaut `never` : une capacité hors sandbox échoue explicitement au
+lieu de suspendre silencieusement une campagne sans personne devant le terminal.
+
+### `DISALLOWED` — la barrière Claude, dépendante de la MACHINE
 
 L'agent tourne en `--dangerously-skip-permissions` : le refus nominal est la
 seule barrière. Une allowlist ne fait que pré-approuver, elle n'interdit rien.
@@ -435,9 +444,11 @@ sache — une campagne peut se dérouler « parfaitement » avec l'anti-triche i
 | Tâches jamais effacées (code 4) | `TODO.md` | actif / — | |
 | Suite rejouée à chaque tour (code 11) | `TEST_CMD` | actif / — | vide ⇒ le préflight refuse |
 | Sauvetage d'un arbre sale | `TEST_CMD` + `TEST_PATHS_RE` | actif / **inactif** | motif qui ne colle pas à l'arborescence |
-| Refus nominal des outils | `DISALLOWED` | actif / **inactif** | vide ⇒ agent sans barrière, réseau compris |
+| Permissions de l'agent | `AGENT_PROVIDER` + `DISALLOWED` ou sandbox Codex | actif / **inactif** | fournisseur non choisi ou barrière non vérifiée |
 | BOM UTF-8 (code 8) | `BOM_REQUIRED_FILES` | actif / **inactif** | vide ⇒ normal si le dépôt n'a pas ce piège |
 | Plafond de coût (code 10) | `MAX_COST` | actif / **inactif** | 0 ⇒ aucun plafond |
+| Plafond de jetons (code 13) | `MAX_TOKENS` | actif / **inactif** | 0 ⇒ aucun plafond ; à privilégier avec un abonnement Codex |
+| Durée de session (code 14) | `MAX_WALL_MINUTES` | actif / **inactif** | 0 ⇒ aucune limite temporelle globale |
 | Poids du chemin de lecture | `CONTEXT_BUDGET` | actif / **inactif** | 0 ⇒ capteur coupé |
 | Examen de chaque tour | `AUDIT` + `AUDIT_MODEL` | actif / **inactif** | 0 ⇒ personne ne vérifie que les tâches sont FAITES ; `AUDIT_MODEL` vide ⇒ examinateur aux angles morts du rédacteur |
 | Couverture des deux suites | `TEST_CMD` composé | actif / **inactif** | une seule suite jouée (étape 4) |
@@ -452,5 +463,5 @@ Ajoute, en clair :
 - la **durée de `TEST_CMD`**, et son double, qui est le coût par tour ;
 - ce qui reste **en attente de réponse humaine**.
 
-Puis, et seulement alors : `./harness/loop.sh` — ou `/start-harness-loop` dans
-Claude Code.
+Puis, et seulement alors : `./harness/loop.sh` — ou la commande de lancement
+de l'agent interactif utilisé.

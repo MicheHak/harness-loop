@@ -52,7 +52,8 @@ entre `# lint-ignore-begin : <raison>` et `# lint-ignore-end`.
 ./@@HARNESS@@/loop.sh --check      # préflight seul
 ./@@HARNESS@@/loop.sh --rescue     # sauver le travail d'une session coupée, SANS quota
 ./@@HARNESS@@/loop.sh              # la campagne
-MAX_TURNS=3 MAX_COST=20 ./@@HARNESS@@/loop.sh   # session courte et bornée
+MAX_TURNS=3 MAX_TOKENS=500000 MAX_WALL_MINUTES=90 ./@@HARNESS@@/loop.sh
+AGENT_BIN=codex AGENT_PROVIDER=codex ./@@HARNESS@@/loop.sh   # moteur Codex
 ```
 
 ## Ce que cette campagne doit savoir

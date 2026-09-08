@@ -572,6 +572,14 @@ $POLY_TXT
 # Nom affiché dans la bannière de démarrage.
 PROJECT_NAME="\${PROJECT_NAME:-$PROJECT}"
 
+# Fournisseur d'agent : `auto` le déduit du nom du binaire. Exemples :
+#   AGENT_BIN=claude AGENT_PROVIDER=claude ./$H/loop.sh
+#   AGENT_BIN=codex  AGENT_PROVIDER=codex  ./$H/loop.sh
+# Les options et les flux JSONL étant différents, loop.sh passe toujours par
+# l'adaptateur correspondant ; ne pas ajouter ici des drapeaux propres au CLI.
+AGENT_BIN="\${AGENT_BIN:-claude}"
+AGENT_PROVIDER="\${AGENT_PROVIDER:-auto}"
+
 # Modèle de l'agent de tour. VIDE = le défaut du CLI, c'est-à-dire un choix que
 # personne n'a fait : c'est pourtant le premier levier de coût de la campagne —
 # mesuré sur une campagne réelle, 5,9 \$ le tour sur le modèle le plus capable,

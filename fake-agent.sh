@@ -19,9 +19,22 @@
 
 set -uo pipefail
 
+# Le préflight Codex vérifie l'existence du sous-commande `exec`. Cette sonde ne
+# doit consommer ni scénario ni quota du faux agent.
+if [ "${1:-}" = exec ] && [ "${2:-}" = --help ]; then
+  echo "fake codex exec"
+  exit 0
+fi
+
 SID="11111111-2222-3333-4444-555555555555"
 STATE="${FAKE_STATE:-harness/logs/.fake-turn}"
 SCENARIOS="${FAKE_SCENARIOS:-nothing}"
+FAKE_STREAM_PROVIDER="${FAKE_STREAM_PROVIDER:-claude}"
+FAKE_TOKEN_USAGE="${FAKE_TOKEN_USAGE:-1000}"
+STDIN_PROMPT=""
+for a in "$@"; do
+  [ "$a" = "-" ] && STDIN_PROMPT="$(cat)"
+done
 
 # ── L'EXAMEN ── la boucle lance le MÊME binaire pour examiner le tour qu'elle
 # vient de vérifier. Il a sa propre liste de scénarios, son propre compteur et
@@ -34,6 +47,7 @@ SCENARIOS="${FAKE_SCENARIOS:-nothing}"
 # travailler, et la campagne mourait en « trois tours sans commit ».
 is_audit=0
 for a in "$@"; do case "$a" in *"Tu es l'EXAMINATEUR"*) is_audit=1 ;; esac; done
+case "$STDIN_PROMPT" in *"Tu es l'EXAMINATEUR"*) is_audit=1 ;; esac
 ARGV=".fake-argv"
 if [ "$is_audit" -eq 1 ]; then
   STATE="${FAKE_AUDIT_STATE:-harness/logs/.fake-audit}"
@@ -42,7 +56,7 @@ if [ "$is_audit" -eq 1 ]; then
 fi
 
 resumed=0
-for a in "$@"; do [ "$a" = "--resume" ] && resumed=1; done
+for a in "$@"; do case "$a" in --resume|resume) resumed=1 ;; esac; done
 
 mkdir -p "$(dirname "$STATE")" 2>/dev/null
 # La ligne de commande REÇUE, un argument par ligne : c'est la seule façon de
@@ -56,6 +70,7 @@ for a in "$@"; do
     *) printf '%s\n' "$a" ;;
   esac
 done >> "$(dirname "$STATE")/$ARGV"
+[ -n "$STDIN_PROMPT" ] && printf '<PROMPT_STDIN>\n' >> "$(dirname "$STATE")/$ARGV"
 n=$(cat "$STATE" 2>/dev/null || echo 0)
 n=$((n + 1)); echo "$n" > "$STATE"
 
@@ -66,10 +81,31 @@ elif [ "$is_audit" -eq 1 ]; then scenario="audit-clean"
 else scenario="nothing"; fi
 
 emit() { printf '%s\n' "$1"; }
-tool() { emit "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"$1\",\"input\":{\"file_path\":\"$2\"}}]}}"; }
-text() { emit "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"$1\"}]}}"; }
+tool() {
+  if [ "$FAKE_STREAM_PROVIDER" = codex ]; then
+    emit "{\"type\":\"item.completed\",\"item\":{\"id\":\"tool_1\",\"type\":\"command_execution\",\"command\":\"$1 $2\",\"status\":\"completed\"}}"
+  else
+    emit "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"$1\",\"input\":{\"file_path\":\"$2\"}}]}}"
+  fi
+}
+text() {
+  if [ "$FAKE_STREAM_PROVIDER" = codex ]; then
+    emit "{\"type\":\"item.completed\",\"item\":{\"id\":\"msg_1\",\"type\":\"agent_message\",\"text\":\"$1\"}}"
+  else
+    emit "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"$1\"}]}}"
+  fi
+}
 result() {   # $1 = subtype, $2 = is_error, $3 = coût
-  emit "{\"type\":\"result\",\"subtype\":\"$1\",\"is_error\":$2,\"num_turns\":7,\"duration_ms\":4200,\"total_cost_usd\":$3,\"session_id\":\"$SID\",\"result\":\"faux agent : scénario $scenario\"}"
+  if [ "$FAKE_STREAM_PROVIDER" = codex ]; then
+    text "faux agent : scénario $scenario"
+    if [ "$2" = true ]; then
+      emit "{\"type\":\"turn.failed\",\"error\":{\"message\":\"faux échec terminal\"},\"usage\":{\"input_tokens\":$((FAKE_TOKEN_USAGE - 100)),\"cached_input_tokens\":100,\"output_tokens\":100}}"
+    else
+      emit "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":$((FAKE_TOKEN_USAGE - 100)),\"cached_input_tokens\":100,\"output_tokens\":100,\"reasoning_output_tokens\":20}}"
+    fi
+  else
+    emit "{\"type\":\"result\",\"subtype\":\"$1\",\"is_error\":$2,\"num_turns\":7,\"duration_ms\":4200,\"total_cost_usd\":$3,\"session_id\":\"$SID\",\"result\":\"faux agent : scénario $scenario\"}"
+  fi
 }
 # Le verdict d'examen doit sortir PAR LES DEUX CHEMINS que lit la boucle : le
 # message de l'agent (où elle le grep sans python) et la ligne `result` (d'où
@@ -77,7 +113,11 @@ result() {   # $1 = subtype, $2 = is_error, $3 = coût
 # « \n » littéraux : c'est du JSON, pas du shell.
 audit_out() {   # $1 = ligne de verdict, $2 = corps
   text "$1$2"
-  emit "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":3,\"duration_ms\":1200,\"total_cost_usd\":0.07,\"session_id\":\"$SID\",\"result\":\"$1$2\"}"
+  if [ "$FAKE_STREAM_PROVIDER" = codex ]; then
+    emit "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":$((FAKE_TOKEN_USAGE - 100)),\"cached_input_tokens\":100,\"output_tokens\":100}}"
+  else
+    emit "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":3,\"duration_ms\":1200,\"total_cost_usd\":0.07,\"session_id\":\"$SID\",\"result\":\"$1$2\"}"
+  fi
 }
 
 # Coche la première case non cochée de TODO.md — comme le ferait un vrai tour.
@@ -88,7 +128,12 @@ tick_one() {
 tick_all() { sed -i.bak 's/\[ \]/[x]/g' harness/TODO.md && rm -f harness/TODO.md.bak; }
 progress() { printf -- '- **%s** faux agent — tests verts\n' "$1" >> harness/PROGRESS.md; }
 
-emit "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$SID\"}"
+if [ "$FAKE_STREAM_PROVIDER" = codex ]; then
+  emit "{\"type\":\"thread.started\",\"thread_id\":\"$SID\"}"
+  emit "{\"type\":\"turn.started\"}"
+else
+  emit "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$SID\"}"
+fi
 [ "$resumed" -eq 1 ] && text "reprise de session (faux agent)"
 
 case "$scenario" in
@@ -275,6 +320,10 @@ case "$scenario" in
   crash)
     echo "boom" >&2
     exit 3 ;;
+  reported-failure)
+    # Le CLI sort 0 mais son événement terminal dit échec : le moteur doit
+    # retenir le signal structuré, sinon le monitor affiche un faux succès.
+    result error_during_execution true 0.05 ;;
   nothing|*)
     text "rien à faire"
     result success false 0.05 ;;

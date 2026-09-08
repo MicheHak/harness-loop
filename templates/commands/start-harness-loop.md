@@ -1,11 +1,11 @@
 ---
 description: Lance la boucle autonome du harness (état des lieux, préflight, lancement en arrière-plan, bilan)
-argument-hint: [MAX_TURNS=n] [MODEL=opus] [MAX_COST=n] [--check]
+argument-hint: [AGENT_PROVIDER=claude|codex] [MAX_TURNS=n] [MAX_TOKENS=n] [MAX_WALL_MINUTES=n] [MAX_COST=n] [--check]
 ---
 
-Tu pilotes le lancement de la campagne du harness (`@@HARNESS@@/loop.sh`). Arguments reçus : `$ARGUMENTS` — options reconnues : `MAX_TURNS=n`, `MODEL=<nom>`, `MAX_COST=<dollars>` (plafond de facture, arrêt propre en code 10), `--check` (préflight seul, ne lance rien).
+Tu pilotes le lancement de la campagne du harness (`@@HARNESS@@/loop.sh`). Arguments reçus : `$ARGUMENTS` — réglages reconnus : `AGENT_BIN=claude|codex`, `AGENT_PROVIDER=auto|claude|codex`, `MAX_TURNS=n`, `MODEL=<nom>`, `MAX_COST=<dollars>` (si le CLI publie un coût), `MAX_TOKENS=n`, `MAX_WALL_MINUTES=n`, et `--check`.
 
-Ordre de grandeur mesuré sur une campagne réelle pour conseiller l'utilisateur : **3 à 8 $ et 10 à 25 min par tâche de code**. Une session non bornée sur des dizaines de tâches se chiffre en centaines de dollars — proposer `MAX_COST` dès que `MAX_TURNS` dépasse quelques tours.
+Sous Claude/API, proposer `MAX_COST`. Sous Codex avec abonnement, ne jamais inventer de dollars : proposer ensemble `MAX_TURNS`, `MAX_TOKENS` et `MAX_WALL_MINUTES`; le monitor affiche le coût seulement quand le CLI en publie un.
 
 ## 1. État des lieux — avant tout lancement
 
@@ -22,7 +22,7 @@ Ordre de grandeur mesuré sur une campagne réelle pour conseiller l'utilisateur
 Avant de lancer (sauf en mode `--check`), rappelle ces points et demande une confirmation explicite (AskUserQuestion) :
 
 1. Ce que `STOP_APP` de `@@HARNESS@@/project.sh` exécute à chaque tour, si ce n'est pas `true` (souvent : arrêter l'application pour pouvoir compiler) — et les conséquences pour l'utilisateur pendant la campagne.
-2. La boucle lance le CLI `claude` en `--dangerously-skip-permissions` (avec la denylist `DISALLOWED` de `project.sh` pour seule barrière) et **consomme du quota** à chaque tour.
+2. La boucle lance l'adaptateur choisi : Claude avec sa denylist, ou `codex exec --json` dans le sandbox `workspace-write`; chaque tour consomme du quota.
 3. Durée : jusqu'à 30 min par tour, 40 tours par défaut — proposer `MAX_TURNS=3` pour une première session courte si l'utilisateur hésite (la boucle reprend ensuite exactement où elle s'était arrêtée).
 
 ## 3. Préflight puis lancement
@@ -30,12 +30,12 @@ Avant de lancer (sauf en mode `--check`), rappelle ces points et demande une con
 - Préflight (outil Bash — c'est un script shell) : `./@@HARNESS@@/loop.sh --check`. S'il échoue, diagnostique avant tout : outil manquant ? build cassé ? application encore lancée ? Ne lance jamais la campagne sur un préflight rouge. Avant la première session, `--check` scelle lui-même le compte de tests de départ dans `SPEC.md` (à la place de « à mesurer (…) ») et le commite si le fichier était propre ; s'il dit « à COMMITER », commite `SPEC.md` avant de lancer.
 - Si `$ARGUMENTS` contient `--check` : rends le verdict et arrête-toi là.
 - Lancement, en arrière-plan (`run_in_background`), en préfixant les variables reçues :
-  `MAX_TURNS=… MODEL=… ./@@HARNESS@@/loop.sh`
+  `AGENT_BIN=… AGENT_PROVIDER=… MAX_TURNS=… MAX_TOKENS=… MAX_WALL_MINUTES=… MODEL=… ./@@HARNESS@@/loop.sh`
 - **Puis lance le tableau de bord**, toujours en arrière-plan, et donne l'URL :
   `python -m http.server 8080 --bind 127.0.0.1 --directory @@HARNESS@@` → http://127.0.0.1:8080/harness-monitor.html
   (si le port est pris, c'est probablement le serveur d'une session précédente : vérifie l'URL avant d'en choisir un autre). C'est la seule visibilité continue dont dispose l'utilisateur — un processus détaché n'émet rien et tu ne parles que sur invocation.
 - Dis que la boucle tourne en tâche de fond et qu'il sera prévenu à la fin. Entre-temps, s'il demande où ça en est : lis `@@HARNESS@@/logs/loop.log` (ce que la BOUCLE a décidé : sauvetages, verdict de la suite après chaque tour, rejeux d'API, motif d'arrêt), `@@HARNESS@@/PROGRESS.md` et `git log --oneline` — ne relance jamais une deuxième boucle.
-- S'il veut **relever le plafond sans arrêter** la boucle (elle approche de `MAX_COST` à deux tâches de la fin) : `echo <nouveau plafond> > @@HARNESS@@/logs/MAX_COST` (idem `MAX_TURNS`). La boucle le lit en tête du tour suivant, l'applique, consomme le fichier et l'écrit dans `loop.log`.
+- Pour relever un plafond sans arrêter : écrire la nouvelle valeur dans `@@HARNESS@@/logs/MAX_COST`, `MAX_TOKENS`, `MAX_WALL_MINUTES` ou `MAX_TURNS`. La boucle la lit en tête du tour suivant puis consomme le fichier.
 
 ## 4. À la fin (notification du processus en arrière-plan)
 
@@ -55,6 +55,8 @@ Interprète le code de sortie de `loop.sh` :
 | 10 | plafond de coût atteint (`MAX_COST`) | arrêt propre en fin de tour, rien de perdu — relancer, ou relever le plafond (la prochaine fois, à chaud : `echo N > @@HARNESS@@/logs/MAX_COST`) |
 | 11 | **deux** tours de suite laissent la suite de tests rouge | une régression a été commitée et le tour suivant n'a pas su la réparer : jouer les tests à la main, corriger, puis relancer |
 | 12 | la branche a changé sous la boucle | une autre session travaille dans ce répertoire (ou l'agent a basculé) : rien n'a été commité ailleurs par la boucle ; revenir sur la branche de la campagne, et donner à chaque campagne son `git worktree` |
+| 13 | plafond de jetons atteint, ou mesure demandée indisponible | relancer avec un plafond ajusté ; ne jamais remplacer une mesure absente par zéro |
+| 14 | durée maximale de session atteinte | arrêt propre en fin de tour ; relancer pour continuer |
 | 130 | arrêt sur signal (`--stop`, Ctrl-C) | normal ; `--rescue` sauve le travail du tour interrompu s'il y en a |
 
 Puis rends le bilan : commits produits (`git log --oneline` depuis le sha de départ), tâches cochées avant/après, dernières lignes de `PROGRESS.md`, contenu nouveau de `BUGS.md`. Rappelle `FINISH_HINT` de `project.sh` s'il est renseigné, et la relecture des commits tâche par tâche.

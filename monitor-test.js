@@ -35,7 +35,7 @@ const body  = html.slice(start, html.indexOf(CLOSE, start));
 // déplacé la coupe en amont, et la moitié des fonctions pures disparaissait
 // (« parseTurns is not defined », loin de la vraie cause).
 const pure  = body.slice(0, body.lastIndexOf('/* ====', body.indexOf('\n   RENDU\n')));
-eval(pure + '\nglobalThis.T={parseTurns,parseTodo,parseBugs,parseLoopLog,loopSignals,sniffVerdict,readLive,totalSpent,ctxWindow,costTrack,costChartSvg,taskGrid,taskStats,gridLegend,auditsByTask,escHtml,currentActivityBase,providerInfo};');
+eval(pure + '\nglobalThis.T={parseTurns,parseTodo,parseBugs,parseLoopLog,loopSignals,sniffVerdict,readLive,totalSpent,ctxWindow,costTrack,costChartSvg,taskGrid,taskStats,gridLegend,auditsByTask,escHtml,currentActivityBase,providerInfo,parseRuntime,runtimeHealth};');
 const T = globalThis.T;
 let ko = 0;
 const chk = (nom, cond, got) => { if (cond) console.log('  ok  ' + nom); else { console.log('  KO  ' + nom + '  →  ' + JSON.stringify(got)); ko++; } };
@@ -47,6 +47,12 @@ chk('activité : la review prend la priorité sur son tour',
     T.currentActivityBase('<a>turn-2-0908-1200.jsonl audit-2-0908-1200.jsonl</a>') === 'audit-2-0908-1200', null);
 chk('fournisseur : champ explicite Codex', T.providerInfo('openai','').id === 'openai', T.providerInfo('openai',''));
 chk('fournisseur : ancien flux Claude déduit du modèle', T.providerInfo('', 'claude-opus-4-8').id === 'claude', T.providerInfo('', 'claude-opus-4-8'));
+const RT = T.parseRuntime('state=running\nrole=execution\nprovider=codex\nreason=tour 2\n');
+chk('runtime : format clé=valeur', RT.state === 'running' && RT.provider === 'codex' && RT.reason === 'tour 2', RT);
+chk('runtime : heartbeat frais = actif', T.runtimeHealth(RT, '995', true, 1000, 20).active === true, T.runtimeHealth(RT, '995', true, 1000, 20));
+chk('runtime : verrou orphelin = interrompu', T.runtimeHealth(RT, '900', true, 1000, 20).interrupted === true, T.runtimeHealth(RT, '900', true, 1000, 20));
+chk('runtime : état terminal gagne sur le verrou', T.runtimeHealth({state:'failed'}, '999', true, 1000, 20).active === false, null);
+chk('runtime : ancien moteur garde le repli verrou', T.runtimeHealth({}, '', true, 1000, 20).active === true, null);
 chk('header : badge et logos présents', /id="provider-pill"/.test(html)
     && /assets\/claude\.svg/.test(html) && /assets\/chatgpt\.svg/.test(html), null);
 
@@ -290,6 +296,14 @@ const rlOk = T.readLive([{type:'rate_limit_event', rate_limit_info:{status:'allo
 chk('flux : quota « allowed » ignoré', rlOk.rateLimit === 0 && rlOk.rows.length === 0, [rlOk.rateLimit, rlOk.rows.length]);
 const rlKo = T.readLive([{type:'rate_limit_event', rate_limit_info:{status:'rejected'}}]);
 chk('flux : quota refusé compté',      rlKo.rateLimit === 1 && rlKo.rows.length === 1, [rlKo.rateLimit, rlKo.rows.length]);
+const codexLive = T.readLive([
+  {type:'thread.started', thread_id:'11111111-2222-3333-4444-555555555555'},
+  {type:'item.completed', item:{type:'command_execution', command:'npm test', status:'completed', aggregated_output:'12 passed in 1s'}},
+  {type:'item.completed', item:{type:'agent_message', text:'Tâche terminée'}},
+  {type:'turn.completed', usage:{input_tokens:900, cached_input_tokens:500, output_tokens:100}},
+]);
+chk('flux Codex : fournisseur et fin reconnus', codexLive.provider === 'openai' && codexLive.result && codexLive.result.total_tokens === 1000, codexLive);
+chk('flux Codex : commande et verdict reconnus', codexLive.tools.some(t => t.n === 'command') && codexLive.verdict && codexLive.verdict.ok, codexLive);
 
 // Occupation du contexte : c'est la DERNIÈRE valeur vue qui compte, jamais la
 // somme des messages (le `usage` du `result` est un cumul sur tout le tour —
@@ -318,6 +332,8 @@ chk('turns : note SANS-TEST + sha', tr[1].tag==='SANS-TEST' && tr[1].sha==='f570
 const trt = T.parseTurns('2026-08-03 10:00:00	T3	essai1	200s	rc=0	subtype=success is_error=False num_turns=9 cost_usd=1.10 session=y task=B08');
 chk('turns : task= exposé', trt[0].task === 'B08', trt[0].task);
 chk('turns : task= absent ⇒ vide', tr[0].task === '', tr[0].task);
+const trCodex = T.parseTurns('2026-09-08 10:00:00\tT1\tessai1\t20s\trc=0\tsubtype=success cost_usd=? session=z provider=openai input_tokens=900 cached_tokens=500 output_tokens=100 total_tokens=1000');
+chk('turns : jetons Codex exposés sans faux coût', trCodex[0].totalTokens === 1000 && trCodex[0].cost === 0 && trCodex[0].provider === 'openai', trCodex[0]);
 
 // Coût cumulé : le tour EN COURS ne compte que tant que la boucle n'a pas
 // écrit sa ligne. Sans dédup par session, le dernier tour comptait deux fois

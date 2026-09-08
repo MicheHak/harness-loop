@@ -577,6 +577,36 @@ expect "agent-plante"        7 "crash crash" "agent en erreur"
 expect "aucun-commit"        5 "nothing nothing nothing" "tours sans commit"
 ENV="MAX_COST=10" \
 expect "plafond-de-cout"    10 "costly" "plafond de coût atteint"
+# Codex a son propre argv et publie des jetons, pas nécessairement des dollars.
+# Le faux flux reprend les événements officiels thread.started / item.completed /
+# turn.completed afin d'éprouver l'adaptateur et le digest sans réseau.
+if [ "$FILTER" = "" ] || case "adaptateur-codex" in *"$FILTER"*) true ;; *) false ;; esac; then
+  d="$(setup "adaptateur-codex")"
+  ENV="AGENT_PROVIDER=codex FAKE_STREAM_PROVIDER=codex MAX_TOKENS=5000" MT=1 \
+    run_loop "$d" "complete"; got=$?
+  av="$d/harness/logs/.fake-argv"; x=""
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  grep -qx 'exec' "$av" 2>/dev/null || x="$x exec-absent"
+  grep -qx -- '--json' "$av" 2>/dev/null || x="$x json-absent"
+  grep -qx 'workspace-write' "$av" 2>/dev/null || x="$x sandbox-absent"
+  grep -qx 'approval_policy="never"' "$av" 2>/dev/null || x="$x approbation-non-bornee"
+  grep -qx '<PROMPT_STDIN>' "$av" 2>/dev/null || x="$x prompt-pas-sur-stdin"
+  grep -q -- '--output-format\|--max-turns' "$av" 2>/dev/null && x="$x drapeau-claude-present"
+  grep -q 'provider=openai.*total_tokens=1000' "$d/harness/logs/turn-1-"*.log 2>/dev/null || x="$x digest-codex"
+  grep -q '^state=completed$' "$d/harness/logs/runtime.state" 2>/dev/null || x="$x etat-terminal"
+  grep -q '^provider=codex$' "$d/harness/logs/runtime.state" 2>/dev/null || x="$x fournisseur-etat"
+  [ ! -d "$d/harness/.lock" ] || x="$x verrou-reste"
+  [ -z "$x" ] && ok "adaptateur-codex (argv natif, JSONL normalisé, état terminal)" \
+                || ko "adaptateur-codex :$x"
+fi
+ENV="AGENT_PROVIDER=codex FAKE_STREAM_PROVIDER=codex FAIL_MAX=1" \
+expect "echec-terminal-codex" 7 "reported-failure" "agent en erreur"
+ENV="AGENT_PROVIDER=codex FAKE_STREAM_PROVIDER=codex MAX_TOKENS=500" \
+expect "plafond-de-jetons-codex" 13 "costly" "plafond de jetons atteint"
+ENV="MAX_TOKENS=500" \
+expect "plafond-de-jetons-indisponible" 13 "costly" "aucune mesure de jetons"
+ENV="MAX_WALL_MINUTES=0.0001" \
+expect "plafond-de-duree" 14 "costly" "durée maximale de session atteinte"
 # Le tour qui FINIT la campagne en crevant le plafond : la certification est
 # gratuite (aucun token), elle doit passer AVANT l'arrêt code 10 — sinon il
 # faut repayer une session entière juste pour rejouer les tests (1,61 $ vécu).
@@ -722,6 +752,21 @@ if [ "$FILTER" = "" ] || case "examen" in *"$FILTER"*) true ;; *) false ;; esac;
   grep -q 'AUDIT' "$EXAMEN_DIR/harness/logs/turns.tsv" 2>/dev/null || x="$x turns.tsv-sans-tag-AUDIT"
   [ -z "$x" ] && ok "examen-clean-laisse-passer (verdict CLEAN, indicateur écrit)" \
               || ko "examen-clean-laisse-passer :$x"
+
+  # Le même contrat doit couvrir l'examinateur Codex : prompt sur stdin,
+  # sandbox lecture seule et métriques token normalisées dans les journaux.
+  run_examen "examen-codex" "commit-test complete" "audit-clean audit-clean" 3 \
+             AGENT_PROVIDER=codex FAKE_STREAM_PROVIDER=codex FAKE_TOKEN_USAGE=1000 \
+             MAX_TOKENS=10000
+  x=""
+  [ "$EXAMEN_RC" -eq 0 ] || x="$x code=$EXAMEN_RC"
+  av="$EXAMEN_DIR/harness/logs/.fake-argv-audit"
+  grep -A1 -x -- '--sandbox' "$av" 2>/dev/null | grep -qx 'read-only' || x="$x sandbox-audit-absent"
+  grep -qx '<PROMPT_STDIN>' "$av" 2>/dev/null || x="$x prompt-stdin-absent"
+  grep -q 'provider=openai' "$EXAMEN_DIR/harness/logs/turns.tsv" 2>/dev/null || x="$x fournisseur-absent"
+  grep -q 'total_tokens=1000' "$EXAMEN_DIR/harness/logs/turns.tsv" 2>/dev/null || x="$x tokens-absents"
+  [ -z "$x" ] && ok "examen-codex (adaptateur, lecture seule, tokens)" \
+              || ko "examen-codex :$x"
 
   # LE CAS CENTRAL : l'examen refuse, le tour suivant est un tour de CORRECTION
   # (il ne prend AUCUNE nouvelle case), le rapport lui arrive INTACT dans sa

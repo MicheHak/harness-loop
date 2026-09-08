@@ -128,6 +128,7 @@
   .dot{width:7px;height:7px;border-radius:50%;background:var(--faint);flex:0 0 auto}
   .dot.run{background:var(--ok);box-shadow:0 0 0 3px rgba(79,178,134,.15),0 0 12px rgba(79,178,134,.5);animation:pulse 2.4s ease-in-out infinite}
   .dot.stall{background:var(--warn);box-shadow:0 0 0 3px rgba(217,164,65,.14)}
+  .dot.bad{background:var(--err);box-shadow:0 0 0 3px rgba(207,95,95,.14)}
   .dot.done{background:var(--info);box-shadow:0 0 0 3px rgba(122,140,224,.14)}
   @keyframes pulse{50%{box-shadow:0 0 0 6px rgba(79,178,134,0),0 0 16px rgba(79,178,134,.7)}}
   h1{font-family:var(--mono);font-size:14px;font-weight:500;margin:0;letter-spacing:-.005em;color:var(--fg)}
@@ -410,6 +411,7 @@
   <div class="kpis">
     <div class="kpi" id="w-turn"><b id="k-turn">—</b><span>tour</span></div>
     <div class="kpi cost" id="w-spent"><b id="k-spent">—</b><span>coût cumulé</span></div>
+    <div class="kpi" id="w-tokens"><b id="k-tokens">—</b><span>jetons cumulés</span></div>
     <div class="kpi" id="w-live"><b id="k-live">—</b><span>tour en cours</span></div>
     <div class="kpi" id="w-ctx"><b id="k-ctx">—</b><span>contexte de l'agent</span></div>
     <div class="kpi" id="w-todo"><b id="k-todo">—</b><span>tâches</span></div>
@@ -540,6 +542,8 @@ const CONFIG = {
   progressFile:'PROGRESS.md',   // récit tour par tour écrit par l'agent
   lockPath:    '.lock/',        // présent ⇔ une boucle tourne (loop.sh : mkdir/trap)
   loopLog:     'logs/loop.log', // ce que la BOUCLE décide (≠ .jsonl = ce que l'agent fait)
+  runtimeFile: 'logs/runtime.state',
+  heartbeatFile:'logs/heartbeat',
   forceTurnBase: null,     // ex. 'turn-3-0730-1629' pour figer le tour suivi
   pollMs:      3000,
   budgetAlert: 150,        // $ cumulés → bandeau
@@ -549,6 +553,7 @@ const CONFIG = {
      À 0, aucune ligne n'est tracée et le graphe le dit en clair. */
   costCap:     60,
   stallMin:    6,          // minutes sans nouvelle ligne dans le .jsonl → alerte
+  heartbeatStaleSec: 20,   // verrou présent mais preuve de vie périmée → interrompu
   driftFactor: 1.8,        // coût du dernier tour > N × médiane → alerte dérive
 };
 
@@ -557,6 +562,7 @@ const CONFIG = {
    ========================================================================= */
 const S = {
   status: '', todo: '', todoArchive: '', turnsRaw: '', bugs: '', progress: '', loop: '',
+  runtimeRaw: '', heartbeatRaw: '',
   locked: null,            // true/false/null — une boucle tourne-t-elle vraiment ?
   err: '',                 // stderr du tour en cours : une panne dure y atterrit
                            // AVANT que le .jsonl ait pu écrire sa ligne `result`
@@ -704,6 +710,11 @@ function parseTurns(raw){
         isError: kv.is_error === 'True',
         agentTurns: +kv.num_turns || 0,
         cost: parseFloat(kv.cost_usd || 0) || 0,
+        inputTokens: +kv.input_tokens || 0,
+        cachedTokens: +kv.cached_tokens || 0,
+        outputTokens: +kv.output_tokens || 0,
+        totalTokens: +kv.total_tokens || 0,
+        provider: kv.provider || '',
         session: kv.session || '',
         task: kv.task || '',
       });
@@ -1183,6 +1194,30 @@ function providerInfo(provider, model){
   return null;
 }
 
+function parseRuntime(raw){
+  const out = {};
+  for (const line of String(raw || '').split('\n')){
+    const at = line.indexOf('=');
+    if (at > 0) out[line.slice(0, at)] = line.slice(at + 1);
+  }
+  return out;
+}
+
+/* Un verrou est une exclusion mutuelle, pas une preuve de vie. Les moteurs
+   récents ajoutent un heartbeat ; pour une ancienne installation qui n'en a
+   jamais écrit, on conserve explicitement le comportement historique. */
+function runtimeHealth(runtime, heartbeatRaw, locked, nowSec, staleSec){
+  const known = !!(runtime && runtime.state);
+  const terminal = known && /^(completed|failed|stopped)$/.test(runtime.state);
+  const heartbeat = +(String(heartbeatRaw || '').trim()) || 0;
+  const fresh = heartbeat > 0 && nowSec - heartbeat <= staleSec;
+  if (terminal) return {active:false, interrupted:false, legacy:false, state:runtime.state};
+  if (locked === false) return {active:false, interrupted:false, legacy:!known, state:known ? runtime.state : 'stopped'};
+  if (fresh) return {active:true, interrupted:false, legacy:false, state:runtime.state || 'running'};
+  if (known && locked === true) return {active:false, interrupted:true, legacy:false, state:'interrupted'};
+  return {active:locked === true, interrupted:false, legacy:true, state:locked === true ? 'running' : 'unknown'};
+}
+
 /* Le verdict « ça passe ou pas » ne vit pas dans un champ dédié : il est dans la
    SORTIE des commandes que l'agent lance. On le pêche par motif dans les
    tool_result — c'est le retour LIVE, pendant le tour.
@@ -1226,13 +1261,56 @@ function sniffVerdict(text){
 function readLive(events){
   const rows = [], tools = new Map();
   let result = null, rateLimit = 0, apiErr = null, assistantMsgs = 0;
-  let ctxTokens = 0, model = '', provider = '';
+  let ctxTokens = 0, model = '', provider = '', session = '';
   let thinkTokens = 0, thinkBlocks = 0, thinkVisible = 0, verdict = null;
   const pending = new Map();   // tool_use_id → nom de l'outil, pour rattacher le résultat
 
   for (const e of events){
     const ts = e.timestamp ? Date.parse(e.timestamp) : null;
     const type = e.type;
+
+    if (type === 'thread.started'){
+      provider = 'openai'; session = e.thread_id || session;
+      rows.push({g:'·', kind:'sys', ts, arg:'thread Codex ' + String(session).slice(0,8)});
+      continue;
+    }
+
+    if (/^item\.(started|updated|completed)$/.test(type)){
+      const item = e.item || {};
+      if (type !== 'item.completed') continue;
+      if (item.type === 'agent_message' && (item.text || '').trim()){
+        assistantMsgs++;
+        rows.push({g:'“', kind:'say', ts, arg:String(item.text).replace(/\s+/g,' ').slice(0,600)});
+      } else if (item.type === 'command_execution'){
+        tools.set('command', (tools.get('command') || 0) + 1);
+        const body = item.aggregated_output || item.output || '';
+        const v = sniffVerdict(body); if (v) verdict = v;
+        rows.push({g:'→', kind:'tool', ts, name:'command', arg:String(item.command||'').replace(/\s+/g,' ').slice(0,120)});
+        if (body) rows.push({g:'←', kind:'res', ts, ko:item.status === 'failed', from:'command', verdict:v,
+                             arg:String(body).replace(/\s+/g,' ').slice(0,110)});
+      } else if (item.type === 'file_change'){
+        tools.set('file_change', (tools.get('file_change') || 0) + 1);
+        rows.push({g:'→', kind:'tool', ts, name:'file_change', arg:String(item.changes||'fichier modifié').replace(/\s+/g,' ').slice(0,120)});
+      } else if (item.type && item.type !== 'reasoning'){
+        rows.push({g:'·', kind:'sys', ts, arg:String(item.type)});
+      }
+      continue;
+    }
+
+    if (type === 'turn.completed'){
+      const u = e.usage || {};
+      provider = 'openai';
+      result = {subtype:'success', is_error:false, session_id:session,
+                usage:u, total_tokens:(u.total_tokens || (u.input_tokens||0) + (u.output_tokens||0))};
+      rows.push({g:'✓', kind:'sys', ts, arg:'fin de tour Codex'});
+      continue;
+    }
+    if (type === 'turn.failed' || type === 'error'){
+      provider = 'openai'; apiErr = (e.error && e.error.message) || e.message || type;
+      if (type === 'turn.failed') result = {subtype:'error_during_execution', is_error:true, session_id:session};
+      rows.push({g:'!', kind:'ko', ts, arg:String(apiErr)});
+      continue;
+    }
 
     if (type === 'assistant'){
       assistantMsgs++;
@@ -1315,7 +1393,7 @@ function readLive(events){
       // estimated_tokens repart de zéro à chaque salve de réflexion : c'est le
       // cumul des deltas qui donne le total du tour.
       if (e.subtype === 'thinking_tokens'){ thinkTokens += (e.estimated_tokens_delta || 0); continue; }
-      if (e.subtype === 'init'){ model = e.model || model; provider = e.provider || provider; rows.push({g:'·', kind:'sys', ts, arg:'session ' + String(e.session_id||'').slice(0,8) + ' · ' + (e.model||'')}); continue; }
+      if (e.subtype === 'init'){ model = e.model || model; provider = e.provider || provider; session = e.session_id || session; rows.push({g:'·', kind:'sys', ts, arg:'session ' + String(e.session_id||'').slice(0,8) + ' · ' + (e.model||'')}); continue; }
       rows.push({g:'·', kind:'sys', ts, arg: String(e.subtype||'système')});
       continue;
     }
@@ -1369,6 +1447,11 @@ function render(){
   const LL    = parseLoopLog(S.loop);
   const SIG   = loopSignals(LL.rows);
   const done  = S.status.trim().toUpperCase().startsWith('COMPLETE');
+  const R     = parseRuntime(S.runtimeRaw);
+  const HEALTH= runtimeHealth(R, S.heartbeatRaw, S.locked, Math.floor(Date.now()/1000), CONFIG.heartbeatStaleSec);
+  // status.txt est une revendication de l'agent. Avec un moteur récent, seul
+  // l'état terminal `completed` prouve que la boucle l'a certifiée.
+  const certifiedDone = done && (!R.state || R.state === 'completed');
 
   const spent    = totalSpent(turns, L.result);
   const durations= turns.map(t => t.sec);
@@ -1379,6 +1462,9 @@ function render(){
   const liveSec  = S.turnStart ? Math.round((Date.now() - S.turnStart)/1000) : null;
   const turnNo   = S.base ? +(S.base.match(/^(?:turn|audit)-(\d+)/)||[])[1] : (turns.length ? turns[turns.length-1].turn : null);
   const finished = !!L.result;
+  const turnTokens = turns.reduce((n,t) => n + t.totalTokens, 0);
+  const liveTokens = L.result && L.result.total_tokens ? +L.result.total_tokens : 0;
+  const totalTokens = R.tokens != null && R.tokens !== '' ? +R.tokens : turnTokens + liveTokens;
 
   /* Les lots archivés viennent EN TÊTE : on n'archive que du entièrement coché,
      donc ils précèdent dans l'ordre de la campagne. Tout ce qui se COMPTE les
@@ -1395,24 +1481,26 @@ function render(){
   // indiscernables — les deux se traduisaient par « silencieux ».
   let cls = 'run', label = 'en cours';
   if (!S.ok){ cls=''; label='hors ligne'; }
-  else if (done){ cls='done'; label='terminé'; }
+  else if (HEALTH.interrupted){ cls='bad'; label='interrompu'; }
+  else if (R.state === 'failed'){ cls='bad'; label='échec'; }
+  else if (certifiedDone){ cls='done'; label='terminé'; }
   else if (S.locked === false){ cls=''; label='arrêtée'; }
   else if (S.lastLineAt && (Date.now()-S.lastLineAt)/60000 > CONFIG.stallMin && !finished){ cls='stall'; label='silencieux'; }
   else if (finished){ cls='stall'; label='entre deux tours'; }
   // Le verrou conditionne toute animation « ça travaille » : lui seul distingue
   // une boucle vivante d'une campagne arrêtée depuis une heure.
-  document.body.classList.toggle('running', S.locked === true);
+  document.body.classList.toggle('running', HEALTH.active);
   $('dot').className = 'dot ' + cls;
   $('statelabel').textContent = label;
   $('runname').textContent = todo.title ? todo.title.replace(/^TODO\s*[—–-]\s*/,'') : 'harness';
   $('clock').textContent = hms(Date.now());
 
-  const provider = providerInfo(L.provider, L.model);
+  const provider = providerInfo(L.provider || R.provider, L.model);
   const providerPill = $('provider-pill');
   providerPill.hidden = !provider;
   if (provider){
-    const reviewing = /^audit-/.test(S.base || '');
-    const active = S.locked === true && !finished;
+    const reviewing = R.role === 'review' || /^audit-/.test(S.base || '');
+    const active = HEALTH.active && !finished;
     const logo = $('provider-logo');
     logo.src = provider.logo;
     logo.alt = `Logo ${provider.name}`;
@@ -1438,6 +1526,7 @@ function render(){
   // dans loop.log. Le seul « T3 » ne disait pas s'il restait un tour ou trente.
   kpi('turn',  turnNo ? 'T' + turnNo + (LL.cap ? ' / ' + LL.cap : '') : null);
   kpi('spent', spent ? spent.toFixed(2) + ' $' : null);
+  kpi('tokens', totalTokens ? (totalTokens < 1000 ? String(totalTokens) : (totalTokens/1000).toLocaleString('fr-FR',{maximumFractionDigits:1}) + 'k') : null);
   kpi('live',  finished ? 'fini' : (liveSec != null ? secs(liveSec) : null));
 
   /* Contexte de l'agent sur SON tour — pas celui de cette page. Un tour qui
@@ -1487,13 +1576,17 @@ function render(){
   // Panne dure : le CLI meurt sans écrire sa ligne `result`, le flux s'arrête
   // sans rien dire. Le .err est le seul endroit où la cause est écrite.
   if (S.err) B.push(['err', 'Le tour a écrit sur <code>stderr</code> — le flux s\'est peut-être arrêté sans ligne <code>result</code> :<br><code>' + esc(S.err.slice(0,300)) + '</code>']);
+  if (HEALTH.interrupted)
+    B.push(['err', `<b>Exécution interrompue.</b> Le verrou existe encore, mais le heartbeat n'a plus été rafraîchi depuis plus de ${CONFIG.heartbeatStaleSec}s. Le processus a probablement été tué brutalement.${R.reason ? ' Dernier état : ' + esc(R.reason) + '.' : ''}`]);
+  if (R.state === 'failed' && R.reason)
+    B.push(['err', `Échec terminal du moteur${R.exit_code ? ` (code ${esc(R.exit_code)})` : ''} : ${esc(R.reason)}`]);
   // Le MOTIF d'arrêt, plutôt que « relire le code de sortie côté terminal » :
   // la dernière ligne de supervision le dit toujours (die() passe par say()).
   const lastKo = [...LL.rows].reverse().find(r => r.kind === 'ko');
   const lastOk = [...LL.rows].reverse().find(r => /COMPLETE vérifié/.test(r.msg));
   if (S.locked === false && lastOk) B.push(['ok', `Campagne terminée : ${esc(lastOk.msg)}`]);
   else if (S.locked === false && lastKo) B.push(['err', `Arrêt de la boucle : ${esc(lastKo.msg)}`]);
-  else if (S.locked === false && !done && S.turnsRaw)
+  else if (S.locked === false && !certifiedDone && S.turnsRaw)
     B.push(['warn', 'Aucun verrou <code>.lock</code> : plus aucune boucle ne tourne. La campagne est arrêtée — relire le code de sortie côté terminal.']);
   if (maxTurns) B.push(['warn', `${maxTurns} tour(s) coupé(s) par <code>--max-turns</code> — travail probablement non commité, voir le sauvetage de loop.sh.`]);
   const last3 = turns.slice(-3);
@@ -1599,7 +1692,7 @@ function render(){
   // Le modèle du tour en cours, lu sur le reçu `init` du flux de l'agent :
   // affiché sur la carte `.now` SEULEMENT verrou posé et tour non fini — sans
   // ces gardes, on montrerait le modèle d'un tour passé comme s'il tournait.
-  const nowModel = S.locked === true && !finished && L.model ? L.model : '';
+  const nowModel = HEALTH.active && !finished && L.model ? L.model : '';
   /* ✓ / ⚠ par carte cochée, d'après PROGRESS.md (cf. parseProgress). Une tâche
      non cochée ne porte rien : son sort n'est pas encore écrit. */
   const prog = parseProgress(S.progress);
@@ -1749,7 +1842,7 @@ function render(){
      « silencieux » prend le relais, et les deux ne doivent pas se contredire. */
   const lastEv = L.rows[L.rows.length - 1];
   const flowStale = !S.lastLineAt || (Date.now() - S.lastLineAt) / 60000 > CONFIG.stallMin;
-  if (S.locked === true && !finished && lastEv && !flowStale){
+  if (HEALTH.active && !finished && lastEv && !flowStale){
     const wait = ' · ' + ago(S.lastLineAt);
     const busyTool = lastEv.kind === 'tool';
     $('flow-live-txt').textContent = busyTool
@@ -1794,16 +1887,19 @@ function render(){
      supervision, jamais d'une supposition. Se referme au clic ou à Échap, et
      ne revient que sur un NOUVEL arrêt (la clé change avec le nombre de tours
      joués et de lignes de supervision). */
-  const stopped = S.locked === false && (turns.length > 0 || finished);
+  const stopped = !HEALTH.active && (S.locked === false || HEALTH.interrupted || /^(completed|failed|stopped)$/.test(R.state || ''))
+               && (turns.length > 0 || finished || !!R.state);
   const veilKey = stopped ? turns.length + '·' + LL.rows.length : null;
   if (stopped && S.veilDismissed !== veilKey){
     const bits = [`${doneTasks}/${allTasks.length} tâches`];
     if (SIG.tests != null) bits.push(`${SIG.tests} tests`);
     if (SIG.spent != null) bits.push(`${SIG.spent} $ cette session`);
-    $('veil-card').className = 'veil-card' + (done ? '' : (lastKo ? ' warn' : ''));
-    $('veil-title').textContent = done ? 'FINI' : 'SESSION FINIE';
+    $('veil-card').className = 'veil-card' + (certifiedDone ? '' : (lastKo ? ' warn' : ''));
+    $('veil-title').textContent = certifiedDone ? 'FINI' : HEALTH.interrupted ? 'EXÉCUTION INTERROMPUE' : R.state === 'failed' ? 'ÉCHEC' : 'SESSION FINIE';
     $('veil-sub').textContent =
-      (done ? 'Campagne terminée, revendication vérifiée par la boucle. '
+      (certifiedDone ? 'Campagne terminée, revendication vérifiée par la boucle. '
+            : HEALTH.interrupted ? 'Le heartbeat a disparu alors que le verrou est resté présent. '
+            : R.state === 'failed' && R.reason ? R.reason + '. '
             : lastKo ? lastKo.msg + '. '
                      : 'La boucle a rendu la main. ') + bits.join(' · ');
     $('veil').hidden = false;
@@ -1837,6 +1933,8 @@ async function tick(){
     conditionalGet(CONFIG.bugsFile).then(v   => { if (v != null) S.bugs = v; }).catch(()=>{}),
     conditionalGet(CONFIG.progressFile).then(v => { if (v != null) S.progress = v; }).catch(()=>{}),
     conditionalGet(CONFIG.loopLog).then(v    => { if (v != null) S.loop = v; }).catch(()=>{}),
+    conditionalGet(CONFIG.runtimeFile).then(v => { if (v != null) S.runtimeRaw = v; }).catch(()=>{}),
+    conditionalGet(CONFIG.heartbeatFile).then(v => { if (v != null) S.heartbeatRaw = v; }).catch(()=>{}),
     pollLock(),
     pollLive(),
   ]);

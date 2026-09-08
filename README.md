@@ -49,6 +49,16 @@ qu'il a fait, décide si le tour compte, et relance. L'agent n'a aucune mémoire
 tout ce qu'il sait vient des fichiers du dossier — ce qui rend chaque tour
 reproductible et chaque dérive détectable.
 
+Le moteur accepte deux fournisseurs sans changer la campagne : `AGENT_PROVIDER`
+vaut `auto` (défaut), `claude` ou `codex`. En mode `auto`, le nom de
+`AGENT_BIN` choisit l'adaptateur. Claude conserve son protocole
+`--output-format stream-json`; Codex passe par `codex exec --json`, puis les
+deux flux sont ramenés au même bilan par `digest.py`. Changer seulement le
+binaire ne suffit pas : les options, la reprise et les événements terminaux des
+deux CLI sont différents, et l'adaptateur est précisément la frontière qui les
+traduit. L'adaptateur Codex fixe aussi `approval_policy="never"` afin qu'une
+exécution autonome ne reste pas suspendue à une demande d'autorisation.
+
 Le moteur (`loop.sh`, `digest.py`, `init.sh`) **ne nomme aucun projet**. Tout ce
 qui est spécifique vit dans `project.sh` (commandes, fichiers gelés, denylist) et
 dans la campagne (`SPEC.md`, `TODO.md`, `prompt.md`).
@@ -279,6 +289,15 @@ PowerShell.
   backoff, hors comptabilité.
 - **Un agent coupé par son plafond d'outils est repris** (`--resume`, contexte
   intact), pas relancé de zéro.
+- **Les ressources sont bornées** en fin de tour, sur un arbre propre.
+  `MAX_COST` borne les dollars quand le CLI en publie un coût fiable ;
+  `MAX_TOKENS` borne les jetons cumulés (entrée + sortie, examens compris), et
+  `MAX_WALL_MINUTES` borne la durée de la session. Une limite demandée dont la
+  mesure n'est pas publiée arrête la session en le disant au lieu de compter
+  silencieusement zéro. Sous un abonnement Codex, les dollars ne sont pas une
+  mesure par tour : utiliser `MAX_TOKENS`, `MAX_WALL_MINUTES` et `MAX_TURNS`.
+  Les trois limites sont vérifiées après le sauvetage et la vérification du
+  tour : aucune ne sacrifie le travail en cours.
 - **La facture est bornée** (`MAX_COST`), vérifiée en fin de tour sur un arbre
   propre : l'arrêt ne perd jamais de travail. Une revendication `COMPLETE` se
   certifie AVANT cet arrêt — la vérification ne coûte aucun token, et sortir en
@@ -339,7 +358,8 @@ Codes de sortie : 2 objectif réécrit · 3 tests supprimés · 4 tâches effac�
 5 aucun commit · 6 limite de tours · 7 agent ou API en échec, ou deux tours
 coupés par `TURN_TIMEOUT` · 8 BOM perdu · 9 chantier rouge non commité deux
 fois · 10 plafond de coût · 11 suite rouge deux tours · 12 branche changée sous
-la boucle · 130 signal reçu. Les codes 2, 3 et 4 valent aussi au **démarrage**,
+la boucle · 13 plafond de jetons ou mesure demandée indisponible · 14 durée de
+session atteinte · 130 signal reçu. Les codes 2, 3 et 4 valent aussi au **démarrage**,
 sur un chantier ouvert qui les concerne (le 2 aussi sur un objectif réécrit
 *entre* deux sessions). Un arrêt en code 7 ne tombe qu'**après** le sauvetage
 du tour : le travail d'un second tour coupé n'est plus laissé dans l'arbre.
@@ -462,6 +482,13 @@ Le header du monitor identifie aussi l'IA qui travaille et son rôle courant
 anciens flux, déduit prudemment Claude ou ChatGPT/Codex du nom du modèle. Les
 logos fournis vivent dans `assets/` et font partie du kit exporté.
 
+Le monitor ne confond plus verrou et preuve de vie. La boucle écrit
+`logs/runtime.state` (état, rôle, fournisseur, motif et code de sortie) et un
+`logs/heartbeat` rafraîchi par un petit processus indépendant. Un verrou resté
+après un arrêt brutal mais dont le heartbeat est périmé est affiché
+**INTERROMPU**, jamais « en cours ». Les moteurs anciens, qui ne produisent pas
+encore ces fichiers, conservent le repli historique sur `.lock/`.
+
 ### En intégration continue
 
 Le harness a vocation à vivre dans son propre dépôt. La seule garantie que le
@@ -579,7 +606,8 @@ Pour repartir d'un compteur propre, archiver le fichier entre deux sessions :
 | `status.txt` | `IN_PROGRESS` / `COMPLETE` (revendication vérifiée) | l'agent |
 | `.lock/` | le verrou (`mkdir` atomique) ; `.lock/info` = PID du chef, branche, heure, session — ce que lit `--stop` | la boucle |
 | `logs/gel.sha` | le sceau de l'objectif gelé (empreinte, campagne, fichiers), vérifié à chaque session | la boucle |
-| `logs/MAX_COST`, `logs/MAX_TURNS` | consignes à chaud : une valeur, lue en tête du tour suivant puis consommée | l'humain, pendant une session |
+| `logs/MAX_COST`, `logs/MAX_TOKENS`, `logs/MAX_WALL_MINUTES`, `logs/MAX_TURNS` | consignes à chaud : une valeur, lue en tête du tour suivant puis consommée | l'humain, pendant une session |
+| `logs/runtime.state`, `logs/heartbeat` | état terminal lisible et preuve de vie ; permettent au monitor de reconnaître un arrêt brutal malgré un verrou orphelin | la boucle |
 | `prompt.md` | la consigne envoyée à chaque tour | personne |
 | `logs/` | traces (hors git) : `turn-N.jsonl` brut qui grossit en direct, `turn-N.log` digest lisible, `turn-N.debug.log` couche API, `turns.tsv` une ligne par tentative, `loop.log` ce que la **boucle** décide, `audit-N.*` l'examen d'un tour (consigne, flux, rapport), `audit.tsv` l'examen tâche par tâche | la boucle |
 

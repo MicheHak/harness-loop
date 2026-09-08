@@ -43,6 +43,8 @@
 #  10 plafond de coût atteint (MAX_COST) — arrêt propre, rien de perdu
 #  11 deux tours de suite laissent la suite de tests rouge (régression commitée)
 #  12 la branche a changé sous la boucle (une autre session dans le même répertoire ?)
+#  13 plafond de jetons atteint, ou mesure demandée indisponible
+#  14 durée maximale de session atteinte
 # 130 signal reçu (Ctrl-C, kill, --stop) : arrêt dès la fin de l'agent en cours, verrou rendu
 # Usage (depuis la racine ou n'importe où) :
 #   ./harness/loop.sh [--check | --reset | --rescue | --stop | --archive-done | --init]
@@ -153,6 +155,10 @@ AGENT_CONTINUE_MAX="${AGENT_CONTINUE_MAX:-2}"
 # 36 tâches restantes se chiffrent donc en centaines de dollars — de quoi
 # vouloir borner une session lancée avant d'aller dormir.
 MAX_COST="${MAX_COST:-0}"
+# Un abonnement ne publie pas nécessairement de dollars par tour. Les jetons et
+# le temps sont des mesures locales, communes aux fournisseurs : 0 = non borné.
+MAX_TOKENS="${MAX_TOKENS:-0}"
+MAX_WALL_MINUTES="${MAX_WALL_MINUTES:-0}"
 # …et modifiable À CHAUD, sans arrêter la boucle : `echo 80 > harness/logs/MAX_COST`
 # (idem MAX_TURNS) — lu en tête du tour suivant, appliqué, consommé (cf. hot_settings).
 # Rejeux d'une vérification ROUGE avant de la compter (cf. verify_suite).
@@ -196,6 +202,8 @@ AUDIT_DISALLOWED_PATTERNS="${AUDIT_DISALLOWED_PATTERNS:-Bash(git commit:*)|Bash(
 CONTEXT_BUDGET="${CONTEXT_BUDGET:-60000}"
 TURN_TIMEOUT="${TURN_TIMEOUT:-1800}"
 AGENT_BIN="${AGENT_BIN:-claude}"
+AGENT_PROVIDER="${AGENT_PROVIDER:-auto}" # auto | claude | codex
+HEARTBEAT_INTERVAL="${HEARTBEAT_INTERVAL:-5}"
 # Mesures réelles (turns.tsv) : A2 coupée à 30, A3 coupée à 51 ; un tour qui
 # REPREND un chantier déjà défriché tient en 24. Une tâche de code neuve lit
 # beaucoup avant d'écrire — 80 laisse la marge que 30 puis 50 n'avaient pas.
@@ -203,7 +211,13 @@ AGENT_MAX_TURNS="${AGENT_MAX_TURNS:-80}"
 # Sert au digest des traces (repli brut si absent). `python3` d'abord : c'est le
 # nom sous macOS et sur la plupart des Linux, où `python` n'existe souvent pas.
 if [ -z "${PYTHON:-}" ]; then
-  if command -v python3 >/dev/null 2>&1; then PYTHON=python3; else PYTHON=python; fi
+  if command -v python3 >/dev/null 2>&1 && python3 -c 'import json' >/dev/null 2>&1; then
+    PYTHON=python3
+  elif command -v python >/dev/null 2>&1 && python -c 'import json' >/dev/null 2>&1; then
+    PYTHON=python
+  else
+    PYTHON=python3
+  fi
 fi
 MODEL="${MODEL:-}"                   # vide = modèle par défaut du CLI ; ex. MODEL=opus
 # Erreurs qui ne sont PAS la faute de l'agent : le tour est rejoué, pas compté.
@@ -252,6 +266,68 @@ TIMEOUT_CMD=()
 if command -v timeout >/dev/null 2>&1; then TIMEOUT_CMD=(timeout "$TURN_TIMEOUT")
 elif command -v gtimeout >/dev/null 2>&1; then TIMEOUT_CMD=(gtimeout "$TURN_TIMEOUT")
 fi
+
+# ── ADAPTATEUR D'AGENT ─────────────────────────────────────────────────────
+# Le reste du moteur ne connaît qu'un flux JSONL et un identifiant de session.
+# Les CLI, eux, n'ont ni les mêmes options ni le même sens pour `-p` : chez
+# Claude c'est le prompt ; chez Codex c'est un profil. Cette frontière empêche
+# qu'un simple changement de binaire produise un arrêt immédiat et opaque.
+detect_provider() {
+  local p b
+  p="$(printf '%s' "$AGENT_PROVIDER" | tr '[:upper:]' '[:lower:]')"
+  case "$p" in
+    claude|anthropic) printf 'claude\n' ;;
+    codex|openai|chatgpt) printf 'codex\n' ;;
+    auto|'')
+      b="$(basename "$AGENT_BIN" | tr '[:upper:]' '[:lower:]')"
+      case "$b" in codex*) printf 'codex\n' ;; *) printf 'claude\n' ;; esac ;;
+    *) return 1 ;;
+  esac
+}
+PROVIDER="$(detect_provider)" || {
+  echo "❌ AGENT_PROVIDER=$AGENT_PROVIDER inconnu (auto | claude | codex)" >&2
+  exit 1
+}
+
+agent_run() { # rôle prompt jsonl stderr debug modèle session-à-reprendre
+  local role="$1" prompt="$2" out="$3" err="$4" debug="$5" model="$6" sid="$7"
+  local sandbox; MODEL_ARG=(); SESSION_ARG=()
+  [ -n "$model" ] && MODEL_ARG=(--model "$model")
+  [ -n "$sid" ] && SESSION_ARG=(--resume "$sid")
+  if [ "$PROVIDER" = codex ]; then
+    if [ -n "$sid" ]; then
+      # Le sandbox du thread est conservé par Codex à la reprise ; on
+      # réaffirme toutefois l'absence d'escalade interactive.
+      ${TIMEOUT_CMD[@]+"${TIMEOUT_CMD[@]}"} "$AGENT_BIN" exec resume --json \
+        -c 'approval_policy="never"' \
+        ${MODEL_ARG[@]+"${MODEL_ARG[@]}"} "$sid" - \
+        < "$prompt" > "$out" 2> "$err"
+    else
+      [ "$role" = audit ] && sandbox=read-only || sandbox=workspace-write
+      ${TIMEOUT_CMD[@]+"${TIMEOUT_CMD[@]}"} "$AGENT_BIN" exec --json \
+        --sandbox "$sandbox" -c 'approval_policy="never"' \
+        ${MODEL_ARG[@]+"${MODEL_ARG[@]}"} - \
+        < "$prompt" > "$out" 2> "$err"
+    fi
+    return $?
+  fi
+
+  if [ "$role" = audit ]; then
+    ${TIMEOUT_CMD[@]+"${TIMEOUT_CMD[@]}"} "$AGENT_BIN" -p "$(cat "$prompt")" \
+      --dangerously-skip-permissions --max-turns "$AUDIT_MAX_TURNS" \
+      ${AUDIT_DENY_ARG[@]+"${AUDIT_DENY_ARG[@]}"} \
+      ${MODEL_ARG[@]+"${MODEL_ARG[@]}"} \
+      --output-format stream-json --verbose \
+      > "$out" 2> "$err"
+  else
+    ${TIMEOUT_CMD[@]+"${TIMEOUT_CMD[@]}"} "$AGENT_BIN" -p "$(cat "$prompt")" \
+      --dangerously-skip-permissions --max-turns "$AGENT_MAX_TURNS" \
+      ${DISALLOWED_ARG[@]+"${DISALLOWED_ARG[@]}"} \
+      ${MODEL_ARG[@]+"${MODEL_ARG[@]}"} ${SESSION_ARG[@]+"${SESSION_ARG[@]}"} \
+      --output-format stream-json --verbose --debug-file "$debug" \
+      > "$out" 2> "$err"
+  fi
+}
 
 # bash 3.2 (celui de macOS) échoue sur `"${a[@]}"` quand le tableau est VIDE et
 # que `set -u` est actif. `${a[@]+"${a[@]}"}` s'expanse en RIEN dans ce cas et à
@@ -308,9 +384,46 @@ say() {
   [ -d "$H/logs" ] && printf '%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$H/logs/loop.log"
   return 0   # sans ça, un `say` en fin de fonction rendrait le code du test ci-dessus
 }
+# État durable pour le monitor. Le fichier décrit le dernier état connu ; le
+# heartbeat, séparé, prouve que le processus qui l'a écrit vit encore. Écriture
+# par renommage : le navigateur ne voit jamais un demi-fichier.
+RUNTIME_PHASE="starting"; RUNTIME_ROLE="orchestration"; RUNTIME_REASON=""
+RUNTIME_CODE=""; RUNTIME_TERMINAL=0; HEARTBEAT_PID=""; SESSION_STARTED="$(date +%s)"
+TOKENS=0; TOKENS_SEEN=0
+runtime_write() {
+  [ -d "$H/logs" ] || return 0
+  local tmp="$H/logs/runtime.state.part"
+  {
+    printf 'state=%s\nrole=%s\nprovider=%s\n' "$RUNTIME_PHASE" "$RUNTIME_ROLE" "$PROVIDER"
+    printf 'updated_epoch=%s\npid=%s\n' "$(date +%s)" "$$"
+    printf 'reason=%s\nexit_code=%s\n' "$RUNTIME_REASON" "$RUNTIME_CODE"
+    printf 'tokens=%s\nmax_tokens=%s\n' "${TOKENS:-0}" "$MAX_TOKENS"
+    printf 'cost_usd=%s\nmax_cost_usd=%s\n' "${SPENT:-0.00}" "$MAX_COST"
+    printf 'max_wall_minutes=%s\n' "$MAX_WALL_MINUTES"
+  } > "$tmp" && mv "$tmp" "$H/logs/runtime.state"
+  return 0
+}
+runtime_set() { RUNTIME_PHASE="$1"; RUNTIME_ROLE="$2"; RUNTIME_REASON="${3:-}"; runtime_write; }
+heartbeat_start() {
+  local leader="$$"
+  (
+    trap 'exit 0' INT TERM
+    while kill -0 "$leader" 2>/dev/null; do
+      printf '%s\n' "$(date +%s)" > "$H/logs/heartbeat.part.$leader"
+      mv "$H/logs/heartbeat.part.$leader" "$H/logs/heartbeat" 2>/dev/null || true
+      sleep "$HEARTBEAT_INTERVAL"
+    done
+  ) &
+  HEARTBEAT_PID=$!
+}
 # La redirection porte sur `say` entier : le message part sur stderr, la copie
 # journalisée garde sa propre redirection et atterrit bien dans le fichier.
-die() { say "❌ $1" >&2; exit "${2:-1}"; }
+die() {
+  RUNTIME_PHASE=failed; RUNTIME_ROLE=orchestration; RUNTIME_REASON="$1"
+  RUNTIME_CODE="${2:-1}"; RUNTIME_TERMINAL=1; runtime_write
+  say "❌ $1" >&2
+  exit "$RUNTIME_CODE"
+}
 now() { date '+%H:%M:%S'; }
 
 # La version du MOTEUR. Sans elle, un projet qui tourne depuis six mois ne dit
@@ -675,7 +788,7 @@ seal_ntests() {   # $1 = compte mesuré
   return 0
 }
 
-# Réglages modifiables À CHAUD. MAX_COST et MAX_TURNS n'étaient lus qu'au
+# Réglages modifiables À CHAUD. Les plafonds n'étaient lus qu'au
 # lancement : relever le plafond à deux tâches de la fin obligeait à arrêter et
 # relancer (vécu, souvent). Un fichier `logs/MAX_COST` (ou `logs/MAX_TURNS`)
 # contenant la nouvelle valeur est lu en tête de chaque tour, appliqué, puis
@@ -684,24 +797,28 @@ seal_ntests() {   # $1 = compte mesuré
 # tableau de bord — répétée pour qu'il suive.
 hot_settings() {
   local f v cur
-  for f in MAX_COST MAX_TURNS; do
+  for f in MAX_COST MAX_TOKENS MAX_WALL_MINUTES MAX_TURNS; do
     [ -f "$H/logs/$f" ] || continue
     v="$(head -1 "$H/logs/$f" 2>/dev/null | tr -d '\r\n\t ')"
     rm -f "$H/logs/$f"
-    if [ "$f" = MAX_COST ]; then cur="$MAX_COST"; else cur="$MAX_TURNS"; fi
+    case "$f" in
+      MAX_COST) cur="$MAX_COST" ;;
+      MAX_TOKENS) cur="$MAX_TOKENS" ;;
+      MAX_WALL_MINUTES) cur="$MAX_WALL_MINUTES" ;;
+      *) cur="$MAX_TURNS" ;;
+    esac
     case "$f:$v" in
-      *:|*:*[!0-9.]*|MAX_TURNS:*.*|*:.|*:*.*.*)
+      *:|*:*[!0-9.]*|MAX_TURNS:*.*|MAX_TOKENS:*.*|*:.|*:*.*.*)
         say "⚠ $H/logs/$f illisible (« $v ») — ignoré, $f reste à $cur"; continue ;;
     esac
     [ "$v" = "$cur" ] && continue
-    if [ "$f" = MAX_COST ]; then
-      MAX_COST="$v"
-      say "⚙ MAX_COST modifié à chaud : $cur → $v \$ (consigne $H/logs/MAX_COST, consommée)"
-      say "  plafond de coût : $MAX_COST \$ (MAX_COST)"
-    else
-      MAX_TURNS="$v"
-      say "⚙ MAX_TURNS modifié à chaud : $cur → $v (consigne $H/logs/MAX_TURNS, consommée)"
-    fi
+    case "$f" in
+      MAX_COST) MAX_COST="$v"; say "⚙ MAX_COST modifié à chaud : $cur → $v \$ (consigne consommée)" ;;
+      MAX_TOKENS) MAX_TOKENS="$v"; say "⚙ MAX_TOKENS modifié à chaud : $cur → $v jetons (consigne consommée)" ;;
+      MAX_WALL_MINUTES) MAX_WALL_MINUTES="$v"; say "⚙ MAX_WALL_MINUTES modifié à chaud : $cur → $v min (consigne consommée)" ;;
+      *) MAX_TURNS="$v"; say "⚙ MAX_TURNS modifié à chaud : $cur → $v (consigne consommée)" ;;
+    esac
+    runtime_write
   done
   return 0
 }
@@ -834,7 +951,7 @@ build_audit_prompt() {   # $1 = fichier à écrire, $2 = sha d'avant le PREMIER 
 # Lance l'examen et renseigne `audit_state` (clean | retouches | indisponible)
 # et `audit_n` (nombre de retouches). Ne décide rien : l'appelant tranche.
 run_audit() {   # $1 = sha d'avant le PREMIER tour de la tâche (cf. audit_sha0)
-  local abase rc vd res cost
+  local abase rc vd res cost used
   abase="$H/logs/audit-$turn-$SESSION"
   audit_state=indisponible; audit_n=0; audit_cost=0; audit_base="$abase"
   # Journal de bord et décisions EXCLUS du diff : le hunk « … — tests verts » de
@@ -843,20 +960,22 @@ run_audit() {   # $1 = sha d'avant le PREMIER tour de la tâche (cf. audit_sha0)
   git diff "$1"..HEAD -- . ":(exclude)$H/PROGRESS.md" ":(exclude)$H/DECISIONS.md" > "$abase.diff" 2>/dev/null
   build_audit_prompt "$abase.prompt.md" "$1" "$abase.diff"
   say "… examen du tour (second agent · modèle ${AUDIT_MODEL:-défaut du CLI} · contexte minimal · lecture seule)"
+  runtime_set running review "examen du tour $turn"
   # Pas de `--debug-file` ici : 57 Ko de couche API par appel, pour un agent qui
   # lit et rend trois lignes. Le .jsonl suffit à tout reconstituer.
-  ${TIMEOUT_CMD[@]+"${TIMEOUT_CMD[@]}"} "$AGENT_BIN" -p "$(cat "$abase.prompt.md")" \
-      --dangerously-skip-permissions --max-turns "$AUDIT_MAX_TURNS" \
-      ${AUDIT_DENY_ARG[@]+"${AUDIT_DENY_ARG[@]}"} \
-      ${AUDIT_MODEL_ARG[@]+"${AUDIT_MODEL_ARG[@]}"} \
-      --output-format stream-json --verbose \
-      > "$abase.jsonl" 2> "$abase.err"
+  agent_run audit "$abase.prompt.md" "$abase.jsonl" "$abase.err" \
+    "$abase.debug.log" "$AUDIT_MODEL" ""
   rc=$?
   digest "$abase"
   res="$(grep -a -m1 '^HARNESS_RESULT' "$abase.log" 2>/dev/null | sed 's/^HARNESS_RESULT //' || true)"
   cost="$(printf '%s' "$res" | sed -n 's/.*cost_usd=\([0-9.]*\).*/\1/p')"
   audit_cost="${cost:-0}"
   SPENT="$(awk -v a="$SPENT" -v b="$audit_cost" 'BEGIN{printf "%.2f", a+b}')"
+  used="$(printf '%s' "$res" | sed -n 's/.*total_tokens=\([0-9][0-9]*\).*/\1/p')"
+  if [ -n "$used" ]; then
+    TOKENS=$((TOKENS + used)); TOKENS_SEEN=1
+  fi
+  runtime_write
 
   # L'examinateur n'écrit pas. Le refus nominal couvre les outils d'écriture,
   # pas tout ce qu'un `Bash` peut faire : l'arbre était PROPRE avant l'examen
@@ -1035,7 +1154,15 @@ preflight() {
     || die "ni sha256sum ni shasum — sans empreinte, l'objectif gelé n'est plus surveillé (macOS : shasum est fourni ; Linux : paquet coreutils)"
   [ "${#TIMEOUT_CMD[@]}" -gt 0 ] || say "⚠ ni timeout ni gtimeout — un tour bloqué ne sera pas interrompu (macOS : brew install coreutils)"
   git rev-parse --git-dir >/dev/null 2>&1 || die "pas un dépôt git : le harness commite, il lui en faut un (git init)"
-  command -v "$AGENT_BIN" >/dev/null      || die "agent introuvable : $AGENT_BIN (installer le CLI Claude Code, ou AGENT_BIN=…)"
+  command -v "$AGENT_BIN" >/dev/null      || die "agent introuvable : $AGENT_BIN (installer le CLI choisi, ou régler AGENT_BIN et AGENT_PROVIDER)"
+  say "  fournisseur : $PROVIDER · CLI : $AGENT_BIN"
+  if [ "$PROVIDER" = codex ]; then
+    "$AGENT_BIN" exec --help >/dev/null 2>&1 || die "$AGENT_BIN ne fournit pas « exec » : CLI Codex incompatible"
+    [ -n "$DISALLOWED$DISALLOWED_PATTERNS" ] && say "⚠ denylist Claude non transposable à Codex : l'adaptateur impose le sandbox workspace-write ; réseau et sorties de workspace restent refusés par le sandbox"
+  fi
+  for t in "$MAX_TURNS" "$MAX_COST" "$MAX_TOKENS" "$MAX_WALL_MINUTES" "$HEARTBEAT_INTERVAL"; do
+    awk -v n="$t" 'BEGIN{exit !(n ~ /^[0-9]+([.][0-9]+)?$/)}' || die "budget invalide : « $t » doit être un nombre positif ou nul"
+  done
 
   # La campagne : sans ces fichiers, la boucle démarre et envoie une consigne
   # vide à un agent qui facture quand même.
@@ -1067,8 +1194,9 @@ preflight() {
   # une borne demandée, on ne tourne pas sans) ou se coupe en le disant (AUDIT).
   if ! "$PYTHON" -c 'import json' >/dev/null 2>&1; then
     say "⚠ $PYTHON introuvable — traces gardées brutes (.jsonl), digest indisponible"
-    awk -v m="$MAX_COST" 'BEGIN{exit !(m+0>0)}' && \
-      die "MAX_COST=$MAX_COST exige le digest (python) : sans lui le coût est illisible et le plafond INERTE — installer python, ou MAX_COST=0 en connaissance de cause"
+    if awk -v c="$MAX_COST" -v t="$MAX_TOKENS" 'BEGIN{exit !(c+0>0 || t+0>0)}'; then
+      die "MAX_COST/MAX_TOKENS exige le digest (python) : sans lui la mesure serait illisible et le plafond INERTE — installer python, ou désactiver explicitement ces plafonds"
+    fi
     if [ "$AUDIT" != "0" ]; then
       AUDIT=0
       say "⚠⚠ examen COUPÉ pour cette session : python inutilisable (digest.py --reponse) — installer python, ou AUDIT=0 pour ne plus le voir"
@@ -1202,12 +1330,31 @@ esac
 # À la sortie, quelle qu'elle soit : rendre le verrou, et ne pas perdre un examen
 # en attente (cf. audit_flush) — codes 6 et 10, tout `die`, un signal.
 on_exit() {
+  local rc=$?
   if [ "${audit_pending:-0}" -eq 1 ]; then
     say "⚠ session terminée avec l'examen de ${audit_task:-la tâche} en attente ($audit_n retouche(s)) → consignées dans $H/BUGS.md"
     audit_flush "session terminée avant correction"
   fi
+  if [ "$RUNTIME_TERMINAL" -ne 1 ]; then
+    RUNTIME_CODE="$rc"
+    if [ "$rc" -eq 0 ] && is_complete; then
+      RUNTIME_PHASE=completed; RUNTIME_REASON="campagne COMPLETE vérifiée"
+    elif [ "$rc" -eq 0 ]; then
+      RUNTIME_PHASE=stopped; RUNTIME_REASON="session terminée"
+    elif [ "$rc" -eq 130 ]; then
+      RUNTIME_PHASE=stopped; RUNTIME_REASON="signal reçu"
+    else
+      RUNTIME_PHASE=failed; RUNTIME_REASON="sortie inattendue du moteur"
+    fi
+    RUNTIME_ROLE=orchestration
+  fi
+  runtime_write
+  if [ -n "${HEARTBEAT_PID:-}" ]; then
+    kill "$HEARTBEAT_PID" 2>/dev/null || true
+    wait "$HEARTBEAT_PID" 2>/dev/null || true
+  fi
   rm -rf "$H/.lock" 2>/dev/null
-  return 0
+  return "$rc"
 }
 # Un signal (Ctrl-C, le `kill` de /stop-harness-loop) doit ARRÊTER la boucle. Le
 # trap ne faisait que rendre le verrou : faute d'`exit`, bash reprenait le script
@@ -1217,6 +1364,8 @@ on_exit() {
 # en cours : l'arrêt est garanti, pas instantané — tuer aussi l'agent `claude -p`
 # si l'on ne veut pas attendre la fin de son tour.
 on_signal() {
+  RUNTIME_PHASE=stopped; RUNTIME_ROLE=orchestration; RUNTIME_REASON="signal reçu"
+  RUNTIME_CODE=130; RUNTIME_TERMINAL=1; runtime_write
   say "⚠ signal reçu — la boucle s'arrête (le tour en cours n'est pas repris ; « ./$H/loop.sh --rescue » sauve son travail éventuel)"
   exit 130
 }
@@ -1242,6 +1391,8 @@ mkdir -p "$H/logs"
 # garde-fou « aucun commit » RENDU INERTE puisque chaque tour semblait produire
 # quelque chose. Un dossier qui s'ignore lui-même règle la question partout.
 printf '*\n' > "$H/logs/.gitignore"
+runtime_set starting orchestration "préflight"
+heartbeat_start
 # Le rapport d'examen en attente est un état de SESSION : le laisser en place
 # ferait ouvrir la session suivante sur un tour de correction dont plus personne
 # ne connaît le tour d'origine (et dont la tâche est peut-être déjà corrigée).
@@ -1285,15 +1436,25 @@ audit_complete_refused=0; audit_sha0=""
 # État de dérive au DÉMARRAGE : on ne criera ensuite que sur ce qui s'y ajoute.
 DRIFT0="$(engine_drift)"
 say "▶ harness $PROJECT_NAME — $(pwd) — $TODOS tâche(s) dont $DONE0 cochée(s), $TESTS test(s) — branche « $BRANCH0 »"
-say "  modèle : ${MODEL:-défaut du CLI} · plafond agent : $AGENT_MAX_TURNS tours · $MAX_TURNS tour(s) max"
+say "  fournisseur : $PROVIDER · modèle : ${MODEL:-défaut du CLI} · $MAX_TURNS tour(s) max"
+[ "$PROVIDER" = claude ] && say "  plafond agent Claude : $AGENT_MAX_TURNS appels d'outils"
 # Le plafond de dépense ne figurait NULLE PART dans le journal : on ne l'apprenait
 # qu'en le heurtant (code 10). Annoncé ici, il devient lisible par un humain comme
 # par un tableau de bord, dès la première ligne de la session.
 if awk -v m="$MAX_COST" 'BEGIN{exit !(m+0>0)}'; then
   say "  plafond de coût : $MAX_COST \$ (MAX_COST — modifiable à chaud : echo N > $H/logs/MAX_COST)"
 else
-  say "⚠ aucun plafond de coût (MAX_COST=0) — la facture n'est pas bornée (à chaud : echo N > $H/logs/MAX_COST)"
+  say "ℹ aucun plafond de coût (MAX_COST=0) — utiliser les budgets de jetons, temps et tours si le CLI ne publie pas de dollars"
 fi
+if [ "$MAX_TOKENS" -gt 0 ] 2>/dev/null; then
+  say "  plafond de jetons : $MAX_TOKENS (MAX_TOKENS — à chaud : echo N > $H/logs/MAX_TOKENS)"
+else
+  say "⚠ aucun plafond de jetons (MAX_TOKENS=0)"
+fi
+if awk -v m="$MAX_WALL_MINUTES" 'BEGIN{exit !(m+0>0)}'; then
+  say "  durée maximale : $MAX_WALL_MINUTES min (MAX_WALL_MINUTES)"
+fi
+runtime_write
 
 # Un compte à 0 rend le garde-fou « tests supprimés » inerte : il faut le dire.
 [ "$TESTS" -eq 0 ] && say "⚠ 0 test détecté — garde-fou « tests supprimés » inactif (COLLECT_PATTERN=$COLLECT_PATTERN)"
@@ -1349,8 +1510,6 @@ while [ "$turn" -lt "$MAX_TURNS" ]; do
     audit_sha0="$before"
   fi
   TURN_MODEL="${task_model:-$MODEL}"
-  TURN_MODEL_ARG=()
-  [ -n "$TURN_MODEL" ] && TURN_MODEL_ARG=(--model "$TURN_MODEL")
   [ -n "$task_model" ] && say "ℹ modèle du tour : $task_model (tag [model:…]${task_id:+ de $task_id})"
   [ "$audit_pending" -eq 1 ] && say "ℹ tour de CORRECTION : $audit_n retouche(s) de l'examen${task_id:+ de $task_id} (examen $audit_round/$AUDIT_MAX_ROUNDS, retouches $audit_hist)"
 
@@ -1370,9 +1529,7 @@ while [ "$turn" -lt "$MAX_TURNS" ]; do
     [ "$attempt" -gt 1 ] && base="$base-r$attempt"
     started="$(date +%s)"
 
-    RESUME_ARG=()
     if [ -n "$resume_sid" ]; then
-      RESUME_ARG=(--resume "$resume_sid")
       # Une reprise a déjà TOUT le contexte : lui renvoyer prompt.md la ferait
       # recommencer sa procédure au début, ce qui gâcherait l'intérêt.
       cat > "$base.prompt.md" <<'CONT'
@@ -1409,13 +1566,9 @@ CONT
       fi
     fi
 
-    ${TIMEOUT_CMD[@]+"${TIMEOUT_CMD[@]}"} "$AGENT_BIN" -p "$(cat "$base.prompt.md")" \
-        --dangerously-skip-permissions --max-turns "$AGENT_MAX_TURNS" \
-        ${DISALLOWED_ARG[@]+"${DISALLOWED_ARG[@]}"} \
-        ${TURN_MODEL_ARG[@]+"${TURN_MODEL_ARG[@]}"} ${RESUME_ARG[@]+"${RESUME_ARG[@]}"} \
-        --output-format stream-json --verbose \
-        --debug-file "$base.debug.log" \
-        > "$base.jsonl" 2> "$base.err"
+    runtime_set running execution "tour $turn, essai $attempt"
+    agent_run execution "$base.prompt.md" "$base.jsonl" "$base.err" \
+      "$base.debug.log" "$TURN_MODEL" "$resume_sid"
     rc=$?
     elapsed=$(( $(date +%s) - started ))
 
@@ -1424,6 +1577,11 @@ CONT
     # -a : un octet NUL dans le log (sortie d'outil binaire relayée par le
     # flux) ferait répondre « Binary file … matches » — bilan et coût perdus.
     res="$(grep -a -m1 '^HARNESS_RESULT' "$base.log" 2>/dev/null | sed 's/^HARNESS_RESULT //' || true)"
+    # Certains fournisseurs signalent l'échec dans l'événement final tout
+    # en quittant leur CLI avec 0. Le harnais doit se fier aux deux canaux.
+    if [ "$rc" -eq 0 ]; then
+      case "$res" in *is_error=True*|*is_error=true*) rc=1 ;; esac
+    fi
     say "ℹ tour $turn : code $rc, ${elapsed}s — ${res:-pas de ligne résultat}"
     # `task=` s'ajoute au champ clé=valeur existant : les lecteurs de turns.tsv
     # (monitor, digest) parsent des paires `\w+=\S+` — aucun format ne casse.
@@ -1433,6 +1591,9 @@ CONT
     # Facture cumulée : le seul garde-fou qui protège d'une nuit à 300 $.
     cost="$(printf '%s' "$res" | sed -n 's/.*cost_usd=\([0-9.]*\).*/\1/p')"
     SPENT="$(awk -v a="$SPENT" -v b="${cost:-0}" 'BEGIN{printf "%.2f", a+b}')"
+    used="$(printf '%s' "$res" | sed -n 's/.*total_tokens=\([0-9][0-9]*\).*/\1/p')"
+    if [ -n "$used" ]; then TOKENS=$((TOKENS + used)); TOKENS_SEEN=1; fi
+    runtime_write
 
     # Délai de garde : ce n'est ni un plantage d'API ni une faute de l'agent.
     if [ "$rc" -eq 124 ]; then
@@ -1486,6 +1647,7 @@ CONT
       # heures d'attente se lit comme un tour long inexpliqué.
       printf '%s\tT%s\tQUOTA\tattente %ss (%s/%s)\n' "$(date '+%Y-%m-%d %H:%M:%S')" \
           "$turn" "$QUOTA_RETRY_WAIT" "$quota_waits" "$QUOTA_RETRY_MAX" >> "$H/logs/turns.tsv"
+      runtime_set waiting_quota execution "quota, attente ${QUOTA_RETRY_WAIT}s"
       sleep "$QUOTA_RETRY_WAIT"
       continue
     fi
@@ -1496,6 +1658,7 @@ CONT
       api_tries=$((api_tries + 1))
       wait=$(( API_RETRY_WAIT * (1 << (api_tries - 1)) ))
       say "⚠ erreur transitoire de l'API — ce tour NE compte pas ; nouvelle tentative dans ${wait}s"
+      runtime_set waiting_retry execution "erreur API, attente ${wait}s"
       sleep "$wait"
       continue
     fi
@@ -1567,6 +1730,7 @@ CONT
     # tenté — l'optimisation « comptage inutile » avait emporté avec elle la
     # seule compilation de vérification. On ne se fie plus à la parole de
     # l'agent : un tour coûte des minutes, cette garantie coûte des secondes.
+    runtime_set verifying verification "suite du tour $turn"
     say "… vérification de la suite (build + tests)"
     if verify_suite "tour $turn"; then
       # Le VERT doit se dire, pas seulement le rouge : sans cette ligne,
@@ -1729,7 +1893,9 @@ CONT
     done
   fi
 
-  say "ℹ état : $(todo_done)/$TODOS tâche(s) cochée(s), $TESTS test(s), $(git rev-list --count "$START_SHA"..HEAD 2>/dev/null || echo '?') commit(s) cette session, ${SPENT} \$ dépensés"
+  token_note="jetons indisponibles"; [ "$TOKENS_SEEN" -eq 1 ] && token_note="$TOKENS jetons"
+  say "ℹ état : $(todo_done)/$TODOS tâche(s) cochée(s), $TESTS test(s), $(git rev-list --count "$START_SHA"..HEAD 2>/dev/null || echo '?') commit(s) cette session, ${SPENT} \$ dépensés · $token_note"
+  runtime_set between_turns orchestration "tour $turn terminé"
 
   # La revendication de fin se tranche AVANT le plafond de coût : la
   # vérification ne coûte aucun token, seulement du temps machine. Dans l'autre
@@ -1762,6 +1928,14 @@ CONT
   # pour que l'arrêt ne perde jamais de travail.
   if awk -v s="$SPENT" -v m="$MAX_COST" 'BEGIN{exit !(m+0>0 && s+0>=m+0)}'; then
     die "plafond de coût atteint : ${SPENT} \$ ≥ ${MAX_COST} \$ (MAX_COST) — campagne interrompue proprement, relancer pour continuer (la prochaine fois, relever sans arrêter : echo N > $H/logs/MAX_COST)" 10
+  fi
+  if [ "$MAX_TOKENS" -gt 0 ] 2>/dev/null; then
+    [ "$TOKENS_SEEN" -eq 1 ] || die "MAX_TOKENS=$MAX_TOKENS demandé, mais le CLI n'a publié aucune mesure de jetons — arrêt plutôt qu'un plafond silencieusement inerte" 13
+    [ "$TOKENS" -ge "$MAX_TOKENS" ] && die "plafond de jetons atteint : $TOKENS ≥ $MAX_TOKENS (MAX_TOKENS) — campagne interrompue proprement" 13
+  fi
+  elapsed_session=$(( $(date +%s) - SESSION_STARTED ))
+  if awk -v s="$elapsed_session" -v m="$MAX_WALL_MINUTES" 'BEGIN{exit !(m+0>0 && s+0>=m*60)}'; then
+    die "durée maximale de session atteinte : $((elapsed_session / 60)) min ≥ $MAX_WALL_MINUTES min (MAX_WALL_MINUTES) — campagne interrompue proprement" 14
   fi
 done
 

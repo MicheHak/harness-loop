@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""digest.py — rend lisible le flux `stream-json` d'un tour du harness.
+"""digest.py — rend lisibles les flux JSONL Claude et Codex d'un tour.
 
 Pourquoi ce fichier existe : avec `claude -p` seul, le CLI n'imprime que son
 message final. Au tour 3 de la première session (29/07/2026) le log faisait
@@ -68,6 +68,10 @@ def final_text(path):
                 for block in event.get("message", {}).get("content", []) or []:
                     if block.get("type") == "text" and block.get("text", "").strip():
                         last = block["text"].strip()
+            elif event.get("type") == "item.completed":
+                item = event.get("item", {}) or {}
+                if item.get("type") == "agent_message" and item.get("text", "").strip():
+                    last = item["text"].strip()
     if result and (result.get("result") or "").strip():
         return result["result"].strip()
     return last
@@ -100,6 +104,8 @@ def main():
 
     tools = Counter()
     result = {}
+    provider = ""
+    session = ""
     lines = 0
 
     # Un même événement `system` se répète parfois des centaines de fois de
@@ -131,7 +137,14 @@ def main():
                 continue
 
             kind = event.get("type")
+            if kind == "thread.started":
+                provider = "openai"
+                session = event.get("thread_id", session)
+                print("·  Codex : thread {}".format(short(session, 60)))
+                continue
             if kind == "system":
+                provider = provider or "anthropic"
+                session = event.get("session_id", session)
                 sub = short(event.get("subtype", ""), 60)
                 if sub == state["sub"]:
                     state["run"] += 1
@@ -164,6 +177,46 @@ def main():
                         print("←  {} · {}".format(flag, short(body, 200)))
             elif kind == "result":
                 result = event
+                provider = provider or "anthropic"
+                session = event.get("session_id", session)
+            elif kind in ("item.started", "item.updated", "item.completed"):
+                item = event.get("item", {}) or {}
+                itype = item.get("type", "item")
+                if kind == "item.completed" and itype == "agent_message":
+                    text = item.get("text", "").strip()
+                    if text:
+                        print("   " + short(text, 400))
+                elif kind == "item.completed" and itype == "command_execution":
+                    tools["command"] += 1
+                    print("→  command : {}".format(short(item.get("command", ""), 200)))
+                elif kind == "item.completed" and itype == "file_change":
+                    tools["file_change"] += 1
+                    print("→  file_change : {}".format(short(item, 200)))
+                elif kind == "item.completed" and itype not in ("reasoning",):
+                    print("·  {} : {}".format(itype, short(item, 200)))
+            elif kind == "turn.completed":
+                provider = "openai"
+                result = {
+                    "subtype": "success",
+                    "is_error": False,
+                    "num_turns": 1,
+                    "duration_ms": "?",
+                    "total_cost_usd": "?",
+                    "session_id": session,
+                    "usage": event.get("usage", {}) or {},
+                }
+            elif kind == "turn.failed":
+                provider = "openai"
+                result = {
+                    "subtype": "error_during_execution",
+                    "is_error": True,
+                    "num_turns": 1,
+                    "duration_ms": "?",
+                    "total_cost_usd": "?",
+                    "session_id": session,
+                    "usage": event.get("usage", {}) or {},
+                }
+                print("!  tour Codex en échec : " + short(event, 300))
             else:
                 # Types inconnus (p. ex. `rate_limit_event`) : on les montre au
                 # lieu de les jeter — c'est exactement le genre de signal qu'on
@@ -195,13 +248,26 @@ def main():
 
     # Ligne machine — `loop.sh` la relit (motif d'arrêt, tours consommés).
     # subtype : success | error_max_turns | error_during_execution | (vide si mort)
-    print("HARNESS_RESULT subtype={} is_error={} num_turns={} duration_ms={} cost_usd={} session={}".format(
+    usage = result.get("usage", {}) or {}
+    input_tokens = usage.get("input_tokens", "?")
+    cached_tokens = usage.get("cached_input_tokens",
+                              (usage.get("input_tokens_details", {}) or {}).get("cached_tokens", "?"))
+    output_tokens = usage.get("output_tokens", "?")
+    total_tokens = usage.get("total_tokens", "?")
+    if total_tokens == "?" and isinstance(input_tokens, int) and isinstance(output_tokens, int):
+        total_tokens = input_tokens + output_tokens
+    print("HARNESS_RESULT subtype={} is_error={} num_turns={} duration_ms={} cost_usd={} session={} provider={} input_tokens={} cached_tokens={} output_tokens={} total_tokens={}".format(
         result.get("subtype", "aucun"),
         result.get("is_error", "?"),
         result.get("num_turns", "?"),
         result.get("duration_ms", "?"),
         result.get("total_cost_usd", "?"),
-        result.get("session_id", "?"),
+        result.get("session_id", session or "?"),
+        provider or "?",
+        input_tokens,
+        cached_tokens,
+        output_tokens,
+        total_tokens,
     ))
     return 0
 
