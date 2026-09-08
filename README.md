@@ -79,6 +79,10 @@ démarrer explicitement. `CLAUDE_REVIEW_MODEL` et `CODEX_REVIEW_MODEL` permetten
 de choisir deux modèles compatibles en `dual-review`; `AUDIT_MODEL` reste le
 repli commun pour les campagnes existantes.
 
+Dans `init.sh`, les exemples Markdown du heredoc qui génère `project.sh` sont
+échappés : leurs backticks doivent rester du texte dans le fichier produit et
+ne doivent jamais être exécutés comme des substitutions de commande.
+
 Le moteur (`loop.sh`, `digest.py`, `init.sh`) **ne nomme aucun projet**. Tout ce
 qui est spécifique vit dans `project.sh` (commandes, fichiers gelés, denylist) et
 dans la campagne (`SPEC.md`, `TODO.md`, `prompt.md`).

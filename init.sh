@@ -572,14 +572,14 @@ $POLY_TXT
 # Nom affiché dans la bannière de démarrage.
 PROJECT_NAME="\${PROJECT_NAME:-$PROJECT}"
 
-# Fournisseur d'agent : `auto` le déduit du nom du binaire. Exemples :
+# Fournisseur d'agent : \`auto\` le déduit du nom du binaire. Exemples :
 #   AGENT_BIN=claude AGENT_PROVIDER=claude ./$H/loop.sh
 #   AGENT_BIN=codex  AGENT_PROVIDER=codex  ./$H/loop.sh
 # Les options et les flux JSONL étant différents, loop.sh passe toujours par
 # l'adaptateur correspondant ; ne pas ajouter ici des drapeaux propres au CLI.
 AGENT_BIN="\${AGENT_BIN:-claude}"
 AGENT_PROVIDER="\${AGENT_PROVIDER:-auto}"
-# Topologie de collaboration. `solo` reste compatible avec une machine qui n'a
+# Topologie de collaboration. \`solo\` reste compatible avec une machine qui n'a
 # qu'un CLI ; les commandes interactives lancent explicitement cross-review.
 COLLAB_MODE="\${COLLAB_MODE:-solo}"
 REVIEW_PROVIDER="\${REVIEW_PROVIDER:-other}"

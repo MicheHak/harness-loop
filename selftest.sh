@@ -1126,6 +1126,10 @@ if [ "$FILTER" = "" ]; then
     ko "init-scaffolde-un-depot-neuf : pile node non détectée"
   elif ! grep -q 'dépôt init' "$d/harness/prompt.md"; then
     ko "init-scaffolde-un-depot-neuf : gabarit non substitué (@@PROJECT@@ resté ?)"
+  elif grep -qE '(auto|solo): command not found' "$d.out"; then
+    ko "init-scaffolde-un-depot-neuf : backticks du heredoc exécutés comme commandes"
+  elif ! grep -q '`auto`' "$d/harness/project.sh" || ! grep -q '`solo`' "$d/harness/project.sh"; then
+    ko "init-scaffolde-un-depot-neuf : backticks Markdown perdus dans project.sh"
   else
     # CHAQUE gabarit de templates/commands/ doit atterrir dans .claude/commands/.
     # Vérifier le seul start-harness-loop.md laissait passer une commande ajoutée
