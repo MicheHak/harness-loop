@@ -35,10 +35,20 @@ const body  = html.slice(start, html.indexOf(CLOSE, start));
 // déplacé la coupe en amont, et la moitié des fonctions pures disparaissait
 // (« parseTurns is not defined », loin de la vraie cause).
 const pure  = body.slice(0, body.lastIndexOf('/* ====', body.indexOf('\n   RENDU\n')));
-eval(pure + '\nglobalThis.T={parseTurns,parseTodo,parseBugs,parseLoopLog,loopSignals,sniffVerdict,readLive,totalSpent,ctxWindow,costTrack,costChartSvg,taskGrid,taskStats,gridLegend,auditsByTask,escHtml};');
+eval(pure + '\nglobalThis.T={parseTurns,parseTodo,parseBugs,parseLoopLog,loopSignals,sniffVerdict,readLive,totalSpent,ctxWindow,costTrack,costChartSvg,taskGrid,taskStats,gridLegend,auditsByTask,escHtml,currentActivityBase,providerInfo};');
 const T = globalThis.T;
 let ko = 0;
 const chk = (nom, cond, got) => { if (cond) console.log('  ok  ' + nom); else { console.log('  KO  ' + nom + '  →  ' + JSON.stringify(got)); ko++; } };
+
+const acts = '<a href="turn-2-0908-1200.jsonl"></a><a href="audit-2-0908-1200.jsonl"></a><a href="turn-3-0908-1200.jsonl"></a>';
+chk('activité : le tour suivant prend la priorité sur la review précédente',
+    T.currentActivityBase(acts) === 'turn-3-0908-1200', T.currentActivityBase(acts));
+chk('activité : la review prend la priorité sur son tour',
+    T.currentActivityBase('<a>turn-2-0908-1200.jsonl audit-2-0908-1200.jsonl</a>') === 'audit-2-0908-1200', null);
+chk('fournisseur : champ explicite Codex', T.providerInfo('openai','').id === 'openai', T.providerInfo('openai',''));
+chk('fournisseur : ancien flux Claude déduit du modèle', T.providerInfo('', 'claude-opus-4-8').id === 'claude', T.providerInfo('', 'claude-opus-4-8'));
+chk('header : badge et logos présents', /id="provider-pill"/.test(html)
+    && /assets\/claude\.svg/.test(html) && /assets\/chatgpt\.svg/.test(html), null);
 
 const todo = T.parseTodo(`# TODO — essai
 ## Lot A — premier

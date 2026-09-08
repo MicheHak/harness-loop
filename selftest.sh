@@ -1197,6 +1197,8 @@ if [ "$FILTER" = "" ] || case "export" in *"$FILTER"*) true ;; *) false ;; esac;
   done
   [ -d "$kit/templates" ] || manque="$manque templates/"
   [ -d "$kit/ci" ]        || manque="$manque ci/"
+  [ -f "$kit/assets/claude.svg" ]  || manque="$manque assets/claude.svg"
+  [ -f "$kit/assets/chatgpt.svg" ] || manque="$manque assets/chatgpt.svg"
   for f in SPEC.md TODO.md PROGRESS.md DECISIONS.md BUGS.md CLAUDE.md prompt.md \
            project.sh status.txt LESSONS.md logs; do
     [ -e "$kit/$f" ] && fuite="$fuite $f"

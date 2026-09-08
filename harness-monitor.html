@@ -133,6 +133,14 @@
   h1{font-family:var(--mono);font-size:14px;font-weight:500;margin:0;letter-spacing:-.005em;color:var(--fg)}
   .state-label{font-size:10px;letter-spacing:.16em;text-transform:uppercase;color:var(--dim)}
   .spacer{flex:1 1 auto}
+  .provider-pill{display:flex;align-items:center;gap:8px;min-height:32px;padding:4px 9px 4px 6px;
+    border:1px solid var(--line);border-radius:7px;background:rgba(255,255,255,.035)}
+  .provider-pill[hidden]{display:none}
+  .provider-pill img{width:22px;height:22px;object-fit:contain;border-radius:5px;flex:0 0 auto}
+  .provider-pill img.openai{filter:invert(1)}
+  .provider-pill span{display:flex;flex-direction:column;gap:2px;line-height:1}
+  .provider-pill strong{font-family:var(--mono);font-size:10px;font-weight:600;color:var(--fg)}
+  .provider-pill small{font-family:var(--mono);font-size:8px;letter-spacing:.13em;text-transform:uppercase;color:var(--faint)}
 
   .kpis{display:flex;flex-wrap:wrap;margin-top:14px;gap:0}
   .kpi{padding:0 20px 0 0;margin-right:20px;border-right:1px solid var(--line-soft);line-height:1}
@@ -393,6 +401,10 @@
     <h1 id="runname">harness</h1>
     <span class="state-label" id="statelabel">connexion…</span>
     <span class="spacer"></span>
+    <span class="provider-pill" id="provider-pill" hidden>
+      <img id="provider-logo" alt="">
+      <span><strong id="provider-name"></strong><small id="provider-role"></small></span>
+    </span>
     <span class="pmeta" id="clock"></span>
   </div>
   <div class="kpis">
@@ -590,25 +602,29 @@ async function headMtime(path){
 }
 
 /* ============================================================================
-   TROUVER LE TOUR EN COURS
-   loop.sh nomme ses fichiers turn-<N>-<TAG>.jsonl avec TAG = MMDD-HHMM de
-   démarrage de la session. On lit l'index de répertoire que sert http.server,
-   on prend le TAG le plus grand (l'ordre lexicographique de MMDD-HHMM suit
-   l'ordre chronologique), puis le plus grand N dans ce TAG.
+   TROUVER L'ACTIVITÉ EN COURS
+   loop.sh nomme ses fichiers turn-<N>-<TAG>.jsonl et audit-<N>-<TAG>.jsonl,
+   avec TAG = MMDD-HHMM de démarrage de la session. À numéro égal, l'audit vient
+   après le tour ; le tour N+1 reprend ensuite la priorité.
    Limite connue : à cheval sur un changement d'année (1231 → 0101) l'ordre
    lexicographique se trompe. Dans ce cas, renseigne CONFIG.forceTurnBase.
    ========================================================================= */
+function currentActivityBase(html){
+  const found = [...html.matchAll(/(turn|audit)-(\d+)-(\d{4}-\d{4})\.jsonl/g)]
+    .map(m => ({kind:m[1], n:+m[2], tag:m[3], base:`${m[1]}-${m[2]}-${m[3]}`}));
+  if (!found.length) return null;
+  const tag = found.map(f => f.tag).sort().pop();
+  const inTag = found.filter(f => f.tag === tag).sort((a,b) =>
+    a.n - b.n || (a.kind === b.kind ? 0 : a.kind === 'audit' ? 1 : -1));
+  return inTag[inTag.length - 1].base;
+}
+
 async function findCurrentTurn(){
   if (CONFIG.forceTurnBase) return CONFIG.forceTurnBase;
   const r = await fetch(CONFIG.logsDir, {cache: 'no-store'});
   if (!r.ok) return null;
   const html = await r.text();
-  const found = [...html.matchAll(/turn-(\d+)-(\d{4}-\d{4})\.jsonl/g)]
-    .map(m => ({n: +m[1], tag: m[2], base: `turn-${m[1]}-${m[2]}`}));
-  if (!found.length) return null;
-  const tag = found.map(f => f.tag).sort().pop();
-  const inTag = found.filter(f => f.tag === tag).sort((a,b) => a.n - b.n);
-  return inTag[inTag.length - 1].base;
+  return currentActivityBase(html);
 }
 
 /* ============================================================================
@@ -1157,6 +1173,16 @@ function loopSignals(rows){
    ========================================================================= */
 const ARG_KEYS = ['command','file_path','pattern','path','prompt','skill','url'];
 
+function providerInfo(provider, model){
+  const explicit = String(provider || '').toLowerCase();
+  const hint = `${explicit} ${String(model || '').toLowerCase()}`;
+  if (/\b(claude|anthropic|opus|sonnet|haiku|fable)\b/.test(hint))
+    return {id:'claude', name:'Claude', logo:'assets/claude.svg'};
+  if (/\b(openai|chatgpt|codex|gpt[-_.0-9a-z]*)\b/.test(hint))
+    return {id:'openai', name:'ChatGPT · Codex', logo:'assets/chatgpt.svg'};
+  return null;
+}
+
 /* Le verdict « ça passe ou pas » ne vit pas dans un champ dédié : il est dans la
    SORTIE des commandes que l'agent lance. On le pêche par motif dans les
    tool_result — c'est le retour LIVE, pendant le tour.
@@ -1200,7 +1226,7 @@ function sniffVerdict(text){
 function readLive(events){
   const rows = [], tools = new Map();
   let result = null, rateLimit = 0, apiErr = null, assistantMsgs = 0;
-  let ctxTokens = 0, model = '';
+  let ctxTokens = 0, model = '', provider = '';
   let thinkTokens = 0, thinkBlocks = 0, thinkVisible = 0, verdict = null;
   const pending = new Map();   // tool_use_id → nom de l'outil, pour rattacher le résultat
 
@@ -1289,7 +1315,7 @@ function readLive(events){
       // estimated_tokens repart de zéro à chaque salve de réflexion : c'est le
       // cumul des deltas qui donne le total du tour.
       if (e.subtype === 'thinking_tokens'){ thinkTokens += (e.estimated_tokens_delta || 0); continue; }
-      if (e.subtype === 'init'){ model = e.model || model; rows.push({g:'·', kind:'sys', ts, arg:'session ' + String(e.session_id||'').slice(0,8) + ' · ' + (e.model||'')}); continue; }
+      if (e.subtype === 'init'){ model = e.model || model; provider = e.provider || provider; rows.push({g:'·', kind:'sys', ts, arg:'session ' + String(e.session_id||'').slice(0,8) + ' · ' + (e.model||'')}); continue; }
       rows.push({g:'·', kind:'sys', ts, arg: String(e.subtype||'système')});
       continue;
     }
@@ -1308,7 +1334,7 @@ function readLive(events){
 
   return {rows, tools: [...tools.entries()].map(([n,c]) => ({n,c})).sort((a,b)=>b.c-a.c),
           result, rateLimit, apiErr, assistantMsgs, thinkTokens, thinkBlocks, thinkVisible, verdict,
-          ctxTokens, model};
+          ctxTokens, model, provider};
 }
 
 /* Fenêtre de contexte du modèle qui joue le tour. Le suffixe « [1m] » de
@@ -1351,7 +1377,7 @@ function render(){
   const fails    = turns.filter(t => t.isError || t.rc !== 0).length;
   const maxTurns = turns.filter(t => t.subtype === 'error_max_turns').length;
   const liveSec  = S.turnStart ? Math.round((Date.now() - S.turnStart)/1000) : null;
-  const turnNo   = S.base ? +(S.base.match(/^turn-(\d+)/)||[])[1] : (turns.length ? turns[turns.length-1].turn : null);
+  const turnNo   = S.base ? +(S.base.match(/^(?:turn|audit)-(\d+)/)||[])[1] : (turns.length ? turns[turns.length-1].turn : null);
   const finished = !!L.result;
 
   /* Les lots archivés viennent EN TÊTE : on n'archive que du entièrement coché,
@@ -1380,6 +1406,21 @@ function render(){
   $('statelabel').textContent = label;
   $('runname').textContent = todo.title ? todo.title.replace(/^TODO\s*[—–-]\s*/,'') : 'harness';
   $('clock').textContent = hms(Date.now());
+
+  const provider = providerInfo(L.provider, L.model);
+  const providerPill = $('provider-pill');
+  providerPill.hidden = !provider;
+  if (provider){
+    const reviewing = /^audit-/.test(S.base || '');
+    const active = S.locked === true && !finished;
+    const logo = $('provider-logo');
+    logo.src = provider.logo;
+    logo.alt = `Logo ${provider.name}`;
+    logo.className = provider.id;
+    $('provider-name').textContent = provider.name;
+    $('provider-role').textContent = `${active ? '' : 'dernière '}${reviewing ? 'review' : 'exécution'}`;
+    providerPill.title = `${provider.name} · ${reviewing ? 'review du diff' : 'travail sur la tâche'}${L.model ? ` · ${L.model}` : ''}`;
+  }
 
   /* Un KPI dont la SOURCE n'existe pas disparaît, au lieu d'afficher « — ».
      Un tiret occupe la place d'une mesure : sur un moteur ancien, dix tirets

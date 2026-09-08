@@ -456,6 +456,12 @@ la **logique du tableau de bord** sans navigateur : lecture de `TODO.md`, de
 `turns.tsv`, de `loop.log`, de `BUGS.md`, reconnaissance des sorties de runners
 (.NET, jest/vitest, pytest, go, cargo, maven), et cohérence des identifiants DOM.
 
+Le header du monitor identifie aussi l'IA qui travaille et son rôle courant
+(`exécution` ou `review`). Il suit aussi bien `turn-*.jsonl` que
+`audit-*.jsonl`, préfère un champ `provider` explicite dans le flux et, pour les
+anciens flux, déduit prudemment Claude ou ChatGPT/Codex du nom du modèle. Les
+logos fournis vivent dans `assets/` et font partie du kit exporté.
+
 ### En intégration continue
 
 Le harness a vocation à vivre dans son propre dépôt. La seule garantie que le
@@ -562,6 +568,7 @@ Pour repartir d'un compteur propre, archiver le fichier entre deux sessions :
 | `PORTAGE.md` | le mode d'emploi d'intégration, écrit comme un prompt pour un agent | personne |
 | `ci/github-actions.yml` | le banc en CI — **à déplacer en `.github/workflows/`** dans le dépôt du harness | personne |
 | `templates/` | gabarits de campagne + commandes Claude Code | personne |
+| `assets/` | logos locaux utilisés par le monitor, sans dépendance réseau | personne |
 | `fake-agent.sh`, `selftest.sh` | le banc | personne |
 | `harness-monitor.html` | tableau de bord (servir le dossier en HTTP) | personne |
 | `monitor-test.js` | éprouve la logique du tableau de bord (`node`) | personne |

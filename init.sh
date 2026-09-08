@@ -125,7 +125,7 @@ write_manifest() {   # $1 = destination, $2 = version exportée
 # d'ajouter et laisse fuir une campagne ; une inclusion ne livre au pire qu'un
 # kit incomplet, et `loop.sh` le dit à la première seconde.
 ENGINE_FILES="loop.sh digest.py init.sh lint.sh fake-agent.sh selftest.sh monitor-test.js harness-monitor.html README.md PORTAGE.md VERSION .gitattributes"
-ENGINE_DIRS="templates ci"
+ENGINE_DIRS="templates ci assets"
 # Jamais exportés : ils appartiennent à la CAMPAGNE du projet d'origine. Un kit
 # qui les embarque fait échouer le préflight du projet d'accueil sur un fichier
 # protégé qui n'existe pas chez lui — et la campagne d'un autre projet devient
