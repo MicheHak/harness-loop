@@ -1495,7 +1495,7 @@ function render(){
   $('runname').textContent = todo.title ? todo.title.replace(/^TODO\s*[—–-]\s*/,'') : 'harness';
   $('clock').textContent = hms(Date.now());
 
-  const provider = providerInfo(L.provider || R.provider, L.model);
+  const provider = providerInfo(R.role === 'review' ? R.provider : (L.provider || R.provider), L.model);
   const providerPill = $('provider-pill');
   providerPill.hidden = !provider;
   if (provider){

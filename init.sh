@@ -579,6 +579,14 @@ PROJECT_NAME="\${PROJECT_NAME:-$PROJECT}"
 # l'adaptateur correspondant ; ne pas ajouter ici des drapeaux propres au CLI.
 AGENT_BIN="\${AGENT_BIN:-claude}"
 AGENT_PROVIDER="\${AGENT_PROVIDER:-auto}"
+# Topologie de collaboration. `solo` reste compatible avec une machine qui n'a
+# qu'un CLI ; les commandes interactives lancent explicitement cross-review.
+COLLAB_MODE="\${COLLAB_MODE:-solo}"
+REVIEW_PROVIDER="\${REVIEW_PROVIDER:-other}"
+CLAUDE_BIN="\${CLAUDE_BIN:-claude}"
+CODEX_BIN="\${CODEX_BIN:-codex}"
+CLAUDE_REVIEW_MODEL="\${CLAUDE_REVIEW_MODEL:-}"
+CODEX_REVIEW_MODEL="\${CODEX_REVIEW_MODEL:-}"
 
 # Modèle de l'agent de tour. VIDE = le défaut du CLI, c'est-à-dire un choix que
 # personne n'a fait : c'est pourtant le premier levier de coût de la campagne —

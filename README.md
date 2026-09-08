@@ -59,6 +59,26 @@ deux CLI sont différents, et l'adaptateur est précisément la frontière qui l
 traduit. L'adaptateur Codex fixe aussi `approval_policy="never"` afin qu'une
 exécution autonome ne reste pas suspendue à une demande d'autorisation.
 
+La collaboration se règle avec `COLLAB_MODE` :
+
+- `solo` (défaut compatible) : rédaction et examen utilisent le fournisseur
+  principal, dans deux contextes distincts ;
+- `cross-review` : l'IA depuis laquelle l'utilisateur lance le harness rédige,
+  l'autre fournisseur examine chaque tour ;
+- `dual-review` : l'autre fournisseur puis le fournisseur principal examinent
+  tous les deux le tour, et leurs retouches sont réunies avant correction.
+
+Le processus ne peut pas deviner fiablement quelle interface conversationnelle
+l'a lancé. La commande de lancement doit donc fixer le rôle principal avec
+`AGENT_PROVIDER` et `AGENT_BIN`; `REVIEW_PROVIDER=other` choisit automatiquement
+l'autre fournisseur. Exemples : depuis Codex, `AGENT_PROVIDER=codex
+AGENT_BIN=codex COLLAB_MODE=cross-review`; depuis Claude, inverser les deux
+premières valeurs. `CLAUDE_BIN`, `CODEX_BIN` ou `REVIEW_AGENT_BIN` permettent de
+nommer un exécutable installé ailleurs. Un mode croisé sans second CLI refuse de
+démarrer explicitement. `CLAUDE_REVIEW_MODEL` et `CODEX_REVIEW_MODEL` permettent
+de choisir deux modèles compatibles en `dual-review`; `AUDIT_MODEL` reste le
+repli commun pour les campagnes existantes.
+
 Le moteur (`loop.sh`, `digest.py`, `init.sh`) **ne nomme aucun projet**. Tout ce
 qui est spécifique vit dans `project.sh` (commandes, fichiers gelés, denylist) et
 dans la campagne (`SPEC.md`, `TODO.md`, `prompt.md`).

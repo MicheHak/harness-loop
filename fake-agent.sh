@@ -29,12 +29,15 @@ fi
 SID="11111111-2222-3333-4444-555555555555"
 STATE="${FAKE_STATE:-harness/logs/.fake-turn}"
 SCENARIOS="${FAKE_SCENARIOS:-nothing}"
-FAKE_STREAM_PROVIDER="${FAKE_STREAM_PROVIDER:-claude}"
+FAKE_STREAM_PROVIDER="${FAKE_STREAM_PROVIDER:-auto}"
 FAKE_TOKEN_USAGE="${FAKE_TOKEN_USAGE:-1000}"
 STDIN_PROMPT=""
 for a in "$@"; do
   [ "$a" = "-" ] && STDIN_PROMPT="$(cat)"
 done
+if [ "$FAKE_STREAM_PROVIDER" = auto ]; then
+  [ "${1:-}" = exec ] && FAKE_STREAM_PROVIDER=codex || FAKE_STREAM_PROVIDER=claude
+fi
 
 # ── L'EXAMEN ── la boucle lance le MÊME binaire pour examiner le tour qu'elle
 # vient de vérifier. Il a sa propre liste de scénarios, son propre compteur et

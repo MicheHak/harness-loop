@@ -236,6 +236,13 @@ denylist Claude n'est pas transposable et le préflight le signale. Sa politique
 d'approbation vaut `never` : une capacité hors sandbox échoue explicitement au
 lieu de suspendre silencieusement une campagne sans personne devant le terminal.
 
+Pour une collaboration croisée, l'agent qui reçoit la demande de l'utilisateur
+se déclare principal (`AGENT_PROVIDER`, `AGENT_BIN`) et lance avec
+`COLLAB_MODE=cross-review`; `REVIEW_PROVIDER=other` sélectionne alors l'autre
+fournisseur. `dual-review` fait examiner chaque livraison par les deux
+fournisseurs. `solo` conserve un examen indépendant mais chez le fournisseur
+principal. Les modes croisés exigent que les deux CLI soient installés.
+
 ### `DISALLOWED` — la barrière Claude, dépendante de la MACHINE
 
 L'agent tourne en `--dangerously-skip-permissions` : le refus nominal est la

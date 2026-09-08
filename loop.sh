@@ -171,6 +171,13 @@ AUDIT="${AUDIT:-1}"
 # l'affaire : un examinateur qui raisonne comme le rédacteur partage ses angles
 # morts et signe tout. Vide = défaut du CLI.
 AUDIT_MODEL="${AUDIT_MODEL:-}"
+CLAUDE_REVIEW_MODEL="${CLAUDE_REVIEW_MODEL:-$AUDIT_MODEL}"
+CODEX_REVIEW_MODEL="${CODEX_REVIEW_MODEL:-$AUDIT_MODEL}"
+COLLAB_MODE="${COLLAB_MODE:-solo}" # solo | cross-review | dual-review
+REVIEW_PROVIDER="${REVIEW_PROVIDER:-other}"
+REVIEW_AGENT_BIN="${REVIEW_AGENT_BIN:-}"
+CLAUDE_BIN="${CLAUDE_BIN:-claude}"
+CODEX_BIN="${CODEX_BIN:-codex}"
 # Tours d'assèchement par tâche. Au-delà, les retouches restantes partent dans
 # BUGS.md et la campagne avance : un examen sans fin ne rend rien, et un
 # examinateur zélé trouvera toujours une virgule à redire.
@@ -273,13 +280,13 @@ fi
 # Claude c'est le prompt ; chez Codex c'est un profil. Cette frontière empêche
 # qu'un simple changement de binaire produise un arrêt immédiat et opaque.
 detect_provider() {
-  local p b
-  p="$(printf '%s' "$AGENT_PROVIDER" | tr '[:upper:]' '[:lower:]')"
+  local requested="${1:-$AGENT_PROVIDER}" bin="${2:-$AGENT_BIN}" p b
+  p="$(printf '%s' "$requested" | tr '[:upper:]' '[:lower:]')"
   case "$p" in
     claude|anthropic) printf 'claude\n' ;;
     codex|openai|chatgpt) printf 'codex\n' ;;
     auto|'')
-      b="$(basename "$AGENT_BIN" | tr '[:upper:]' '[:lower:]')"
+      b="$(basename "$bin" | tr '[:upper:]' '[:lower:]')"
       case "$b" in codex*) printf 'codex\n' ;; *) printf 'claude\n' ;; esac ;;
     *) return 1 ;;
   esac
@@ -289,22 +296,47 @@ PROVIDER="$(detect_provider)" || {
   exit 1
 }
 
-agent_run() { # rôle prompt jsonl stderr debug modèle session-à-reprendre
+case "$COLLAB_MODE" in
+  solo)
+    REVIEW_PROVIDER_RESOLVED="$PROVIDER"
+    REVIEW_AGENT_BIN_RESOLVED="${REVIEW_AGENT_BIN:-$AGENT_BIN}" ;;
+  cross-review|dual-review)
+    case "$(printf '%s' "$REVIEW_PROVIDER" | tr '[:upper:]' '[:lower:]')" in
+      other|auto|'') [ "$PROVIDER" = codex ] && REVIEW_PROVIDER_RESOLVED=claude || REVIEW_PROVIDER_RESOLVED=codex ;;
+      *) REVIEW_PROVIDER_RESOLVED="$(detect_provider "$REVIEW_PROVIDER" "$REVIEW_AGENT_BIN")" || {
+           echo "❌ REVIEW_PROVIDER=$REVIEW_PROVIDER inconnu (other | claude | codex)" >&2; exit 1; } ;;
+    esac
+    if [ -n "$REVIEW_AGENT_BIN" ]; then
+      REVIEW_AGENT_BIN_RESOLVED="$REVIEW_AGENT_BIN"
+    elif [ "$REVIEW_PROVIDER_RESOLVED" = codex ]; then
+      REVIEW_AGENT_BIN_RESOLVED="$CODEX_BIN"
+    else
+      REVIEW_AGENT_BIN_RESOLVED="$CLAUDE_BIN"
+    fi ;;
+  *) echo "❌ COLLAB_MODE=$COLLAB_MODE inconnu (solo | cross-review | dual-review)" >&2; exit 1 ;;
+esac
+if [ "$COLLAB_MODE" != solo ] && [ "$REVIEW_PROVIDER_RESOLVED" = "$PROVIDER" ]; then
+  echo "❌ COLLAB_MODE=$COLLAB_MODE exige deux fournisseurs différents (principal=$PROVIDER, reviewer=$REVIEW_PROVIDER_RESOLVED)" >&2
+  exit 1
+fi
+
+agent_run() { # rôle prompt jsonl stderr debug modèle session fournisseur binaire
   local role="$1" prompt="$2" out="$3" err="$4" debug="$5" model="$6" sid="$7"
-  local sandbox; MODEL_ARG=(); SESSION_ARG=()
+  local run_provider="${8:-$PROVIDER}" run_bin="${9:-$AGENT_BIN}" sandbox
+  MODEL_ARG=(); SESSION_ARG=()
   [ -n "$model" ] && MODEL_ARG=(--model "$model")
   [ -n "$sid" ] && SESSION_ARG=(--resume "$sid")
-  if [ "$PROVIDER" = codex ]; then
+  if [ "$run_provider" = codex ]; then
     if [ -n "$sid" ]; then
       # Le sandbox du thread est conservé par Codex à la reprise ; on
       # réaffirme toutefois l'absence d'escalade interactive.
-      ${TIMEOUT_CMD[@]+"${TIMEOUT_CMD[@]}"} "$AGENT_BIN" exec resume --json \
+      ${TIMEOUT_CMD[@]+"${TIMEOUT_CMD[@]}"} "$run_bin" exec resume --json \
         -c 'approval_policy="never"' \
         ${MODEL_ARG[@]+"${MODEL_ARG[@]}"} "$sid" - \
         < "$prompt" > "$out" 2> "$err"
     else
       [ "$role" = audit ] && sandbox=read-only || sandbox=workspace-write
-      ${TIMEOUT_CMD[@]+"${TIMEOUT_CMD[@]}"} "$AGENT_BIN" exec --json \
+      ${TIMEOUT_CMD[@]+"${TIMEOUT_CMD[@]}"} "$run_bin" exec --json \
         --sandbox "$sandbox" -c 'approval_policy="never"' \
         ${MODEL_ARG[@]+"${MODEL_ARG[@]}"} - \
         < "$prompt" > "$out" 2> "$err"
@@ -313,20 +345,25 @@ agent_run() { # rôle prompt jsonl stderr debug modèle session-à-reprendre
   fi
 
   if [ "$role" = audit ]; then
-    ${TIMEOUT_CMD[@]+"${TIMEOUT_CMD[@]}"} "$AGENT_BIN" -p "$(cat "$prompt")" \
+    ${TIMEOUT_CMD[@]+"${TIMEOUT_CMD[@]}"} "$run_bin" -p "$(cat "$prompt")" \
       --dangerously-skip-permissions --max-turns "$AUDIT_MAX_TURNS" \
       ${AUDIT_DENY_ARG[@]+"${AUDIT_DENY_ARG[@]}"} \
       ${MODEL_ARG[@]+"${MODEL_ARG[@]}"} \
       --output-format stream-json --verbose \
       > "$out" 2> "$err"
   else
-    ${TIMEOUT_CMD[@]+"${TIMEOUT_CMD[@]}"} "$AGENT_BIN" -p "$(cat "$prompt")" \
+    ${TIMEOUT_CMD[@]+"${TIMEOUT_CMD[@]}"} "$run_bin" -p "$(cat "$prompt")" \
       --dangerously-skip-permissions --max-turns "$AGENT_MAX_TURNS" \
       ${DISALLOWED_ARG[@]+"${DISALLOWED_ARG[@]}"} \
       ${MODEL_ARG[@]+"${MODEL_ARG[@]}"} ${SESSION_ARG[@]+"${SESSION_ARG[@]}"} \
       --output-format stream-json --verbose --debug-file "$debug" \
       > "$out" 2> "$err"
   fi
+}
+
+review_model_for() {
+  if [ "$1" = codex ]; then printf '%s\n' "$CODEX_REVIEW_MODEL"
+  else printf '%s\n' "$CLAUDE_REVIEW_MODEL"; fi
 }
 
 # bash 3.2 (celui de macOS) échoue sur `"${a[@]}"` quand le tableau est VIDE et
@@ -368,9 +405,6 @@ build_deny "$DISALLOWED" "$DISALLOWED_PATTERNS"
 DISALLOWED_ARG=(${DENY_OUT[@]+"${DENY_OUT[@]}"})
 build_deny "$DISALLOWED $AUDIT_DISALLOWED" "$DISALLOWED_PATTERNS|$AUDIT_DISALLOWED_PATTERNS"
 AUDIT_DENY_ARG=(${DENY_OUT[@]+"${DENY_OUT[@]}"})
-AUDIT_MODEL_ARG=()
-[ -n "$AUDIT_MODEL" ] && AUDIT_MODEL_ARG=(--model "$AUDIT_MODEL")
-
 # Tout ce que la boucle dit d'ELLE-MÊME passe par `say` : affiché, et ajouté à
 # `logs/loop.log`. C'est la seule trace de la couche de SUPERVISION — sauvetages,
 # verdict de la suite après un tour, rejeu d'API, reprise de session, motif
@@ -387,14 +421,14 @@ say() {
 # État durable pour le monitor. Le fichier décrit le dernier état connu ; le
 # heartbeat, séparé, prouve que le processus qui l'a écrit vit encore. Écriture
 # par renommage : le navigateur ne voit jamais un demi-fichier.
-RUNTIME_PHASE="starting"; RUNTIME_ROLE="orchestration"; RUNTIME_REASON=""
+RUNTIME_PHASE="starting"; RUNTIME_ROLE="orchestration"; RUNTIME_REASON=""; RUNTIME_PROVIDER="$PROVIDER"
 RUNTIME_CODE=""; RUNTIME_TERMINAL=0; HEARTBEAT_PID=""; SESSION_STARTED="$(date +%s)"
 TOKENS=0; TOKENS_SEEN=0
 runtime_write() {
   [ -d "$H/logs" ] || return 0
   local tmp="$H/logs/runtime.state.part"
   {
-    printf 'state=%s\nrole=%s\nprovider=%s\n' "$RUNTIME_PHASE" "$RUNTIME_ROLE" "$PROVIDER"
+    printf 'state=%s\nrole=%s\nprovider=%s\n' "$RUNTIME_PHASE" "$RUNTIME_ROLE" "$RUNTIME_PROVIDER"
     printf 'updated_epoch=%s\npid=%s\n' "$(date +%s)" "$$"
     printf 'reason=%s\nexit_code=%s\n' "$RUNTIME_REASON" "$RUNTIME_CODE"
     printf 'tokens=%s\nmax_tokens=%s\n' "${TOKENS:-0}" "$MAX_TOKENS"
@@ -403,7 +437,11 @@ runtime_write() {
   } > "$tmp" && mv "$tmp" "$H/logs/runtime.state"
   return 0
 }
-runtime_set() { RUNTIME_PHASE="$1"; RUNTIME_ROLE="$2"; RUNTIME_REASON="${3:-}"; runtime_write; }
+runtime_set() {
+  RUNTIME_PHASE="$1"; RUNTIME_ROLE="$2"; RUNTIME_REASON="${3:-}"
+  RUNTIME_PROVIDER="${4:-$PROVIDER}"
+  runtime_write
+}
 heartbeat_start() {
   local leader="$$"
   (
@@ -420,7 +458,7 @@ heartbeat_start() {
 # journalisée garde sa propre redirection et atterrit bien dans le fichier.
 die() {
   RUNTIME_PHASE=failed; RUNTIME_ROLE=orchestration; RUNTIME_REASON="$1"
-  RUNTIME_CODE="${2:-1}"; RUNTIME_TERMINAL=1; runtime_write
+  RUNTIME_PROVIDER="$PROVIDER"; RUNTIME_CODE="${2:-1}"; RUNTIME_TERMINAL=1; runtime_write
   say "❌ $1" >&2
   exit "$RUNTIME_CODE"
 }
@@ -948,23 +986,24 @@ build_audit_prompt() {   # $1 = fichier à écrire, $2 = sha d'avant le PREMIER 
   return 0
 }
 
-# Lance l'examen et renseigne `audit_state` (clean | retouches | indisponible)
-# et `audit_n` (nombre de retouches). Ne décide rien : l'appelant tranche.
-run_audit() {   # $1 = sha d'avant le PREMIER tour de la tâche (cf. audit_sha0)
-  local abase rc vd res cost used
-  abase="$H/logs/audit-$turn-$SESSION"
+# Lance UN examinateur et renseigne `audit_state`, `audit_n`, `audit_cost` et
+# `audit_base`. Le wrapper suivant agrège un ou deux avis selon COLLAB_MODE.
+run_audit_one() { # sha fournisseur binaire suffixe
+  local abase rc vd res cost used review_provider="$2" review_bin="$3" suffix="$4" review_model
+  review_model="$(review_model_for "$review_provider")"
+  abase="$H/logs/audit-$turn-$SESSION${suffix:+-$suffix}"
   audit_state=indisponible; audit_n=0; audit_cost=0; audit_base="$abase"
   # Journal de bord et décisions EXCLUS du diff : le hunk « … — tests verts » de
   # PROGRESS.md est l'auto-évaluation du rédacteur, et c'est précisément ce que
   # « ni journal, ni décisions » voulait tenir hors du regard de l'examinateur.
   git diff "$1"..HEAD -- . ":(exclude)$H/PROGRESS.md" ":(exclude)$H/DECISIONS.md" > "$abase.diff" 2>/dev/null
   build_audit_prompt "$abase.prompt.md" "$1" "$abase.diff"
-  say "… examen du tour (second agent · modèle ${AUDIT_MODEL:-défaut du CLI} · contexte minimal · lecture seule)"
-  runtime_set running review "examen du tour $turn"
+  say "… examen du tour ($review_provider · modèle ${review_model:-défaut du CLI} · contexte minimal · lecture seule)"
+  runtime_set running review "examen $review_provider du tour $turn" "$review_provider"
   # Pas de `--debug-file` ici : 57 Ko de couche API par appel, pour un agent qui
   # lit et rend trois lignes. Le .jsonl suffit à tout reconstituer.
   agent_run audit "$abase.prompt.md" "$abase.jsonl" "$abase.err" \
-    "$abase.debug.log" "$AUDIT_MODEL" ""
+    "$abase.debug.log" "$review_model" "" "$review_provider" "$review_bin"
   rc=$?
   digest "$abase"
   res="$(grep -a -m1 '^HARNESS_RESULT' "$abase.log" 2>/dev/null | sed 's/^HARNESS_RESULT //' || true)"
@@ -1023,6 +1062,35 @@ run_audit() {   # $1 = sha d'avant le PREMIER tour de la tâche (cf. audit_sha0)
     say "⚠ examen : $audit_n retouche(s) annoncée(s) mais rapport illisible → examen indisponible pour ce tour"
     audit_state=indisponible
   fi
+  return 0
+}
+
+run_audit() { # $1 = sha d'avant le PREMIER tour de la tâche
+  local first_state first_n first_cost first_base second_state second_n second_cost second_base combined
+  run_audit_one "$1" "$REVIEW_PROVIDER_RESOLVED" "$REVIEW_AGENT_BIN_RESOLVED" "$REVIEW_PROVIDER_RESOLVED"
+  first_state="$audit_state"; first_n="$audit_n"; first_cost="$audit_cost"; first_base="$audit_base"
+  [ "$COLLAB_MODE" = dual-review ] || return 0
+
+  run_audit_one "$1" "$PROVIDER" "$AGENT_BIN" "$PROVIDER"
+  second_state="$audit_state"; second_n="$audit_n"; second_cost="$audit_cost"; second_base="$audit_base"
+  combined="$H/logs/audit-$turn-$SESSION-combined"
+  {
+    printf '# Avis %s\n\n' "$REVIEW_PROVIDER_RESOLVED"
+    cat "$first_base.rapport.md" 2>/dev/null || true
+    printf '\n\n# Avis %s\n\n' "$PROVIDER"
+    cat "$second_base.rapport.md" 2>/dev/null || true
+  } > "$combined.rapport.md"
+  audit_base="$combined"
+  audit_n=$((first_n + second_n))
+  audit_cost="$(awk -v a="$first_cost" -v b="$second_cost" 'BEGIN{printf "%.2f", a+b}')"
+  if [ "$first_state" = retouches ] || [ "$second_state" = retouches ]; then
+    audit_state=retouches
+  elif [ "$first_state" = indisponible ] || [ "$second_state" = indisponible ]; then
+    audit_state=indisponible
+  else
+    audit_state=clean
+  fi
+  say "ℹ double examen : $REVIEW_PROVIDER_RESOLVED=$first_state ($first_n) · $PROVIDER=$second_state ($second_n) → $audit_state ($audit_n)"
   return 0
 }
 
@@ -1160,6 +1228,15 @@ preflight() {
     "$AGENT_BIN" exec --help >/dev/null 2>&1 || die "$AGENT_BIN ne fournit pas « exec » : CLI Codex incompatible"
     [ -n "$DISALLOWED$DISALLOWED_PATTERNS" ] && say "⚠ denylist Claude non transposable à Codex : l'adaptateur impose le sandbox workspace-write ; réseau et sorties de workspace restent refusés par le sandbox"
   fi
+  if [ "$AUDIT" != 0 ]; then
+    command -v "$REVIEW_AGENT_BIN_RESOLVED" >/dev/null 2>&1 || \
+      die "reviewer $REVIEW_PROVIDER_RESOLVED introuvable : $REVIEW_AGENT_BIN_RESOLVED (COLLAB_MODE=$COLLAB_MODE ; installer le second CLI, régler REVIEW_AGENT_BIN, ou choisir solo)"
+    if [ "$REVIEW_PROVIDER_RESOLVED" = codex ]; then
+      "$REVIEW_AGENT_BIN_RESOLVED" exec --help >/dev/null 2>&1 || \
+        die "$REVIEW_AGENT_BIN_RESOLVED ne fournit pas « exec » : CLI Codex reviewer incompatible"
+    fi
+    say "  collaboration : $COLLAB_MODE · principal=$PROVIDER · reviewer=$REVIEW_PROVIDER_RESOLVED"
+  fi
   for t in "$MAX_TURNS" "$MAX_COST" "$MAX_TOKENS" "$MAX_WALL_MINUTES" "$HEARTBEAT_INTERVAL"; do
     awk -v n="$t" 'BEGIN{exit !(n ~ /^[0-9]+([.][0-9]+)?$/)}' || die "budget invalide : « $t » doit être un nombre positif ou nul"
   done
@@ -1225,8 +1302,16 @@ preflight() {
   # L'examen double le nombre d'agents lancés : qu'il soit actif ou coupé, cela
   # se dit AVANT le premier tour, pas au moment de lire la facture.
   if [ "$AUDIT" != "0" ]; then
-    say "  examen : ACTIF — modèle ${AUDIT_MODEL:-défaut du CLI}, $AUDIT_MAX_ROUNDS tour(s) d'assèchement par tâche, plafond $AUDIT_MAX_TURNS appels"
-    if [ -z "$AUDIT_MODEL" ] && [ -n "$MODEL" ]; then
+    review_pair="$REVIEW_PROVIDER_RESOLVED"
+    reviewer_model="$(review_model_for "$REVIEW_PROVIDER_RESOLVED")"; reviewer_model="${reviewer_model:-défaut}"
+    review_models="$REVIEW_PROVIDER_RESOLVED:$reviewer_model"
+    [ "$COLLAB_MODE" = dual-review ] && review_pair="$REVIEW_PROVIDER_RESOLVED + $PROVIDER"
+    if [ "$COLLAB_MODE" = dual-review ]; then
+      reviewer_model="$(review_model_for "$PROVIDER")"; reviewer_model="${reviewer_model:-défaut}"
+      review_models="$review_models + $PROVIDER:$reviewer_model"
+    fi
+    say "  examen : ACTIF · mode $COLLAB_MODE · reviewer $review_pair · modèles $review_models · $AUDIT_MAX_ROUNDS tour(s) d'assèchement"
+    if [ -z "$AUDIT_MODEL$CLAUDE_REVIEW_MODEL$CODEX_REVIEW_MODEL" ] && [ -n "$MODEL" ]; then
       say "⚠ AUDIT_MODEL vide alors que MODEL=$MODEL : l'examinateur partira sur le défaut du CLI. Le prendre DIFFÉRENT du rédacteur est le fond de l'affaire — sinon il hérite de ses angles morts (cf. $H/project.sh)"
     fi
   else
@@ -1347,6 +1432,7 @@ on_exit() {
       RUNTIME_PHASE=failed; RUNTIME_REASON="sortie inattendue du moteur"
     fi
     RUNTIME_ROLE=orchestration
+    RUNTIME_PROVIDER="$PROVIDER"
   fi
   runtime_write
   if [ -n "${HEARTBEAT_PID:-}" ]; then
@@ -1365,7 +1451,7 @@ on_exit() {
 # si l'on ne veut pas attendre la fin de son tour.
 on_signal() {
   RUNTIME_PHASE=stopped; RUNTIME_ROLE=orchestration; RUNTIME_REASON="signal reçu"
-  RUNTIME_CODE=130; RUNTIME_TERMINAL=1; runtime_write
+  RUNTIME_PROVIDER="$PROVIDER"; RUNTIME_CODE=130; RUNTIME_TERMINAL=1; runtime_write
   say "⚠ signal reçu — la boucle s'arrête (le tour en cours n'est pas repris ; « ./$H/loop.sh --rescue » sauve son travail éventuel)"
   exit 130
 }
@@ -1437,6 +1523,7 @@ audit_complete_refused=0; audit_sha0=""
 DRIFT0="$(engine_drift)"
 say "▶ harness $PROJECT_NAME — $(pwd) — $TODOS tâche(s) dont $DONE0 cochée(s), $TESTS test(s) — branche « $BRANCH0 »"
 say "  fournisseur : $PROVIDER · modèle : ${MODEL:-défaut du CLI} · $MAX_TURNS tour(s) max"
+[ "$AUDIT" != 0 ] && say "  collaboration : $COLLAB_MODE · $PROVIDER rédige · $REVIEW_PROVIDER_RESOLVED examine$([ "$COLLAB_MODE" = dual-review ] && printf ' puis %s contre-examine' "$PROVIDER")"
 [ "$PROVIDER" = claude ] && say "  plafond agent Claude : $AGENT_MAX_TURNS appels d'outils"
 # Le plafond de dépense ne figurait NULLE PART dans le journal : on ne l'apprenait
 # qu'en le heurtant (code 10). Annoncé ici, il devient lisible par un humain comme
@@ -1822,12 +1909,14 @@ CONT
     if [ "$AUDIT" != "0" ] && [ "$suite_red" -eq 0 ] \
        && [ "$(head_sha)" != "$before" ] && ! dirty; then
       run_audit "$audit_sha0"
+      audit_reviewers="$REVIEW_PROVIDER_RESOLVED"
+      [ "$COLLAB_MODE" = dual-review ] && audit_reviewers="$REVIEW_PROVIDER_RESOLVED+$PROVIDER"
       if [ "$audit_state" = indisponible ]; then
         # Jamais bloquant : une panne de l'examinateur ne doit pas arrêter une
         # campagne, ni consommer le budget d'assèchement de la tâche.
         say "⚠ examen indisponible pour ce tour — non bloquant, la campagne continue"
-        printf '%s\tT%s\t%s\texamen=—\tretouches=—\tverdict=indisponible\tcost_usd=%s\n' \
-          "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "${audit_task:-?}" "$audit_cost" >> "$H/logs/audit.tsv"
+        printf '%s\tT%s\t%s\texamen=—\tretouches=—\tverdict=indisponible\treviewers=%s\tcost_usd=%s\n' \
+          "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "${audit_task:-?}" "$audit_reviewers" "$audit_cost" >> "$H/logs/audit.tsv"
         if [ "$audit_pending" -eq 1 ]; then
           say "⚠ assèchement de ${audit_task:-la tâche} INTERROMPU faute de verdict — retouches $audit_hist, à relire à la main"
           audit_pending=0; audit_round=0; audit_hist=""; audit_complete_refused=0
@@ -1841,12 +1930,12 @@ CONT
         # ce fichier et sait ignorer un tag qu'il ne connaît pas).
         audit_round=$((audit_round + 1))
         audit_hist="${audit_hist:+$audit_hist→}$audit_n"
-        printf '%s\tT%s\t%s\texamen=%s/%s\tretouches=%s\tverdict=%s\tcost_usd=%s\n' \
+        printf '%s\tT%s\t%s\texamen=%s/%s\tretouches=%s\tverdict=%s\treviewers=%s\tcost_usd=%s\n' \
           "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "${audit_task:-?}" "$audit_round" \
-          "$AUDIT_MAX_ROUNDS" "$audit_n" "$audit_state" "$audit_cost" >> "$H/logs/audit.tsv"
-        printf '%s\tT%s\tAUDIT\ttask=%s examen=%s/%s retouches=%s verdict=%s\n' \
+          "$AUDIT_MAX_ROUNDS" "$audit_n" "$audit_state" "$audit_reviewers" "$audit_cost" >> "$H/logs/audit.tsv"
+        printf '%s\tT%s\tAUDIT\ttask=%s examen=%s/%s retouches=%s verdict=%s reviewers=%s\n' \
           "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "${audit_task:-?}" "$audit_round" \
-          "$AUDIT_MAX_ROUNDS" "$audit_n" "$audit_state" >> "$H/logs/turns.tsv"
+          "$AUDIT_MAX_ROUNDS" "$audit_n" "$audit_state" "$audit_reviewers" >> "$H/logs/turns.tsv"
         if [ "$audit_state" = clean ]; then
           say "✔ EXAMEN de ${audit_task:-la tâche} : CLEAN — $audit_round examen(s), retouches $audit_hist"
           audit_pending=0; audit_round=0; audit_hist=""; audit_complete_refused=0

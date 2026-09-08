@@ -53,7 +53,9 @@ entre `# lint-ignore-begin : <raison>` et `# lint-ignore-end`.
 ./harness-loop/loop.sh --rescue     # sauver le travail d'une session coupée, SANS quota
 ./harness-loop/loop.sh              # la campagne
 MAX_TURNS=3 MAX_TOKENS=500000 MAX_WALL_MINUTES=90 ./harness-loop/loop.sh
-AGENT_BIN=codex AGENT_PROVIDER=codex ./harness-loop/loop.sh   # moteur Codex
+AGENT_BIN=codex AGENT_PROVIDER=codex COLLAB_MODE=cross-review ./harness-loop/loop.sh   # Codex écrit, Claude examine
+AGENT_BIN=claude AGENT_PROVIDER=claude COLLAB_MODE=cross-review ./harness-loop/loop.sh # Claude écrit, Codex examine
+COLLAB_MODE=dual-review ./harness-loop/loop.sh # les deux examinent chaque livraison
 ```
 
 ## Ce que cette campagne doit savoir

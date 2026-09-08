@@ -1,9 +1,9 @@
 ---
 description: Lance la boucle autonome du harness (état des lieux, préflight, lancement en arrière-plan, bilan)
-argument-hint: [AGENT_PROVIDER=claude|codex] [MAX_TURNS=n] [MAX_TOKENS=n] [MAX_WALL_MINUTES=n] [MAX_COST=n] [--check]
+argument-hint: [COLLAB_MODE=solo|cross-review|dual-review] [MAX_TURNS=n] [MAX_TOKENS=n] [MAX_WALL_MINUTES=n] [MAX_COST=n] [--check]
 ---
 
-Tu pilotes le lancement de la campagne du harness (`@@HARNESS@@/loop.sh`). Arguments reçus : `$ARGUMENTS` — réglages reconnus : `AGENT_BIN=claude|codex`, `AGENT_PROVIDER=auto|claude|codex`, `MAX_TURNS=n`, `MODEL=<nom>`, `MAX_COST=<dollars>` (si le CLI publie un coût), `MAX_TOKENS=n`, `MAX_WALL_MINUTES=n`, et `--check`.
+Tu pilotes le lancement de la campagne du harness (`@@HARNESS@@/loop.sh`) depuis Claude : Claude est donc toujours l'IA principale et Codex le reviewer en mode croisé. Arguments reçus : `$ARGUMENTS` — réglages reconnus : `COLLAB_MODE=solo|cross-review|dual-review`, `MAX_TURNS=n`, `MODEL=<nom>`, `AUDIT_MODEL=<nom>`, `MAX_COST=<dollars>` (si le CLI publie un coût), `MAX_TOKENS=n`, `MAX_WALL_MINUTES=n`, et `--check`.
 
 Sous Claude/API, proposer `MAX_COST`. Sous Codex avec abonnement, ne jamais inventer de dollars : proposer ensemble `MAX_TURNS`, `MAX_TOKENS` et `MAX_WALL_MINUTES`; le monitor affiche le coût seulement quand le CLI en publie un.
 
@@ -22,15 +22,16 @@ Sous Claude/API, proposer `MAX_COST`. Sous Codex avec abonnement, ne jamais inve
 Avant de lancer (sauf en mode `--check`), rappelle ces points et demande une confirmation explicite (AskUserQuestion) :
 
 1. Ce que `STOP_APP` de `@@HARNESS@@/project.sh` exécute à chaque tour, si ce n'est pas `true` (souvent : arrêter l'application pour pouvoir compiler) — et les conséquences pour l'utilisateur pendant la campagne.
-2. La boucle lance l'adaptateur choisi : Claude avec sa denylist, ou `codex exec --json` dans le sandbox `workspace-write`; chaque tour consomme du quota.
+2. La boucle lance Claude comme rédacteur. En `cross-review` (recommandé), Codex examine chaque livraison en lecture seule ; en `dual-review`, Claude rend aussi un second avis. Chaque appel consomme le quota du fournisseur concerné.
 3. Durée : jusqu'à 30 min par tour, 40 tours par défaut — proposer `MAX_TURNS=3` pour une première session courte si l'utilisateur hésite (la boucle reprend ensuite exactement où elle s'était arrêtée).
 
 ## 3. Préflight puis lancement
 
 - Préflight (outil Bash — c'est un script shell) : `./@@HARNESS@@/loop.sh --check`. S'il échoue, diagnostique avant tout : outil manquant ? build cassé ? application encore lancée ? Ne lance jamais la campagne sur un préflight rouge. Avant la première session, `--check` scelle lui-même le compte de tests de départ dans `SPEC.md` (à la place de « à mesurer (…) ») et le commite si le fichier était propre ; s'il dit « à COMMITER », commite `SPEC.md` avant de lancer.
 - Si `$ARGUMENTS` contient `--check` : rends le verdict et arrête-toi là.
-- Lancement, en arrière-plan (`run_in_background`), en préfixant les variables reçues :
-  `AGENT_BIN=… AGENT_PROVIDER=… MAX_TURNS=… MAX_TOKENS=… MAX_WALL_MINUTES=… MODEL=… ./@@HARNESS@@/loop.sh`
+- Lancement, en arrière-plan (`run_in_background`), en fixant explicitement l'IA depuis laquelle l'utilisateur lance :
+  `AGENT_BIN=claude AGENT_PROVIDER=claude COLLAB_MODE=cross-review CODEX_BIN=codex MAX_TURNS=… MAX_TOKENS=… MAX_WALL_MINUTES=… MODEL=… ./@@HARNESS@@/loop.sh`
+  Remplace `cross-review` seulement si `$ARGUMENTS` demande `solo` ou `dual-review`.
 - **Puis lance le tableau de bord**, toujours en arrière-plan, et donne l'URL :
   `python -m http.server 8080 --bind 127.0.0.1 --directory @@HARNESS@@` → http://127.0.0.1:8080/harness-monitor.html
   (si le port est pris, c'est probablement le serveur d'une session précédente : vérifie l'URL avant d'en choisir un autre). C'est la seule visibilité continue dont dispose l'utilisateur — un processus détaché n'émet rien et tu ne parles que sur invocation.

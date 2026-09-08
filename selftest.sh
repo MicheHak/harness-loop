@@ -768,6 +768,37 @@ if [ "$FILTER" = "" ] || case "examen" in *"$FILTER"*) true ;; *) false ;; esac;
   [ -z "$x" ] && ok "examen-codex (adaptateur, lecture seule, tokens)" \
               || ko "examen-codex :$x"
 
+  # L'IA qui lance reste rédactrice ; `other` choisit vraiment l'autre
+  # fournisseur pour l'examen et le runtime expose son logo pendant ce rôle.
+  run_examen "examen-croise" "commit-test complete" "audit-clean audit-clean" 3 \
+             COLLAB_MODE=cross-review REVIEW_AGENT_BIN=./harness/fake-agent.sh \
+             MAX_TOKENS=10000
+  x=""
+  [ "$EXAMEN_RC" -eq 0 ] || x="$x code=$EXAMEN_RC"
+  ls "$EXAMEN_DIR"/harness/logs/audit-1-*-codex.log >/dev/null 2>&1 || x="$x avis-codex-absent"
+  grep -q 'provider=openai' "$EXAMEN_DIR"/harness/logs/audit-1-*-codex.log 2>/dev/null || x="$x flux-reviewer-incorrect"
+  grep -q 'collaboration : cross-review.*principal=claude.*reviewer=codex' "$EXAMEN_DIR.out" || x="$x roles-non-annonces"
+  [ -z "$x" ] && ok "examen-croise (Claude rédige, Codex examine)" \
+              || ko "examen-croise :$x"
+
+  # En double examen, les deux avis existent et un rapport combiné devient la
+  # source unique transmise au tour de correction.
+  run_examen "examen-double" "commit-test commit-test complete" "audit-2 audit-clean audit-clean audit-clean" 4 \
+             COLLAB_MODE=dual-review REVIEW_AGENT_BIN=./harness/fake-agent.sh \
+             MAX_TOKENS=10000
+  x=""
+  [ "$EXAMEN_RC" -eq 0 ] || x="$x code=$EXAMEN_RC"
+  ls "$EXAMEN_DIR"/harness/logs/audit-1-*-codex.log >/dev/null 2>&1 || x="$x avis-codex-absent"
+  ls "$EXAMEN_DIR"/harness/logs/audit-1-*-claude.log >/dev/null 2>&1 || x="$x avis-claude-absent"
+  c="$(ls "$EXAMEN_DIR"/harness/logs/audit-1-*-combined.rapport.md 2>/dev/null | head -1)"
+  grep -q '^# Avis codex' "$c" 2>/dev/null || x="$x rapport-codex-absent"
+  grep -q '^# Avis claude' "$c" 2>/dev/null || x="$x rapport-claude-absent"
+  grep -q 'double examen : codex=retouches (2).*claude=clean (0).*retouches (2)' "$EXAMEN_DIR.out" || x="$x agregation-muette"
+  p="$(ls "$EXAMEN_DIR"/harness/logs/turn-2-*.prompt.md 2>/dev/null | head -1)"
+  grep -q 'passerait aussi sans le code' "$p" 2>/dev/null || x="$x rapport-agrege-non-transmis"
+  [ -z "$x" ] && ok "examen-double (deux fournisseurs, avis agrégés)" \
+              || ko "examen-double :$x"
+
   # LE CAS CENTRAL : l'examen refuse, le tour suivant est un tour de CORRECTION
   # (il ne prend AUCUNE nouvelle case), le rapport lui arrive INTACT dans sa
   # consigne, et l'assèchement s'arrête au CLEAN. L'indicateur porte alors
@@ -1007,6 +1038,13 @@ if [ "$FILTER" = "" ]; then
   d="$(setup "preflight")"
   ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh --check >"$d.out" 2>&1 )
   [ $? -eq 0 ] && grep -q "préflight ok" "$d.out" && ok "preflight-ok" || ko "preflight-ok"
+
+  d="$(setup "reviewer-absent")"
+  ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh AUDIT=1 COLLAB_MODE=cross-review \
+      REVIEW_AGENT_BIN=/agent/reviewer/introuvable bash ./harness/loop.sh --check >"$d.out" 2>&1 )
+  [ $? -eq 1 ] && grep -q 'reviewer codex introuvable' "$d.out" \
+    && ok "reviewer-absent-refuse-le-demarrage" \
+    || ko "reviewer-absent-refuse-le-demarrage"
 
   # Le compte de tests de départ de SPEC.md était mesuré par la machine puis RECOPIÉ
   # par l'humain (retour de campagne). `--check` le scelle lui-même, une fois, avant
