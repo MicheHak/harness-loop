@@ -597,6 +597,9 @@ MAX_WALL_MINUTES="\${MAX_WALL_MINUTES:-120}"
 ALLOW_UNLIMITED="\${ALLOW_UNLIMITED:-0}"
 CONTEXT_POLICY="\${CONTEXT_POLICY:-warn}"
 PROVIDER_PREFLIGHT="\${PROVIDER_PREFLIGHT:-auto}"
+# Secondes accordées à l'arrêt d'un arbre de processus et à sa confirmation ;
+# au-delà, code 18 et marqueur logs/stop-unconfirmed (cf. --confirm-stopped).
+STOP_TIMEOUT="\${STOP_TIMEOUT:-10}"
 AGENT_PREFLIGHT_CMD="\${AGENT_PREFLIGHT_CMD:-}"
 REVIEW_PREFLIGHT_CMD="\${REVIEW_PREFLIGHT_CMD:-}"
 # Tableaux Bash : chaque élément reste un argument, même avec des espaces.

@@ -441,6 +441,17 @@ for (const provider of ['claude', 'codex']){
   chk(`rendu ${provider} : aucune fausse panne stderr`, !nodes.get('banners').innerHTML.includes('banner err'), nodes.get('banners'));
 }
 
+{
+  const {S, render} = context.view;
+  S.scope = 'session';
+  S.runtimeRaw = 'state=running\nrole=execution\nprovider=claude\ntokens=1500\ntokens_unmeasured=2\n';
+  render();
+  chk('KPI jetons : cumul incomplet affiché (+N?)', /\+2\?/.test(nodes.get('k-tokens').textContent) && nodes.get('w-tokens').hidden === false, nodes.get('k-tokens').textContent);
+  S.runtimeRaw = 'state=running\nrole=execution\nprovider=claude\ntokens=1500\ntokens_unmeasured=0\n';
+  render();
+  chk('KPI jetons : rien d\'ajouté sans appel non mesuré', !/\?/.test(nodes.get('k-tokens').textContent), nodes.get('k-tokens').textContent);
+}
+
 async function networkChecks(){
   const {S, conditionalGet, pollLive, scopedTurns} = context.view;
   const log = '═══ session 0908-1200 · campagne · 2026-09-08 12:00:00 ═══\n═══ session 0909-1200 · campagne · 2026-09-09 12:00:00 ═══\n';

@@ -55,9 +55,13 @@ Interprète le code de sortie de `loop.sh` :
 | 10 | plafond de coût atteint (`MAX_COST`) | arrêt propre en fin de tour, rien de perdu — relancer, ou relever le plafond (la prochaine fois, à chaud : `echo N > @@HARNESS@@/logs/MAX_COST`) |
 | 11 | **deux** tours de suite laissent la suite de tests rouge | une régression a été commitée et le tour suivant n'a pas su la réparer : jouer les tests à la main, corriger, puis relancer |
 | 12 | la branche a changé sous la boucle | une autre session travaille dans ce répertoire (ou l'agent a basculé) : rien n'a été commité ailleurs par la boucle ; revenir sur la branche de la campagne, et donner à chaque campagne son `git worktree` |
-| 13 | plafond de jetons atteint, ou mesure demandée indisponible | relancer avec un plafond ajusté ; ne jamais remplacer une mesure absente par zéro |
+| 13 | plafond de jetons atteint, ou un appel ABOUTI n'a publié aucune mesure (plafond inerte) | relancer avec un plafond ajusté ; un appel coupé ou en échec sans mesure ne vaut pas 13 : il est compté « non mesuré » et affiché (« cumul incomplet ») |
 | 14 | durée maximale de session atteinte | arrêt propre en fin de tour ; relancer pour continuer |
-| 130 | arrêt sur signal (`--stop`, Ctrl-C) | normal ; `--rescue` sauve le travail du tour interrompu s'il y en a |
+| 15 | Git non inscriptible, commit parent refusé, ou panne d'infrastructure répétée (`index.lock` refusé) | vérifier les ACL/worktree et les hooks ; le travail est conservé dans l'arbre |
+| 16 | contexte obligatoire hors budget (`CONTEXT_POLICY=fail`) | résumer les journaux, `--archive-done`, ou relever `CONTEXT_BUDGET` |
+| 17 | l'examinateur a modifié Git ou créé des fichiers | inspecter `git status` et `@@HARNESS@@/logs/review-integrity.block`, résoudre, retirer le marqueur |
+| 18 | arrêt d'un processus NON CONFIRMÉ (délai ou `taskkill` refusé) | lire `@@HARNESS@@/logs/stop-unconfirmed`, éteindre les PID, puis `./@@HARNESS@@/loop.sh --confirm-stopped` ; ni `--rescue` ni relance avant |
+| 130 | arrêt : `--stop` (l'agent a fini, rien n'a été vérifié), ou `--stop-now`, Ctrl-C, TERM (agent interrompu) | normal ; `--rescue` sauve le travail du tour s'il y en a |
 
 Puis rends le bilan : commits produits (`git log --oneline` depuis le sha de départ), tâches cochées avant/après, dernières lignes de `PROGRESS.md`, contenu nouveau de `BUGS.md`. Rappelle `FINISH_HINT` de `project.sh` s'il est renseigné, et la relecture des commits tâche par tâche.
 

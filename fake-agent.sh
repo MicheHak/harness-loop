@@ -31,6 +31,25 @@ if [ "${1:-}" = exec ] && [ "${2:-}" = --help ]; then
   exit 0
 fi
 
+# Contrat de REPRISE relevé hors ligne sur codex-cli 0.153.4 (`exec resume
+# --help`) : accepte -c/--config, -m/--model, --json, --last, --all, --enable,
+# --disable, -i/--image, --strict-config, --thread-source,
+# --skip-git-repo-check, --ephemeral, les --dangerously-*, le SID et `-` ;
+# REFUSE --sandbox, -C/--cd, --add-dir, -o, --output-schema, --color, -p. Le
+# faux CLI l'applique comme clap (code 2) : le banc prouve l'ACCEPTATION des
+# arguments de reprise, plus seulement leur transmission.
+if [ "${1:-}" = exec ] && [ "${2:-}" = resume ]; then
+  expect_value=0
+  for a in "${@:3}"; do
+    if [ "$expect_value" -eq 1 ]; then expect_value=0; continue; fi
+    case "$a" in
+      -c|--config|-m|--model|-i|--image|--enable|--disable|--thread-source) expect_value=1 ;;
+      -|--json|--last|--all|--strict-config|--skip-git-repo-check|--ephemeral|--dangerously-*|-c*|-m*) ;;
+      --*|-?) echo "error: unexpected argument '$a' found" >&2; exit 2 ;;
+    esac
+  done
+fi
+
 SID="11111111-2222-3333-4444-555555555555"
 STATE="${FAKE_STATE:-harness/logs/.fake-turn}"
 SCENARIOS="${FAKE_SCENARIOS:-nothing}"
@@ -375,6 +394,15 @@ case "$scenario" in
   crash)
     echo "boom" >&2
     exit 3 ;;
+  timeout-probe)   # dépasse TURN_TIMEOUT (réglé bas par le cas) : coupé sans événement terminal
+    sleep 8
+    exit 3 ;;
+  audit-crash)   # le reviewer meurt sans rien écrire : ni verdict, ni mesure
+    echo "reviewer boom" >&2
+    exit 3 ;;
+  reported-failure-nousage)   # échec terminal déclaré, sans mesure de jetons
+    FAKE_OMIT_USAGE=1
+    result error_during_execution true 0.05 ;;
   reported-failure)
     # Le CLI sort 0 mais son événement terminal dit échec : le moteur doit
     # retenir le signal structuré, sinon le monitor affiche un faux succès.

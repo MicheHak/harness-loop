@@ -1,8 +1,8 @@
 ---
-description: Met le harness en pause après vérification et sauvegarde, ou interrompt immédiatement la boucle sur demande explicite
+description: Arrête la boucle du harness selon le besoin — --pause (finir et vérifier le tour), --stop (laisser l'agent finir, sans vérifier), --stop-now (interrompre l'agent) — puis sauve le travail
 ---
 
-Tu arrêtes la boucle autonome du harness. Par défaut, termine la transaction du tour par une pause ; si l'utilisateur demande une interruption immédiate, utilise `--stop-now`.
+Tu arrêtes la boucle autonome du harness. Trois commandes, trois sens fixés (moteur ≥ 2.0.0) : par défaut `--pause` (le tour finit, est vérifié et sauvegardé) ; `--stop` si l'utilisateur veut juste que ça s'arrête après l'agent en cours, sans vérification ; `--stop-now` s'il veut interrompre l'agent tout de suite.
 
 ## 1. Constater
 
@@ -12,8 +12,10 @@ Tu arrêtes la boucle autonome du harness. Par défaut, termine la transaction d
 
 ## 2. Arrêter
 
-- `./@@HARNESS@@/loop.sh --pause` attend la fin du tour, vérifie et sauvegarde le travail vérifiable, puis sort sans lancer de nouveau tour. Le monitor montre la pause demandée.
-- Si l'utilisateur veut interrompre immédiatement : `./@@HARNESS@@/loop.sh --stop-now`. Le moteur cible son processus enfant, rend le verrou et laisse le travail interrompu disponible pour `--rescue` ; ne tue jamais un CLI par son seul nom.
+- `./@@HARNESS@@/loop.sh --pause` : la boucle finit le tour, le vérifie, le sauvegarde si vert, puis sort en code 0 sans nouveau tour. Le monitor montre `pausing`. C'est le défaut.
+- `./@@HARNESS@@/loop.sh --stop` : la boucle laisse l'agent en cours finir, puis sort en code 130 SANS vérifier ce tour ; c'est une demande par fichier (`.lock/stop`), lue à ses points de contrôle, jamais un signal. Le travail restant se sauve à l'étape 3.
+- `./@@HARNESS@@/loop.sh --stop-now` : interruption immédiate de l'agent de cette boucle (par son PID, jamais par le nom du CLI), verrou rendu, code 130. Le travail interrompu se sauve à l'étape 3.
+- Si la boucle sort en **18**, ou si `@@HARNESS@@/logs/stop-unconfirmed` existe : l'arrêt d'un processus n'a pas pu être confirmé (Windows sans `taskkill`, ou trop lent). Lis les PID du marqueur, vérifie qu'ils sont éteints (`tasklist //FI "PID eq <winpid>"`, ou `kill -0`), arrête-les s'il le faut, puis `./@@HARNESS@@/loop.sh --confirm-stopped`. Tant que le marqueur existe, ni `--rescue` ni relance.
 - Si le PID est mort (verrou orphelin), `./@@HARNESS@@/loop.sh --stop` le dit et lève le verrou.
 - Vérifier après coup que `@@HARNESS@@/.lock` a disparu. S'il reste alors que le PID est mort : `./@@HARNESS@@/loop.sh --stop` une seconde fois le lève.
 

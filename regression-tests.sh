@@ -23,6 +23,19 @@ cases = [
     ([dict(clean, is_error=True)], ""),
     ([dict(clean, result="AUDIT_VERDICT: CLEAN\nAUDIT_VERDICT: RETOUCHES 1")], ""),
     ([dict(clean, result="AUDIT_VERDICT: RETOUCHES 0")], ""),
+    # Décorations tolérées : gras, espaces, backticks, ponctuation finale.
+    ([dict(clean, result="Bilan.\n**AUDIT_VERDICT: CLEAN**")], "AUDIT_VERDICT: CLEAN"),
+    ([dict(clean, result="AUDIT_VERDICT:  CLEAN")], "AUDIT_VERDICT: CLEAN"),
+    ([dict(clean, result="`AUDIT_VERDICT: CLEAN`")], "AUDIT_VERDICT: CLEAN"),
+    ([dict(clean, result="AUDIT_VERDICT: CLEAN.")], "AUDIT_VERDICT: CLEAN"),
+    ([dict(clean, result="AUDIT_VERDICT: RETOUCHES 2\n1. a — b — c\n2. d — e — f")], "AUDIT_VERDICT: RETOUCHES 2"),
+    # Contradiction décorée (N2) et récitation du format sur sa propre ligne : refusées.
+    ([dict(clean, result="AUDIT_VERDICT: CLEAN\n**AUDIT_VERDICT: RETOUCHES 2**")], ""),
+    ([dict(clean, result="Format :\nAUDIT_VERDICT: CLEAN\nMon avis :\nAUDIT_VERDICT: RETOUCHES 1")], ""),
+    ([dict(clean, result="Je finis par AUDIT_VERDICT: CLEAN ou RETOUCHES n.\nAUDIT_VERDICT: RETOUCHES 1\n1. x — y — z")], "AUDIT_VERDICT: RETOUCHES 1"),
+    # Codex : seul le DERNIER message compte ; un message ajouté après le verdict le perd.
+    ([message, {"type": "item.completed", "item": {"type": "agent_message", "text": "Terminé."}}, {"type": "turn.completed"}], ""),
+    ([message, {"type": "item.completed", "item": {"type": "agent_message", "text": "**AUDIT_VERDICT: RETOUCHES 2**"}}, {"type": "turn.completed"}], "AUDIT_VERDICT: RETOUCHES 2"),
 ]
 with tempfile.TemporaryDirectory(prefix="harness-verdict-") as directory:
     path = Path(directory) / "events.jsonl"
@@ -30,7 +43,7 @@ with tempfile.TemporaryDirectory(prefix="harness-verdict-") as directory:
         path.write_text("\n".join(json.dumps(event) for event in events), encoding="utf-8")
         assert verdict(path) == expected, events
 PY
-  [ "$?" -eq 0 ] && ok "verdict-terminal (Claude, Codex, flux coupé, outils et ambiguïtés)" || ko "verdict-terminal"
+  [ "$?" -eq 0 ] && ok "verdict-terminal (Claude, Codex, flux coupé, outils, décorations, contradictions, dernier message)" || ko "verdict-terminal"
   for scenario in audit-tool-clean audit-failed-clean audit-terminal-error; do
     d="$(setup "$scenario")"
     ENV="AUDIT=1 FAKE_AUDIT_SCENARIOS=$scenario" MT=1 run_loop "$d" commit-test; got=$?
@@ -109,10 +122,11 @@ PY
 
   # Fonctions réelles, sans lancer de modèle ni monter de campagne.
   sed -n '/^bounded_run()/,/^) 3</p' "$HERE/loop.sh" > "$ROOT/bounded.sh"
-  sed -n '/^stop_agent_tree()/,/^}/p' "$HERE/loop.sh" >> "$ROOT/bounded.sh"
+  sed -n '/^stop_bounded()/,/^agent_run()/p' "$HERE/loop.sh" | sed '$d' >> "$ROOT/bounded.sh"
   for backend in native fallback; do
     (
       . "$ROOT/bounded.sh"
+      H="$ROOT"; STOP_TIMEOUT=3
       TIMEOUT_CMD=()
       if [ "$backend" = native ]; then
         if command -v timeout >/dev/null 2>&1; then TIMEOUT_CMD=(timeout)
@@ -248,11 +262,11 @@ ARGS
 
   # Éprouver le point d'entrée de reprise sans génération réelle : le faux CLI
   # enregistre exactement argv, y compris le SID et les configurations.
-  sed -n '/^provider_args()/,/^stop_agent_tree()/p' "$HERE/loop.sh" | sed '$d' > "$d/harness/adapter.sh"
+  sed -n '/^provider_args()/,/^stop_bounded()/p' "$HERE/loop.sh" | sed '$d' > "$d/harness/adapter.sh"
   sed -n '/^bounded_run()/,/^) 3</p' "$HERE/loop.sh" >> "$d/harness/adapter.sh"
-  sed -n '/^stop_agent_tree()/,/^}/p' "$HERE/loop.sh" >> "$d/harness/adapter.sh"
+  sed -n '/^stop_bounded()/,/^agent_run()/p' "$HERE/loop.sh" | sed '$d' >> "$d/harness/adapter.sh"
   ( cd "$d" && . harness/project.sh && . harness/adapter.sh
-    PROVIDER=codex; AGENT_BIN=./harness/fake-agent.sh; TIMEOUT_CMD=(); TURN_TIMEOUT=120
+    PROVIDER=codex; AGENT_BIN=./harness/fake-agent.sh; TIMEOUT_CMD=(); TURN_TIMEOUT=120; STOP_TIMEOUT=3; H=harness
     if python3 -c 'import json' >/dev/null 2>&1; then PYTHON=python3; else PYTHON=python; fi
     export FAKE_SCENARIOS=nothing
     agent_run_raw execution harness/prompt.md harness/logs/resume.jsonl harness/logs/resume.err \
@@ -286,4 +300,164 @@ ARGS
         && ok "stop-now (enfant interrompu, verrou rendu)" || ko "stop-now code=$got"
     fi
   done
+fi
+
+if [ "$FILTER" = "" ] || case "regressions-2.0" in *"$FILTER"*) true ;; *) false ;; esac; then
+  echo "── Régressions 2.0.0 : usage inconnu, arrêt confirmé, --stop différé, SANS-TEST parent, identifiants, contrat de reprise ──"
+
+  # R1 — un incident sans mesure ne vide plus le budget de jetons : les rejeux
+  # bornés reprennent, la campagne livre, le cumul incomplet se voit. Mesuré
+  # avant : rc=13 « plafond atteint » dès le premier 529, 429 ou crash.
+  for provider in claude codex; do
+    for incident in api-error quota-error crash; do
+      d="$(setup "jetons-incident-$provider-$incident")"
+      ENV="AGENT_PROVIDER=$provider FAKE_STREAM_PROVIDER=$provider MAX_TOKENS=100000000 QUOTA_RETRY_WAIT=1" MT=3 run_loop "$d" "commit-test $incident commit-test"; got=$?
+      if [ "$got" -eq 6 ] && [ "$(git -C "$d" rev-list --count HEAD)" = 3 ] \
+         && grep -q 'cumul incomplet : 1 appel' "$d.out" && grep -q '+1 appel(s) non mesuré' "$d.out"; then
+        ok "jetons-incident-apres-succes ($provider · $incident : reprise, deux livraisons, cumul incomplet affiché)"
+      else ko "jetons-incident-apres-succes $provider $incident code=$got"; tail -4 "$d.out"; fi
+    done
+  done
+  d="$(setup jetons-quota-trace)"
+  ENV="MAX_TOKENS=100000000 QUOTA_RETRY_WAIT=1" MT=3 run_loop "$d" 'commit-test quota-error commit-test'; got=$?
+  [ "$got" -eq 6 ] && grep -q 'QUOTA' "$d/harness/logs/turns.tsv" \
+    && ok "jetons-quota-trace (ligne QUOTA, attente puis nouvel appel)" || ko "jetons-quota-trace code=$got"
+  d="$(setup cout-transitoire-temoin)"
+  ENV="MAX_COST=1000" MT=3 run_loop "$d" 'commit-test api-error commit-test'; got=$?
+  [ "$got" -eq 6 ] && [ "$(git -C "$d" rev-list --count HEAD)" = 3 ] \
+    && ok "cout-transitoire-temoin (MAX_COST seul : inchangé)" || ko "cout-transitoire-temoin code=$got"
+  d="$(setup jetons-timeout-apres-succes)"
+  ENV="MAX_TOKENS=100000000 TURN_TIMEOUT=3" MT=3 run_loop "$d" 'commit-test timeout-probe commit-test'; got=$?
+  [ "$got" -eq 6 ] && [ "$(git -C "$d" rev-list --count HEAD)" = 3 ] && grep -q 'cumul incomplet' "$d.out" \
+    && ok "jetons-timeout-apres-succes (tour coupé par TURN_TIMEOUT, poursuite, cumul incomplet)" \
+    || { ko "jetons-timeout-apres-succes code=$got"; tail -4 "$d.out"; }
+  d="$(setup jetons-premier-appel-interrompu)"
+  ENV="MAX_TOKENS=100000000" MT=3 run_loop "$d" 'crash commit-test commit-test'; got=$?
+  [ "$got" -eq 6 ] && [ "$(git -C "$d" rev-list --count HEAD)" = 3 ] \
+    && ok "jetons-premier-appel-interrompu (crash au tour 1 : la campagne continue)" || ko "jetons-premier-appel-interrompu code=$got"
+  d="$(setup jetons-codex-turn-failed-sans-usage)"
+  ENV="AGENT_PROVIDER=codex FAKE_STREAM_PROVIDER=codex MAX_TOKENS=100000000" MT=3 run_loop "$d" 'commit-test reported-failure-nousage commit-test'; got=$?
+  [ "$got" -eq 6 ] && [ "$(git -C "$d" rev-list --count HEAD)" = 3 ] && grep -q 'cumul incomplet' "$d.out" \
+    && ok "jetons-codex-turn-failed-sans-usage (échec terminal sans mesure = incident, pas plafond)" \
+    || { ko "jetons-codex-turn-failed-sans-usage code=$got"; tail -4 "$d.out"; }
+  d="$(setup jetons-review-interrompue)"
+  ( cd "$d" && env AUDIT=1 FAKE_AUDIT_SCENARIOS='audit-crash audit-clean audit-clean' FAKE_SCENARIOS='commit-test commit-test commit-test' \
+      AGENT_BIN=./harness/fake-agent.sh MAX_TOKENS=100000000 MAX_TURNS=3 RETRY_WAIT=0 API_RETRY_WAIT=1 TURN_TIMEOUT=120 \
+      bash harness/loop.sh > "$d.out" 2>&1 ); got=$?
+  if [ "$got" -eq 6 ] && grep -q 'verdict=indisponible' "$d/harness/logs/audit.tsv" \
+     && [ "$(grep -c 'verdict=clean' "$d/harness/logs/audit.tsv")" = 2 ] && grep -q 'cumul incomplet' "$d.out"; then
+    ok "jetons-review-interrompue (reviewer coupé : examen indisponible, campagne poursuivie, cumul incomplet)"
+  else ko "jetons-review-interrompue code=$got"; tail -4 "$d.out"; fi
+  # Les deux refus « appel abouti sans mesure » restent éprouvés par
+  # plafond-de-jetons-indisponible et jetons-partiels.
+
+  # R2 — le signal SANS-TEST désigne le commit réellement livré, dans les deux
+  # modes ; un commit parent refusé n'en émet aucun.
+  d="$(setup sans-test-parent)"
+  ENV="COMMIT_MODE=harness" MT=1 run_loop "$d" parent-ready; got=$?
+  if [ "$got" -eq 0 ] && grep -q "SANS-TEST.*$(git -C "$d" rev-parse --short HEAD)" "$d/harness/logs/turns.tsv"; then
+    ok "sans-test-parent (signal après le commit parent, avec son SHA)"
+  else ko "sans-test-parent code=$got"; grep 'SANS-TEST' "$d/harness/logs/turns.tsv" 2>/dev/null; fi
+  d="$(setup sans-test-commit-refuse)"
+  ENV="COMMIT_MODE=harness" MT=1 run_loop "$d" parent-delete; got=$?
+  [ "$got" -eq 3 ] && ! grep -q 'SANS-TEST' "$d/harness/logs/turns.tsv" 2>/dev/null \
+    && ok "sans-test-commit-refuse (livraison refusée : aucun faux signal)" || ko "sans-test-commit-refuse code=$got"
+
+  # R4 — identifiants : premier par ligne, 1 à 3 lettres, sans intervalle awk.
+  sed -n '/^todo_ids()/,/^}/p' "$HERE/loop.sh" > "$ROOT/todo-ids.sh"
+  mkdir -p "$ROOT/ids"
+  printf '%s\n' '- [ ] **[T1]** a' '- [x] **[T16.1]** sous-tâche' '- [ ] **[AB12]** deux lettres' \
+    '- [ ] **[ABC3-x]** trois lettres' '- [ ] **[ABCD4]** quatre lettres' '- [ ] **[T5]** dépend de [T3] et [T4]' \
+    '  - [ ] **[U7.2]** indentée' > "$ROOT/ids/TODO.md"
+  want='AB12 ABC3-x T1 T16.1 T5 U7.2'
+  got_ids="$( H="$ROOT/ids"; . "$ROOT/todo-ids.sh"; todo_ids | tr '\n' ' ' | sed 's/ $//' )"
+  [ "$got_ids" = "$want" ] && ok "identifiants-awk-portables (premier identifiant par ligne, 1 à 3 lettres, sous-tâches)" \
+    || ko "identifiants-awk-portables : « $got_ids »"
+  if command -v gawk >/dev/null 2>&1; then
+    got_ids="$( H="$ROOT/ids"; awk() { gawk --traditional "$@"; }; . "$ROOT/todo-ids.sh"; todo_ids | tr '\n' ' ' | sed 's/ $//' )"
+    [ "$got_ids" = "$want" ] && ok "identifiants-awk-historiques (gawk --traditional : intervalles désactivés)" \
+      || ko "identifiants-awk-historiques : « $got_ids »"
+  else echo "  · identifiants-awk-historiques : gawk absent, non exécuté ici"; fi
+
+  # N1 — arrêt borné et confirmé : taskkill refusé ou lent ne suspend plus la
+  # borne ; sous Windows l'arrêt est alors NON CONFIRMÉ et marqué, ailleurs ps
+  # voit tout l'arbre et confirme. Fonctions réelles, sans campagne.
+  sed -n '/^bounded_run()/,/^) 3</p' "$HERE/loop.sh" > "$ROOT/stop.sh"
+  sed -n '/^stop_bounded()/,/^agent_run()/p' "$HERE/loop.sh" | sed '$d' >> "$ROOT/stop.sh"
+  for tk in refuse lent; do
+    (
+      H="$ROOT/stop-$tk"; mkdir -p "$H/logs"; STOP_TIMEOUT=2; TIMEOUT_CMD=()
+      . "$ROOT/stop.sh"
+      if [ "$tk" = refuse ]; then taskkill() { return 1; }; else taskkill() { sleep 20; return 0; }; fi
+      s=$(date +%s); bounded_run 1 bash -c 'sleep 30'; rc=$?; e=$(date +%s)
+      [ "$rc" -eq 124 ] || exit 1
+      [ $((e - s)) -le 14 ] || exit 2
+      if [ -r "/proc/$$/winpid" ]; then [ -f "$H/logs/stop-unconfirmed" ] || exit 3
+      else [ ! -f "$H/logs/stop-unconfirmed" ] || exit 4; fi
+      exit 0
+    ); rc=$?
+    case "$rc" in
+      0) ok "arret-taskkill-$tk (borne tenue ; arrêt confirmé, ou marqué sous Windows)" ;;
+      1) ko "arret-taskkill-$tk : code ≠ 124" ;;
+      2) ko "arret-taskkill-$tk : borne non tenue (taskkill attendu)" ;;
+      *) ko "arret-taskkill-$tk : marqueur incohérent ($rc)" ;;
+    esac
+  done
+  d="$(setup arret-non-confirme-bloque)"
+  mkdir -p "$d/harness/logs"; printf 'at=banc\ncontext=banc\npid=999999\nwinpid=\n' > "$d/harness/logs/stop-unconfirmed"
+  MT=1 run_loop "$d" commit-test; got=$?
+  x=""; [ "$got" -eq 18 ] || x="$x lancement=$got"; [ -f "$d/harness/logs/.fake-turn" ] && x="$x agent-lance"
+  ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash harness/loop.sh --rescue > "$d.rescue" 2>&1 ); [ $? -eq 18 ] || x="$x rescue-non-bloque"
+  ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash harness/loop.sh --check > "$d.check" 2>&1 ) || x="$x check-bloque"
+  ( cd "$d" && bash harness/loop.sh --confirm-stopped > "$d.confirm" 2>&1 ) || x="$x confirmation-refusee"
+  [ -f "$d/harness/logs/stop-unconfirmed" ] && x="$x marqueur-restant"
+  [ -z "$x" ] && ok "arret-non-confirme-bloque (18 au lancement et à --rescue, --check libre, levée par --confirm-stopped)" \
+    || ko "arret-non-confirme-bloque :$x"
+
+  # D4 — trois commandes d'arrêt : --stop laisse l'agent finir et sort en 130
+  # sans vérifier (--rescue sauve) ; un signal interrompt l'agent tout de suite.
+  for action in stop signal; do
+    d="$(setup "controle-$action")"
+    printf '#!/usr/bin/env bash\ncase "$1" in auth|login|exec) if [ "${2:-}" = --help ] || [ "${2:-}" = status ]; then exec ./harness/fake-agent.sh "$@"; fi ;; esac\nprintf started > harness/logs/agent-started\nsleep 4\n./harness/fake-agent.sh "$@"; rc=$?\nprintf done > harness/logs/agent-finished\nexit $rc\n' > "$d/harness/slow.sh"
+    chmod +x "$d/harness/slow.sh"
+    ( cd "$d" && git add -A && git commit -qm 'banc : agent lent' ) >/dev/null 2>&1
+    ( cd "$d" && exec env AGENT_BIN=./harness/slow.sh PROVIDER_PREFLIGHT=off COMMIT_MODE=agent \
+        FAKE_SCENARIOS=rescue-repeat MAX_TURNS=3 RETRY_WAIT=0 bash harness/loop.sh > "$d.out" 2>&1 ) &
+    controller=$!
+    i=0; while [ ! -f "$d/harness/logs/agent-started" ] && kill -0 "$controller" 2>/dev/null && [ "$i" -lt 60 ]; do sleep 1; i=$((i+1)); done
+    if [ "$action" = stop ]; then ( cd "$d" && bash harness/loop.sh --stop > "$d.control" 2>&1 )
+    else kill -TERM "$controller" 2>/dev/null; fi
+    wait "$controller"; got=$?
+    x=""; [ "$got" -eq 130 ] || x="$x code=$got"; [ -d "$d/harness/.lock" ] && x="$x verrou-laisse"
+    if [ "$action" = stop ]; then
+      [ -f "$d/harness/logs/agent-finished" ] || x="$x agent-interrompu"
+      grep -q 'vérification de la suite' "$d.out" && x="$x tour-verifie"
+      [ -n "$(git -C "$d" status --porcelain)" ] || x="$x travail-absent"
+      ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash harness/loop.sh --rescue > "$d.rescue" 2>&1 ) || x="$x rescue=$?"
+      [ -z "$x" ] && ok "controle-stop-differe (l'agent finit, 130 sans vérification, travail sauvé par --rescue)" \
+        || { ko "controle-stop-differe :$x"; tail -4 "$d.out"; }
+    else
+      [ -f "$d/harness/logs/agent-finished" ] && x="$x agent-non-interrompu"
+      [ -z "$x" ] && ok "controle-signal-immediat (TERM : agent interrompu avant sa fin, 130)" \
+        || { ko "controle-signal-immediat :$x"; tail -4 "$d.out"; }
+    fi
+  done
+
+  # N3 — contrat de reprise (codex-cli 0.153.4) : le faux CLI refuse à la
+  # reprise ce que le vrai refuse ; le préflight refuse avant tout appel une
+  # option de CODEX_EXTRA_ARGS qui ferait échouer la reprise en plein tour.
+  d="$(setup arguments-reprise-contrat)"
+  ( cd "$d" && ./harness/fake-agent.sh exec resume --sandbox read-only 11111111-2222-3333-4444-555555555555 - < /dev/null > /dev/null 2> "$d.err" ); got=$?
+  [ "$got" -eq 2 ] && grep -q 'unexpected argument' "$d.err" \
+    && ok "arguments-reprise-contrat (faux CLI strict : --sandbox refusé à la reprise)" || ko "arguments-reprise-contrat code=$got"
+  printf 'CODEX_EXTRA_ARGS=(--sandbox read-only)\n' >> "$d/harness/project.sh"
+  ( cd "$d" && git add harness/project.sh && git commit -qm 'banc : option incompatible avec la reprise' ) >/dev/null 2>&1
+  ENV="AGENT_PROVIDER=codex FAKE_STREAM_PROVIDER=codex" MT=1 run_loop "$d" commit-test; got=$?
+  [ "$got" -eq 1 ] && grep -q 'refusé par « codex exec resume »' "$d.out" && [ ! -f "$d/harness/logs/.fake-turn" ] \
+    && ok "preflight-extra-args-reprise (option de premier lancement refusée avant tout appel)" || ko "preflight-extra-args-reprise code=$got"
+
+  d="$(setup aide-controles)"
+  ( cd "$d" && bash harness/loop.sh --help > "$d.help" ); got=$?
+  [ "$got" -eq 0 ] && grep -q -- '--confirm-stopped' "$d.help" && grep -q -- '--stop-now' "$d.help" && grep -q -- '--pause' "$d.help" \
+    && ok "aide-controles (pause, stop, stop-now, confirm-stopped)" || ko "aide-controles"
 fi

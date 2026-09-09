@@ -107,8 +107,34 @@ def infrastructure_signature(path, err_path=None):
     return ""
 
 
+VERDICT_LINE = re.compile(r"^AUDIT_VERDICT: (CLEAN|RETOUCHES [1-9][0-9]*)$")
+
+
+def normalize_verdict_line(line):
+    """Une ligne de verdict, débarrassée de ce que les modèles y ajoutent.
+
+    Mesuré sur la fonction précédente : le gras, les backticks, un point final
+    ou un second espace suffisaient à rendre un examen « indisponible ». On
+    retire les enveloppes markdown et la ponctuation finale, on replie les
+    espaces ; le CONTENU, lui, doit rester exactement CLEAN ou RETOUCHES n.
+    """
+    text = line.strip()
+    text = re.sub(r"^[`*_>#\s-]+", "", text)
+    text = re.sub(r"[`*_\s.!;:]+$", "", text)
+    text = re.sub(r"\s+", " ", text)
+    return re.sub(r"AUDIT_VERDICT\s*:\s*", "AUDIT_VERDICT: ", text)
+
+
 def audit_verdict(path):
-    """Only a successful terminal response can certify a review."""
+    """Only a successful terminal response can certify a review.
+
+    Le texte examiné est la réponse terminale : la ligne `result` (Claude), ou
+    le DERNIER message de l'agent du dernier tour (Codex) — jamais un message
+    antérieur, qu'une rétractation sans marqueur aurait pu annuler, jamais une
+    sortie d'outil. Dans ce texte, toute ligne qui commence par AUDIT_VERDICT
+    (après normalisation) est candidate ; il en faut exactement UNE, canonique.
+    Deux candidates — même l'une décorée — sont une contradiction, refusée.
+    """
     terminal = None
     last = ""
     with open(path, encoding="utf-8", errors="replace") as stream:
@@ -134,8 +160,12 @@ def audit_verdict(path):
         last = terminal.get("result") or ""
     elif terminal["type"] != "turn.completed":
         return ""
-    verdicts = re.findall(r"^AUDIT_VERDICT: (CLEAN|RETOUCHES [1-9][0-9]*)\s*$", last, re.M)
-    return "AUDIT_VERDICT: " + verdicts[0] if len(verdicts) == 1 else ""
+    candidates = [normalize_verdict_line(line) for line in last.splitlines()]
+    candidates = [line for line in candidates if line.startswith("AUDIT_VERDICT")]
+    if len(candidates) != 1:
+        return ""
+    match = VERDICT_LINE.match(candidates[0])
+    return match.group(0) if match else ""
 
 
 def main():

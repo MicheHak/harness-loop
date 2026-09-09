@@ -1591,6 +1591,16 @@ function render(){
   kpi('turn',  turnNo ? 'T' + turnNo + (LL.cap ? ' / ' + LL.cap : '') : null);
   kpi('spent', spent ? spent.toFixed(2) + ' $' : null);
   kpi('tokens', totalTokens ? (totalTokens < 1000 ? String(totalTokens) : (totalTokens/1000).toLocaleString('fr-FR',{maximumFractionDigits:1}) + 'k') : null);
+  /* Cumul INCOMPLET : des appels coupés ou en échec n'ont publié aucune mesure.
+     Le moteur les compte (tokens_unmeasured) et ne les efface jamais dans la
+     session ; on affiche « +N? » — combien d'appels, jamais combien de jetons. */
+  const unmeasured = S.scope === 'session' ? +(R.tokens_unmeasured || 0) : 0;
+  if (unmeasured > 0){
+    const k = $('k-tokens');
+    k.textContent = (k.textContent === '—' ? '?' : k.textContent) + ' +' + unmeasured + '?';
+    k.title = unmeasured + ' appel(s) sans mesure de jetons : cumul incomplet';
+    $('w-tokens').hidden = false;
+  }
   kpi('live',  finished ? 'fini' : (liveSec != null ? secs(liveSec) : null));
 
   /* Contexte de l'agent sur SON tour — pas celui de cette page. Un tour qui

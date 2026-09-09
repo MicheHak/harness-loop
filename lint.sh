@@ -180,6 +180,11 @@ check 'head -n -'                       'head -n -N : GNU uniquement → sed'
 check 'cp --|mv --|rm --[a-z]'          'options longues GNU sur cp/mv/rm : absentes de BSD'
 check 'mktemp -p'                       'mktemp -p : GNU uniquement → TMPDIR'
 check '\btac\b'                         'tac : GNU uniquement → sed -n 1!G;h;$p'
+# Les intervalles {n,m} sont de l'ERE POSIX, mais awk BSD < 2019 (macOS ≤ 10.15)
+# et mawk < 2020 (Ubuntu ≤ 22.04) les prennent À LA LETTRE : le motif ne matche
+# plus rien et le garde-fou qui s'en sert devient muet sans le dire (vécu :
+# todo_ids). grep -E les supporte partout ; dans un regex awk, on écrit x? x?.
+check '(match\(|~ */)[^#]*\{[0-9]+,[0-9]*\}' 'intervalle {n,m} dans un regex awk : awk BSD < 2019 et mawk < 2020 le prennent à la lettre → [a-z][a-z]?[a-z]?'
 # `sha256sum` en position de COMMANDE (pas dans un `command -v`, qui est le test
 # de disponibilité légitime) : il faut passer par la fonction sha256() et son
 # repli `shasum`, sinon le harness ne tourne pas sur un Mac.

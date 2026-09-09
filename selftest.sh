@@ -369,14 +369,15 @@ if [ "$FILTER" = "" ] || case "repertoire" in *"$FILTER"*) true ;; *) false ;; e
   grep -q '^branche=' "$d/harness/.lock/info" 2>/dev/null || x="$x branche-absente"
   grep -q '^depuis=' "$d/harness/.lock/info" 2>/dev/null || x="$x heure-absente"
   ( cd "$d" && bash ./harness/loop.sh --stop > "$d.stop" 2>&1 ) || x="$x stop-code=$?"
-  grep -q 'TERM envoyé' "$d.stop" || x="$x stop-muet"
+  grep -q 'arrêt demandé' "$d.stop" || x="$x stop-muet"
+  grep -q 'vérification de la suite' "$d.out" && x="$x tour-verifie-malgre-stop"
   i=0; while kill -0 "$bg_pid" 2>/dev/null && [ "$i" -lt 25 ]; do sleep 1; i=$((i + 1)); done
   if kill -0 "$bg_pid" 2>/dev/null; then kill -9 "$bg_pid" 2>/dev/null; x="$x boucle-survivante"; fi
   wait "$bg_pid" 2>/dev/null; got=$?
   [ "$got" -eq 130 ] || x="$x code=$got"
   grep -q 'TOUR 2' "$d.out" && x="$x tour-2-lance"
   [ -d "$d/harness/.lock" ] && x="$x verrou-laisse"
-  [ -z "$x" ] && ok "repertoire-stop-par-le-verrou (PID/branche/heure dans .lock/info, --stop ⇒ 130, verrou rendu)" \
+  [ -z "$x" ] && ok "repertoire-stop-par-le-verrou (PID/branche/heure dans .lock/info, --stop ⇒ l'agent finit, 130 sans vérification, verrou rendu)" \
               || { ko "repertoire-stop-par-le-verrou :$x"; tail -3 "$d.stop" 2>/dev/null | sed 's/^/      /'; }
 
   # Verrou ORPHELIN (PID mort) : refus PARLANT au lancement, levée par --stop.
