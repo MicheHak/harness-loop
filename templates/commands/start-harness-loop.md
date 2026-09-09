@@ -33,8 +33,7 @@ Avant de lancer (sauf en mode `--check`), rappelle ces points et demande une con
   `AGENT_BIN=claude AGENT_PROVIDER=claude COLLAB_MODE=cross-review CODEX_BIN=codex MAX_TURNS=… MAX_TOKENS=… MAX_WALL_MINUTES=… MODEL=… ./@@HARNESS@@/loop.sh`
   Remplace `cross-review` seulement si `$ARGUMENTS` demande `solo` ou `dual-review`.
 - **Puis lance le tableau de bord**, toujours en arrière-plan, et donne l'URL :
-  `python -m http.server 8080 --bind 127.0.0.1 --directory @@HARNESS@@` → http://127.0.0.1:8080/harness-monitor.html
-  (si le port est pris, c'est probablement le serveur d'une session précédente : vérifie l'URL avant d'en choisir un autre). C'est la seule visibilité continue dont dispose l'utilisateur — un processus détaché n'émet rien et tu ne parles que sur invocation.
+  `python @@HARNESS@@/monitor-server.py` — le serveur réserve atomiquement un port libre, imprime l'URL et l'enregistre dans `@@HARNESS@@/logs/monitor.state`. Les accès de polling restent silencieux. Utilise l'URL réellement imprimée, jamais un port supposé. C'est la visibilité continue de la campagne.
 - Dis que la boucle tourne en tâche de fond et qu'il sera prévenu à la fin. Entre-temps, s'il demande où ça en est : lis `@@HARNESS@@/logs/loop.log` (ce que la BOUCLE a décidé : sauvetages, verdict de la suite après chaque tour, rejeux d'API, motif d'arrêt), `@@HARNESS@@/PROGRESS.md` et `git log --oneline` — ne relance jamais une deuxième boucle.
 - Pour relever un plafond sans arrêter : écrire la nouvelle valeur dans `@@HARNESS@@/logs/MAX_COST`, `MAX_TOKENS`, `MAX_WALL_MINUTES` ou `MAX_TURNS`. La boucle la lit en tête du tour suivant puis consomme le fichier.
 

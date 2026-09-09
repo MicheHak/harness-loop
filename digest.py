@@ -24,6 +24,7 @@ retouches y devient un paragraphe illisible, et c'est cette liste que le tour
 suivant doit corriger.
 """
 import json
+import re
 import sys
 from collections import Counter
 
@@ -77,10 +78,47 @@ def final_text(path):
     return last
 
 
+def infrastructure_signature(path, err_path=None):
+    """Lire les erreurs d'outils, pas les consignes ni les messages de l'agent."""
+    errors = []
+    with open(path, encoding="utf-8", errors="replace") as stream:
+        for raw in stream:
+            try:
+                event = json.loads(raw)
+            except ValueError:
+                continue
+            item = event.get("item", {}) or {}
+            if event.get("type") == "item.completed" and item.get("type") == "command_execution":
+                if item.get("status") == "failed" or item.get("exit_code") not in (None, 0):
+                    errors.append(str(item.get("aggregated_output", "")))
+            if event.get("type") == "user":
+                for block in (event.get("message", {}) or {}).get("content", []) or []:
+                    if block.get("type") == "tool_result" and block.get("is_error"):
+                        errors.append(str(block.get("content", "")))
+    if err_path:
+        try:
+            with open(err_path, encoding="utf-8", errors="replace") as stream:
+                errors.append(stream.read())
+        except OSError:
+            pass
+    for error in errors:
+        if re.search(r"index\.lock[^\n]*(?:permission denied|access is denied|accès refusé)", error, re.I):
+            return "git_index_write_denied"
+    return ""
+
+
 def main():
     if len(sys.argv) < 2:
         print("usage: digest.py <turn-N.jsonl> [turn-N.err]", file=sys.stderr)
         return 2
+    if sys.argv[1] == "--infra":
+        if len(sys.argv) < 3:
+            return 2
+        try:
+            print(infrastructure_signature(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None))
+        except OSError:
+            return 1
+        return 0
     if sys.argv[1] == "--reponse":
         if len(sys.argv) < 3:
             print("usage: digest.py --reponse <turn-N.jsonl>", file=sys.stderr)

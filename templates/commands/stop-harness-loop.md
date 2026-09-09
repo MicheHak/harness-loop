@@ -1,8 +1,8 @@
 ---
-description: Arrête proprement la boucle du harness en cours (processus + verrou), en ne perdant au pire que le tour en cours
+description: Met le harness en pause après vérification et sauvegarde, ou interrompt immédiatement la boucle sur demande explicite
 ---
 
-Tu arrêtes la boucle autonome du harness. Au pire, le tour en cours est perdu — jamais un tour déjà commité.
+Tu arrêtes la boucle autonome du harness. Par défaut, termine la transaction du tour par une pause ; si l'utilisateur demande une interruption immédiate, utilise `--stop-now`.
 
 ## 1. Constater
 
@@ -12,8 +12,9 @@ Tu arrêtes la boucle autonome du harness. Au pire, le tour en cours est perdu �
 
 ## 2. Arrêter
 
-- `./@@HARNESS@@/loop.sh --stop` (outil Bash — c'est un script shell). Il lit le PID du verrou et envoie TERM : la boucle sort en 130 dès que l'agent en cours a rendu la main (bash diffère le trap jusque-là), rend le verrou, et consigne dans `@@HARNESS@@/BUGS.md` un examen resté en attente. Si le PID est mort (verrou orphelin, après un `kill -9` ou un redémarrage), `--stop` le dit et lève le verrou lui-même.
-- Si l'utilisateur ne veut pas attendre la fin du tour en cours (jusqu'à `TURN_TIMEOUT`, 30 min par défaut) : tuer aussi le processus agent **enfant du PID du verrou**, identifié par son parent et sa ligne de commande (`claude …` ou `codex exec …`), jamais par le seul nom du binaire. Ne touche jamais à une session interactive distincte.
+- `./@@HARNESS@@/loop.sh --pause` attend la fin du tour, vérifie et sauvegarde le travail vérifiable, puis sort sans lancer de nouveau tour. Le monitor montre la pause demandée.
+- Si l'utilisateur veut interrompre immédiatement : `./@@HARNESS@@/loop.sh --stop-now`. Le moteur cible son processus enfant, rend le verrou et laisse le travail interrompu disponible pour `--rescue` ; ne tue jamais un CLI par son seul nom.
+- Si le PID est mort (verrou orphelin), `./@@HARNESS@@/loop.sh --stop` le dit et lève le verrou.
 - Vérifier après coup que `@@HARNESS@@/.lock` a disparu. S'il reste alors que le PID est mort : `./@@HARNESS@@/loop.sh --stop` une seconde fois le lève.
 
 ## 3. Récupérer le travail du tour interrompu

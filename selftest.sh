@@ -586,7 +586,7 @@ if [ "$FILTER" = "" ] || case "adaptateur-codex" in *"$FILTER"*) true ;; *) fals
     run_loop "$d" "complete"; got=$?
   av="$d/harness/logs/.fake-argv"; x=""
   [ "$got" -eq 0 ] || x="$x code=$got"
-  grep -qx 'exec' "$av" 2>/dev/null || x="$x exec-absent"
+  [ "$(grep -cx 'exec' "$av" 2>/dev/null)" = 1 ] || x="$x exec-absent-ou-duplique"
   grep -qx -- '--json' "$av" 2>/dev/null || x="$x json-absent"
   grep -qx 'workspace-write' "$av" 2>/dev/null || x="$x sandbox-absent"
   grep -qx 'approval_policy="never"' "$av" 2>/dev/null || x="$x approbation-non-bornee"
@@ -601,6 +601,20 @@ if [ "$FILTER" = "" ] || case "adaptateur-codex" in *"$FILTER"*) true ;; *) fals
 fi
 ENV="AGENT_PROVIDER=codex FAKE_STREAM_PROVIDER=codex FAIL_MAX=1" \
 expect "echec-terminal-codex" 7 "reported-failure" "agent en erreur"
+if [ "$FILTER" = "" ] || case "identifiant-sous-tache" in *"$FILTER"*) true ;; *) false ;; esac; then
+  for provider in claude codex; do
+    d="$(setup "identifiant-sous-tache-$provider")"
+    printf '# TODO\n\n- [ ] **[T16.1]** sous-tâche\n' > "$d/harness/TODO.md"
+    git -C "$d" add harness/TODO.md
+    git -C "$d" commit -qm 'banc : sous-tâche'
+    ENV="AGENT_PROVIDER=$provider FAKE_STREAM_PROVIDER=$provider" MT=1 run_loop "$d" "complete"; got=$?
+    if [ "$got" -eq 0 ] && grep -q 'task=T16\.1' "$d/harness/logs/turns.tsv"; then
+      ok "identifiant-sous-tache-$provider (attribution T16.1)"
+    else
+      ko "identifiant-sous-tache-$provider (code=$got, attribution absente)"
+    fi
+  done
+fi
 ENV="AGENT_PROVIDER=codex FAKE_STREAM_PROVIDER=codex MAX_TOKENS=500" \
 expect "plafond-de-jetons-codex" 13 "costly" "plafond de jetons atteint"
 ENV="MAX_TOKENS=500" \
@@ -1594,6 +1608,8 @@ if [ "$FILTER" = "" ]; then
   fi
 fi
 
+[ ! -f "$HERE/regression-tests.sh" ] || . "$HERE/regression-tests.sh"
+
 # ── Le tableau de bord ── il lit cinq formats produits par le moteur : c'est un
 # contrat, et quand le moteur change une phrase le front devient muet SANS
 # erreur. `monitor-test.js` éprouve cette logique sans navigateur.
@@ -1611,6 +1627,14 @@ if [ "$FILTER" = "" ] || case "monitor" in *"$FILTER"*) true ;; *) false ;; esac
 fi
 
 echo
+if [ "$FILTER" = "" ] || case "monitor-server" in *"$FILTER"*) true ;; *) false ;; esac; then
+  if python3 -c 'import http.server' >/dev/null 2>&1; then server_python=python3; else server_python=python; fi
+  if out="$("$server_python" "$HERE/monitor-server-test.py" 2>&1)"; then
+    ok "monitor-server (ports réservés, pause, logs silencieux)"
+  else
+    ko "monitor-server"; printf '%s\n' "$out"
+  fi
+fi
 printf '▶ %d réussi(s), %d échec(s)' "$PASS" "$FAIL"
 [ "$SKIP" -gt 0 ] && printf ', %d filtré(s)' "$SKIP"
 echo

@@ -19,6 +19,11 @@
 
 set -uo pipefail
 
+if [ "${1:-}" = auth ] || [ "${1:-}" = login ]; then
+  [ "${2:-}" = --help ] && { echo 'status'; exit 0; }
+  [ "${2:-}" = status ] && exit "${FAKE_AUTH_STATUS:-0}"
+fi
+
 # Le préflight Codex vérifie l'existence du sous-commande `exec`. Cette sonde ne
 # doit consommer ni scénario ni quota du faux agent.
 if [ "${1:-}" = exec ] && [ "${2:-}" = --help ]; then
@@ -140,6 +145,26 @@ fi
 [ "$resumed" -eq 1 ] && text "reprise de session (faux agent)"
 
 case "$scenario" in
+  metadata-only)
+    progress "T$n"
+    result success false 0.10 ;;
+  parent-ready|parent-delete)
+    echo "# travail vérifié $n" >> src/app.sh
+    tick_all; progress "T1"
+    echo COMPLETE > harness/status.txt
+    [ "$scenario" != parent-delete ] || rm -f tests/test_notes.sh
+    result success false 0.10 ;;
+  rescue-repeat|infra-denied)
+    echo "travail non commité $n" >> NOTES.md
+    tick_one
+    if [ "$scenario" = infra-denied ]; then
+      if [ "$FAKE_STREAM_PROVIDER" = codex ]; then
+        emit '{"type":"item.completed","item":{"id":"denied","type":"command_execution","command":"git add -A","status":"failed","exit_code":128,"aggregated_output":"fatal: .git/worktrees/example/index.lock: Permission denied"}}'
+      else
+        emit '{"type":"user","message":{"content":[{"type":"tool_result","is_error":true,"content":"fatal: .git/worktrees/example/index.lock: Permission denied"}]}}'
+      fi
+    fi
+    result success false 0.10 ;;
   # ── Le tour nominal : du code, un test neuf, la case cochée, un commit ──
   commit-test)
     tool Edit src/app.sh

@@ -124,7 +124,7 @@ write_manifest() {   # $1 = destination, $2 = version exportée
 # plutôt qu'une exclusion : une exclusion oublie le fichier qu'on vient
 # d'ajouter et laisse fuir une campagne ; une inclusion ne livre au pire qu'un
 # kit incomplet, et `loop.sh` le dit à la première seconde.
-ENGINE_FILES="loop.sh digest.py init.sh lint.sh fake-agent.sh selftest.sh monitor-test.js harness-monitor.html README.md PORTAGE.md VERSION .gitattributes"
+ENGINE_FILES="loop.sh digest.py init.sh lint.sh fake-agent.sh selftest.sh regression-tests.sh monitor-test.js monitor-server.py monitor-server-test.py harness-monitor.html README.md PORTAGE.md VERSION .gitattributes"
 ENGINE_DIRS="templates ci assets"
 # Jamais exportés : ils appartiennent à la CAMPAGNE du projet d'origine. Un kit
 # qui les embarque fait échouer le préflight du projet d'accueil sur un fichier
@@ -576,7 +576,7 @@ PROJECT_NAME="\${PROJECT_NAME:-$PROJECT}"
 #   AGENT_BIN=claude AGENT_PROVIDER=claude ./$H/loop.sh
 #   AGENT_BIN=codex  AGENT_PROVIDER=codex  ./$H/loop.sh
 # Les options et les flux JSONL étant différents, loop.sh passe toujours par
-# l'adaptateur correspondant ; ne pas ajouter ici des drapeaux propres au CLI.
+# l'adaptateur correspondant ; les arguments supplémentaires vont dans les tableaux ci-dessous.
 AGENT_BIN="\${AGENT_BIN:-claude}"
 AGENT_PROVIDER="\${AGENT_PROVIDER:-auto}"
 # Topologie de collaboration. \`solo\` reste compatible avec une machine qui n'a
@@ -587,6 +587,25 @@ CLAUDE_BIN="\${CLAUDE_BIN:-claude}"
 CODEX_BIN="\${CODEX_BIN:-codex}"
 CLAUDE_REVIEW_MODEL="\${CLAUDE_REVIEW_MODEL:-}"
 CODEX_REVIEW_MODEL="\${CODEX_REVIEW_MODEL:-}"
+
+# Commit par le parent pour Codex, par l'agent pour Claude ; surcharge explicite possible.
+COMMIT_MODE="\${COMMIT_MODE:-auto}"
+RESCUE_MAX="\${RESCUE_MAX:-3}"
+INFRA_FAILURE_MAX="\${INFRA_FAILURE_MAX:-3}"
+RESCUE_LOG_MODE="\${RESCUE_LOG_MODE:-commits}"
+MAX_WALL_MINUTES="\${MAX_WALL_MINUTES:-120}"
+ALLOW_UNLIMITED="\${ALLOW_UNLIMITED:-0}"
+CONTEXT_POLICY="\${CONTEXT_POLICY:-warn}"
+PROVIDER_PREFLIGHT="\${PROVIDER_PREFLIGHT:-auto}"
+AGENT_PREFLIGHT_CMD="\${AGENT_PREFLIGHT_CMD:-}"
+REVIEW_PREFLIGHT_CMD="\${REVIEW_PREFLIGHT_CMD:-}"
+# Tableaux Bash : chaque élément reste un argument, même avec des espaces.
+CODEX_EXTRA_ARGS=()
+CODEX_REVIEW_EXTRA_ARGS=()
+CODEX_WRITABLE_DIRS=()
+CODEX_DISABLED_MCP_SERVERS=()
+CLAUDE_EXTRA_ARGS=()
+CLAUDE_REVIEW_EXTRA_ARGS=()
 
 # Modèle de l'agent de tour. VIDE = le défaut du CLI, c'est-à-dire un choix que
 # personne n'a fait : c'est pourtant le premier levier de coût de la campagne —
@@ -712,10 +731,13 @@ EOF
 fi
 
 # ── Campagne : jamais écrasée sans --force (elle contient du travail) ──
+sed_replacement() { printf '%s' "$1" | sed 's/[\\&|]/\\&/g'; }
 subst() {   # $1 = gabarit, $2 = destination
   if [ -f "$2" ] && [ "$FORCE" -eq 0 ]; then note "· $2 existe déjà — conservé"; return; fi
-  sed -e "s|@@PROJECT@@|$PROJECT|g" -e "s|@@HARNESS@@|$H|g" -e "s|@@CAMPAIGN@@|$CAMPAIGN|g" \
-      -e "s|@@NTESTS@@|à mesurer (\`./$H/loop.sh --check\`)|g" "$1" > "$2"
+  sed -e "s|@@PROJECT@@|$(sed_replacement "$PROJECT")|g" \
+      -e "s|@@HARNESS@@|$(sed_replacement "$H")|g" \
+      -e "s|@@CAMPAIGN@@|$(sed_replacement "$CAMPAIGN")|g" \
+      -e "s|@@NTESTS@@|$(sed_replacement "à mesurer (\`./$H/loop.sh --check\`)")|g" "$1" > "$2" || die "substitution impossible : $2"
   note "✔ $2 écrit"
 }
 for f in prompt.md SPEC.md TODO.md PROGRESS.md DECISIONS.md BUGS.md CLAUDE.md; do
@@ -740,7 +762,7 @@ if [ -d "$HERE/templates/commands" ]; then
     [ -f "$f" ] || continue
     dest=".claude/commands/$(basename "$f")"
     if [ -f "$dest" ] && [ "$FORCE" -eq 0 ]; then note "· $dest existe déjà — conservé"; continue; fi
-    sed -e "s|@@HARNESS@@|$H|g" "$f" > "$dest"
+    sed -e "s|@@HARNESS@@|$(sed_replacement "$H")|g" "$f" > "$dest" || die "substitution impossible : $dest"
   done
   note "✔ commandes installées dans .claude/commands/ (/start-harness-loop, /harness-status…)"
 fi
