@@ -617,7 +617,7 @@ if [ "$FILTER" = "" ] || case "identifiant-sous-tache" in *"$FILTER"*) true ;; *
 fi
 ENV="AGENT_PROVIDER=codex FAKE_STREAM_PROVIDER=codex MAX_TOKENS=500" \
 expect "plafond-de-jetons-codex" 13 "costly" "plafond de jetons atteint"
-ENV="MAX_TOKENS=500" \
+ENV="MAX_TOKENS=500 FAKE_OMIT_USAGE=1" \
 expect "plafond-de-jetons-indisponible" 13 "costly" "aucune mesure de jetons"
 ENV="MAX_WALL_MINUTES=0.0001" \
 expect "plafond-de-duree" 14 "costly" "durée maximale de session atteinte"
@@ -907,6 +907,8 @@ if [ "$FILTER" = "" ] || case "examen" in *"$FILTER"*) true ;; *) false ;; esac;
   x=""
   [ -f "$EXAMEN_DIR/rapport-de-test.txt" ] || x="$x fichier-non-suivi-supprime"
   grep -q 'NON SUIVIS subsistent' "$EXAMEN_DIR.out" || x="$x subsistance-non-signalee"
+  [ "$EXAMEN_RC" -eq 17 ] || x="$x arret-integrite-absent"
+  [ -f "$EXAMEN_DIR/harness/logs/review-integrity.block" ] || x="$x reprise-non-bloquee"
   [ -z "$x" ] && ok "examen-ne-detruit-pas (fichier non suivi signalé, jamais supprimé)" \
               || ko "examen-ne-detruit-pas :$x"
 

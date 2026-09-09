@@ -4,11 +4,56 @@ import argparse
 import functools
 import json
 import os
+import re
 from pathlib import Path
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 
 class MonitorHandler(SimpleHTTPRequestHandler):
+    def send_head(self):
+        self.range_remaining = None
+        requested = self.headers.get("Range", "")
+        # A single byte range is enough for append-only logs. Other forms
+        # keep the standard full-response behavior (including directories).
+        match = re.fullmatch(r"bytes=(\d+)-(\d*)", requested)
+        path = Path(self.translate_path(self.path))
+        if not match or not path.is_file():
+            return super().send_head()
+        try:
+            stream = path.open("rb")
+        except OSError:
+            return super().send_head()
+        size = os.fstat(stream.fileno()).st_size
+        start = int(match[1])
+        end = min(int(match[2]), size - 1) if match[2] else size - 1
+        if start >= size or end < start:
+            stream.close()
+            self.send_response(416)
+            self.send_header("Content-Range", "bytes */{}".format(size))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return None
+        stream.seek(start)
+        self.range_remaining = end - start + 1
+        self.send_response(206)
+        self.send_header("Content-Type", self.guess_type(str(path)))
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Range", "bytes {}-{}/{}".format(start, end, size))
+        self.send_header("Content-Length", str(self.range_remaining))
+        self.end_headers()
+        return stream
+
+    def copyfile(self, source, outputfile):
+        if self.range_remaining is None:
+            return super().copyfile(source, outputfile)
+        remaining = self.range_remaining
+        while remaining:
+            block = source.read(min(65536, remaining))
+            if not block:
+                break
+            outputfile.write(block)
+            remaining -= len(block)
+
     def log_message(self, fmt, *args):
         # Les 200/304/404 attendus du polling ne remplissent pas le disque.
         if len(args) > 1 and str(args[1]).isdigit() and int(args[1]) >= 500:

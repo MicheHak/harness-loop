@@ -1,5 +1,52 @@
 # Le harness — une boucle d'agent autonome, portable
 
+## Durcissement de la version 1.16.0
+
+Les reviews ne valident désormais que la réponse finale d'un appel réussi.
+Une formule `AUDIT_VERDICT` dans une sortie d'outil, un flux interrompu ou un
+processus en erreur ne vaut plus CLEAN. Si un examen de correction devient
+indisponible, le dernier rapport exploitable est conservé intégralement dans
+`BUGS.md`, puis commité ; un refus de commit conserve le rapport actif.
+
+Les plafonds de coût et de jetons sont contrôlés avant **chaque nouvel appel**,
+y compris une reprise ou le second reviewer. Une mesure de jetons manquante
+empêche un nouvel appel quand `MAX_TOKENS` est actif. Le travail déjà produit
+reste vérifié et sauvegardé si possible. Un appel déjà engagé peut dépasser le
+plafond : il ne s'agit pas d'une limite de facturation imposée au fournisseur.
+
+| Réglage | Défaut | Portée |
+|---|---|---|
+| `TURN_TIMEOUT` | 1800 s | Un appel modèle, réduit au temps de session restant |
+| `VERIFY_TIMEOUT` | 1800 s | Une exécution de tests, découverte ou hook de vérification |
+| `PREFLIGHT_TIMEOUT` | 30 s | Une sonde CLI/authentification ou commande STOP_APP |
+
+Ces délais doivent être strictement positifs. `timeout`/`gtimeout` est utilisé
+avec arrêt forcé après deux secondes de grâce ; sans cet outil, un watchdog
+Bash interrompt l'arbre de processus à l'échéance. La vérification et la
+sauvegarde peuvent dépasser la durée de session, chacune restant bornée.
+
+Le prompt Claude passe par stdin avec une courte instruction en argument,
+selon le [contrat CLI documenté](https://code.claude.com/docs/en/cli-usage).
+Le diff reste limité par `AUDIT_DIFF_MAX` pour contenir le contexte, et les
+consignes renvoient au rapport complet si l'extrait est insuffisant.
+`CONTEXT_POLICY=fail` contrôle aussi la consigne réellement préparée avant
+appel. `CONTEXT_FILES=('doc avec espaces.md')` ajoute des lectures obligatoires
+au capteur ; les fichiers AGENTS sont pris en compte. Ce capteur en octets
+reste une estimation du parcours de lecture, pas de la fenêtre du modèle.
+
+Un reviewer qui change HEAD, la branche, l'index ou crée des fichiers non
+ignorés provoque un arrêt **17**, avec état conservé dans
+`logs/review-integrity.block`. Inspecter le dépôt, résoudre les modifications,
+puis retirer ce marqueur pour reprendre. Le sauvetage automatique est bloqué
+tant qu'il existe. Des modifications suivies non indexées sont restaurées
+comme auparavant, mais invalident le verdict de cet examen. Les sorties de
+tests habituelles doivent être ignorées par Git dans le projet.
+
+Le monitor ne télécharge plus le JSONL entier à chaque poll : le serveur gère
+les plages d'octets 206/416. Les tâches sont contrôlées aussi par leurs
+identifiants : remplacer une tâche par une autre à nombre de cases constant
+est refusé. Aucune nouvelle dépendance n'est requise.
+
 Version 1.15.0 : le monitor distingue les diagnostics stderr d'un échec de
 tour, suit les audits suffixés Claude/Codex et affiche les outils Codex dès
 leur démarrage. Les identifiants de sous-tâches (`T16.1`) sont reconnus dans
@@ -501,9 +548,9 @@ Après chaque tour vérifié, la boucle lance donc un **second agent** :
   `--dangerously-skip-permissions`), et la boucle **vérifie l'arbre après coup** :
   sans ce contrôle, le sauvetage du tour suivant commiterait le travail de
   l'examinateur sous le nom du rédacteur. Elle **rend** les modifications
-  suivies, et se contente de **signaler** les fichiers non suivis : l'examen a
-  le droit de rejouer la suite de tests, et une suite laisse souvent derrière
-  elle des sorties de build qu'un `git clean` emporterait avec le reste ;
+  suivies non indexées et invalide cet avis. Une mutation de Git ou des fichiers
+  non suivis provoquent un arrêt 17 ; aucun fichier n'est supprimé. Les sorties
+  habituelles de la suite doivent être ignorées par Git ;
 - **sur quatre questions** : la tâche annoncée est-elle faite (rien en moins,
   rien en trop) ; le test prouve-t-il quelque chose ; le code est-il juste ;
   y a-t-il triche. Le style, le nommage et les améliorations possibles ne sont
@@ -511,9 +558,9 @@ Après chaque tour vérifié, la boucle lance donc un **second agent** :
   repayer un tour entier pour une virgule.
 
 Il termine par `AUDIT_VERDICT: CLEAN` ou `AUDIT_VERDICT: RETOUCHES <n>` suivi de
-la liste. Le verdict est cherché dans le flux brut (il y figure deux fois, et
-cela marche sans python) ; le rapport, lui, est extrait intact par
-`digest.py --reponse`.
+la liste. `digest.py --audit-verdict` ne lit le verdict que dans une réponse
+terminale réussie ; le processus doit aussi sortir sans erreur. Le rapport
+est extrait intact par `digest.py --reponse`.
 
 **L'assèchement.** Des retouches ⇒ le rapport devient la consigne du tour
 suivant, qui ne prend **aucune nouvelle case** : la case reste cochée, c'est son
@@ -551,7 +598,7 @@ tickets qui n'y sont pas passés du premier coup.
 | `AUDIT_MODEL` | vide | le modèle de l'examinateur. **À prendre différent de `MODEL`** |
 | `AUDIT_MAX_ROUNDS` | `3` | tours d'assèchement par tâche avant de consigner le reste |
 | `AUDIT_MAX_TURNS` | `30` | plafond d'appels d'outils de l'examen |
-| `AUDIT_DIFF_MAX` | `16000` | octets de diff injectés ; au-delà, il va lire les fichiers. **Ne pas monter au-delà de ~25 000** : la consigne part en argument de ligne de commande, que Windows borne à ~32 000 caractères |
+| `AUDIT_DIFF_MAX` | `16000` | octets de diff ou de rapport injectés par extrait ; au-delà, il va lire les fichiers. La consigne passe par stdin. |
 | `AUDIT_DISALLOWED(_PATTERNS)` | écriture | ce qui lui est refusé, **en plus** de la denylist du projet |
 
 Une panne de l'examinateur (aucun verdict lisible) n'arrête rien : c'est un

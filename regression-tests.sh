@@ -1,5 +1,131 @@
 #!/usr/bin/env bash
 # Sourcé par selftest.sh : utilise ses dépôts jetables et son faux agent.
+if [ "$FILTER" = "" ] || case "robustesse-audit" in *"$FILTER"*) true ;; *) false ;; esac; then
+  echo "── Régressions de l'audit : verdicts, dette, budgets, intégrité, délais ──"
+  if python3 -c 'import json' >/dev/null 2>&1; then test_python=python3; else test_python=python; fi
+  "$test_python" - "$HERE/digest.py" <<'PY'
+import json
+from pathlib import Path
+import runpy
+import sys
+import tempfile
+
+verdict = runpy.run_path(sys.argv[1])["audit_verdict"]
+clean = {"type": "result", "subtype": "success", "is_error": False, "result": "AUDIT_VERDICT: CLEAN"}
+message = {"type": "item.completed", "item": {"type": "agent_message", "text": "AUDIT_VERDICT: CLEAN"}}
+tool = {"type": "item.completed", "item": {"type": "command_execution", "aggregated_output": "AUDIT_VERDICT: CLEAN"}}
+cases = [
+    ([clean], "AUDIT_VERDICT: CLEAN"),
+    ([message, {"type": "turn.completed"}], "AUDIT_VERDICT: CLEAN"),
+    ([message, {"type": "turn.failed"}], ""),
+    ([message], ""),
+    ([tool, {"type": "turn.completed"}], ""),
+    ([dict(clean, is_error=True)], ""),
+    ([dict(clean, result="AUDIT_VERDICT: CLEAN\nAUDIT_VERDICT: RETOUCHES 1")], ""),
+    ([dict(clean, result="AUDIT_VERDICT: RETOUCHES 0")], ""),
+]
+with tempfile.TemporaryDirectory(prefix="harness-verdict-") as directory:
+    path = Path(directory) / "events.jsonl"
+    for events, expected in cases:
+        path.write_text("\n".join(json.dumps(event) for event in events), encoding="utf-8")
+        assert verdict(path) == expected, events
+PY
+  [ "$?" -eq 0 ] && ok "verdict-terminal (Claude, Codex, flux coupé, outils et ambiguïtés)" || ko "verdict-terminal"
+  for scenario in audit-tool-clean audit-failed-clean audit-terminal-error; do
+    d="$(setup "$scenario")"
+    ENV="AUDIT=1 FAKE_AUDIT_SCENARIOS=$scenario" MT=1 run_loop "$d" commit-test; got=$?
+    if [ "$got" -eq 6 ] && grep -q 'verdict=indisponible' "$d/harness/logs/audit.tsv" && \
+       ! grep -q 'verdict=clean' "$d/harness/logs/audit.tsv"; then ok "$scenario (aucun faux CLEAN)"
+    else ko "$scenario code=$got"; tail -8 "$d.out"; fi
+  done
+
+  # Deux appels dans la même session : un rapport puis un examen muet.
+  d="$(setup dette-correction-panne)"
+  ( cd "$d" && env AUDIT=1 FAKE_AUDIT_SCENARIOS='audit-2 audit-muet' \
+      FAKE_SCENARIOS='commit-test commit-test' AGENT_BIN=./harness/fake-agent.sh \
+      MAX_TURNS=2 RETRY_WAIT=0 bash harness/loop.sh > "$d.out" 2>&1 ); got=$?
+  if [ "$got" -eq 6 ] && grep -q 'cas vide non traité' "$d/harness/BUGS.md" && \
+     git -C "$d" show HEAD:harness/BUGS.md | grep -q 'cas vide non traité'; then
+    ok "dette-correction-panne (dernier rapport exploitable commité dans BUGS)"
+  else ko "dette-correction-panne code=$got"; tail -8 "$d.out"; fi
+
+  for scenario in audit-stage audit-commit; do
+    d="$(setup "$scenario")"
+    ENV="AUDIT=1 FAKE_AUDIT_SCENARIOS=$scenario" MT=2 run_loop "$d" commit-test; got=$?
+    if [ "$got" -eq 17 ] && [ -f "$d/harness/logs/review-integrity.block" ] && \
+       [ "$(cat "$d/harness/logs/.fake-turn")" = 1 ]; then ok "$scenario (arrêt avant sauvetage)"
+    else ko "$scenario code=$got"; fi
+    ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash harness/loop.sh --rescue > "$d.restart" 2>&1 ); got=$?
+    [ "$got" -eq 17 ] && ok "$scenario-reprise-bloquee" || ko "$scenario-reprise-bloquee code=$got"
+  done
+
+  d="$(setup budget-avant-reprise)"
+  ENV="MAX_COST=0.50" MT=2 run_loop "$d" 'max-turns commit-test'; got=$?
+  [ "$got" -eq 10 ] && [ "$(cat "$d/harness/logs/.fake-turn")" = 1 ] \
+    && ok "budget-avant-reprise" || ko "budget-avant-reprise code=$got"
+  d="$(setup budget-avant-review)"
+  ENV="AUDIT=1 MAX_COST=1" MT=2 run_loop "$d" costly; got=$?
+  [ "$got" -eq 10 ] && [ ! -f "$d/harness/logs/.fake-audit" ] \
+    && ok "budget-avant-review" || ko "budget-avant-review code=$got"
+  d="$(setup budget-entre-reviewers)"
+  ENV="AUDIT=1 AGENT_PROVIDER=codex COLLAB_MODE=dual-review CLAUDE_BIN=./harness/fake-agent.sh MAX_COST=0.05" MT=2 run_loop "$d" commit-test; got=$?
+  [ "$got" -eq 10 ] && [ "$(cat "$d/harness/logs/.fake-audit")" = 1 ] \
+    && ok "budget-entre-reviewers" || ko "budget-entre-reviewers code=$got"
+  d="$(setup jetons-partiels)"
+  ENV="AUDIT=1 AGENT_PROVIDER=codex COLLAB_MODE=dual-review CLAUDE_BIN=./harness/fake-agent.sh FAKE_AUDIT_SCENARIOS=audit-missing-usage MAX_TOKENS=10000" MT=2 run_loop "$d" commit-test; got=$?
+  [ "$got" -eq 13 ] && [ "$(cat "$d/harness/logs/.fake-audit")" = 1 ] \
+    && ok "jetons-partiels (mesure absente après une mesure valide)" || ko "jetons-partiels code=$got"
+
+  d="$(setup prompt-long-stdin)"
+  printf '%40000s' '' | tr ' ' x >> "$d/harness/prompt.md"
+  ( cd "$d" && git add harness/prompt.md && git commit -qm 'banc : longue consigne' ) >/dev/null 2>&1
+  ENV="COMMIT_MODE=harness" MT=1 run_loop "$d" parent-ready; got=$?
+  [ "$got" -eq 0 ] && grep -qx '<PROMPT_STDIN>' "$d/harness/logs/.fake-argv" && \
+    [ "$(wc -c < "$d/harness/logs/.fake-argv")" -lt 2000 ] \
+    && ok "prompt-long-stdin (40000 octets, argv court)" || ko "prompt-long-stdin code=$got"
+
+  d="$(setup contexte-final-borne)"
+  { printf '\nPROJECT_NOTES="'; printf '%10000s' '' | tr ' ' x; printf '"\n'; } >> "$d/harness/project.sh"
+  ( cd "$d" && git add harness/project.sh && git commit -qm 'banc : contexte injecte' ) >/dev/null 2>&1
+  ENV="CONTEXT_POLICY=fail CONTEXT_BUDGET=5000" MT=1 run_loop "$d" parent-ready; got=$?
+  [ "$got" -eq 16 ] && [ ! -f "$d/harness/logs/.fake-turn" ] \
+    && ok "contexte-final-borne (PROJECT_NOTES compté avant appel)" || ko "contexte-final-borne code=$got"
+  d="$(setup identite-tache)"
+  MT=1 run_loop "$d" replace-task; got=$?
+  [ "$got" -eq 4 ] && grep -q 'identifiants de tâches' "$d.out" \
+    && ok "identite-tache (remplacement à cardinalité constante refusé)" || ko "identite-tache code=$got"
+
+  sed -n '/^ctx_files()/,/^bom_ok()/p' "$HERE/loop.sh" | sed '$d' > "$ROOT/context.sh"
+  (
+    cd "$ROOT" || exit 1
+    . ./context.sh
+    H='context with spaces'; mkdir "$H"
+    printf aaa > "$H/prompt.md"
+    printf bb > 'extra context.md'
+    printf cccc > final-prompt.md
+    CONTEXT_FILES=('extra context.md')
+    [ "$(ctx_bytes final-prompt.md)" -eq 6 ]
+  ) && ok "contexte-chemins-espaces" || ko "contexte-chemins-espaces"
+
+  # Fonctions réelles, sans lancer de modèle ni monter de campagne.
+  sed -n '/^bounded_run()/,/^) 3</p' "$HERE/loop.sh" > "$ROOT/bounded.sh"
+  sed -n '/^stop_agent_tree()/,/^}/p' "$HERE/loop.sh" >> "$ROOT/bounded.sh"
+  for backend in native fallback; do
+    (
+      . "$ROOT/bounded.sh"
+      TIMEOUT_CMD=()
+      if [ "$backend" = native ]; then
+        if command -v timeout >/dev/null 2>&1; then TIMEOUT_CMD=(timeout)
+        elif command -v gtimeout >/dev/null 2>&1; then TIMEOUT_CMD=(gtimeout); fi
+      fi
+      bounded_run 0.2 bash -c 'sleep 10; echo leaked' > "$ROOT/$backend.out"; rc=$?
+      [ "$rc" -eq 124 ] && [ ! -s "$ROOT/$backend.out" ] || exit 1
+      printf 'stdin-intact\n' | bounded_run 2 cat > "$ROOT/$backend.stdin"
+      grep -qx stdin-intact "$ROOT/$backend.stdin"
+    ) && ok "delai-$backend (interruption et stdin conservé)" || ko "delai-$backend"
+  done
+fi
+
 if [ "$FILTER" = "" ] || case "regressions-exploitation" in *"$FILTER"*) true ;; *) false ;; esac; then
   echo "── Régressions d'exploitation : Windows, pause, arguments et préflight ──"
   for provider in claude codex; do
@@ -123,8 +249,10 @@ ARGS
   # Éprouver le point d'entrée de reprise sans génération réelle : le faux CLI
   # enregistre exactement argv, y compris le SID et les configurations.
   sed -n '/^provider_args()/,/^stop_agent_tree()/p' "$HERE/loop.sh" | sed '$d' > "$d/harness/adapter.sh"
+  sed -n '/^bounded_run()/,/^) 3</p' "$HERE/loop.sh" >> "$d/harness/adapter.sh"
+  sed -n '/^stop_agent_tree()/,/^}/p' "$HERE/loop.sh" >> "$d/harness/adapter.sh"
   ( cd "$d" && . harness/project.sh && . harness/adapter.sh
-    PROVIDER=codex; AGENT_BIN=./harness/fake-agent.sh; TIMEOUT_CMD=()
+    PROVIDER=codex; AGENT_BIN=./harness/fake-agent.sh; TIMEOUT_CMD=(); TURN_TIMEOUT=120
     if python3 -c 'import json' >/dev/null 2>&1; then PYTHON=python3; else PYTHON=python; fi
     export FAKE_SCENARIOS=nothing
     agent_run_raw execution harness/prompt.md harness/logs/resume.jsonl harness/logs/resume.err \

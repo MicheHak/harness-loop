@@ -107,10 +107,52 @@ def infrastructure_signature(path, err_path=None):
     return ""
 
 
+def audit_verdict(path):
+    """Only a successful terminal response can certify a review."""
+    terminal = None
+    last = ""
+    with open(path, encoding="utf-8", errors="replace") as stream:
+        for raw in stream:
+            try:
+                event = json.loads(raw)
+            except ValueError:
+                continue
+            kind = event.get("type")
+            if kind == "turn.started":
+                terminal, last = None, ""
+            elif kind == "item.completed":
+                item = event.get("item") or {}
+                if item.get("type") == "agent_message":
+                    last = item.get("text") or ""
+            elif kind in ("result", "turn.completed", "turn.failed"):
+                terminal = event
+    if not terminal:
+        return ""
+    if terminal["type"] == "result":
+        if terminal.get("subtype") != "success" or terminal.get("is_error") is not False:
+            return ""
+        last = terminal.get("result") or ""
+    elif terminal["type"] != "turn.completed":
+        return ""
+    verdicts = re.findall(r"^AUDIT_VERDICT: (CLEAN|RETOUCHES [1-9][0-9]*)\s*$", last, re.M)
+    return "AUDIT_VERDICT: " + verdicts[0] if len(verdicts) == 1 else ""
+
+
 def main():
     if len(sys.argv) < 2:
         print("usage: digest.py <turn-N.jsonl> [turn-N.err]", file=sys.stderr)
         return 2
+    if sys.argv[1] == "--audit-verdict":
+        if len(sys.argv) != 3:
+            return 2
+        try:
+            verdict = audit_verdict(sys.argv[2])
+        except (OSError, TypeError, AttributeError):
+            return 1
+        if not verdict:
+            return 1
+        print(verdict)
+        return 0
     if sys.argv[1] == "--infra":
         if len(sys.argv) < 3:
             return 2

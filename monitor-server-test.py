@@ -8,7 +8,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
 
@@ -49,6 +49,31 @@ class MonitorServerTest(unittest.TestCase):
                 other_state = json.load(urlopen(other_endpoint, timeout=5))
                 self.assertFalse(other_state["locked"] or other_state["pausing"])
                 self.assertNotEqual(state["port"], other_state["port"])
+                log = projects[0] / "logs/large.jsonl"
+                log.write_bytes(b"a" * 10000)
+                log_url = urls[0].replace("harness-monitor.html", "logs/large.jsonl")
+                with urlopen(Request(log_url, headers={"Range": "bytes=9900-"}), timeout=5) as response:
+                    self.assertEqual(response.status, 206)
+                    self.assertEqual(response.headers["Content-Range"], "bytes 9900-9999/10000")
+                    self.assertEqual(response.read(), b"a" * 100)
+                with log.open("ab") as stream:
+                    stream.write(b"new")
+                with urlopen(Request(log_url, headers={"Range": "bytes=10000-"}), timeout=5) as response:
+                    self.assertEqual(response.read(), b"new")
+                for content, offset in [(b"short", 10003), (b"", 0)]:
+                    log.write_bytes(content)
+                    with self.assertRaises(HTTPError) as caught:
+                        urlopen(Request(log_url, headers={"Range": "bytes={}-".format(offset)}), timeout=5)
+                    self.assertEqual(caught.exception.code, 416)
+                    self.assertEqual(caught.exception.headers["Content-Range"], "bytes */{}".format(len(content)))
+                    caught.exception.close()
+                log.write_bytes(b"0123456789")
+                with urlopen(Request(log_url, headers={"Range": "bytes=2-4"}), timeout=5) as response:
+                    self.assertEqual(response.read(), b"234")
+                with urlopen(Request(log_url, headers={"Range": "bytes=2-4"}, method="HEAD"), timeout=5) as response:
+                    self.assertEqual(response.status, 206)
+                    self.assertEqual(response.headers["Content-Length"], "3")
+                    self.assertEqual(response.read(), b"")
                 try:
                     urlopen(urls[0].replace("harness-monitor.html", "absent"), timeout=5)
                     self.fail("une ressource absente doit répondre 404")
