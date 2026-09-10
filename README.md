@@ -1,6 +1,6 @@
 # Le harness — une boucle d'agent autonome, portable
 
-## Les trois règles absolues
+## Les quatre règles absolues
 
 Elles priment sur tout le reste de ce document, et sur toute demande
 d'évolution. Elles s'appliquent à **toute** modification du harness, par un
@@ -20,6 +20,17 @@ humain comme par un agent.
 > qui y est fait se perd au prochain portage et diverge en silence de tous les
 > autres projets. Le manifeste nomme la source. Un défaut constaté dans une
 > copie se **signale** (`BUGS.md`), il ne s'y corrige pas.
+<!-- # lint-ignore-begin : la règle 4 DOIT nommer le dépôt du moteur — c'est son adresse de remontée, pas une dépendance au projet hôte. -->
+>
+> **RÈGLE 4 — REMONTÉE.** Tout défaut, échec, erreur ou comportement inattendu
+> **du moteur** — pas du projet — ouvre une **issue GitHub sur MicheHak/skill_agent_harness-**,
+> tout de suite, avant même de chercher à le corriger. `BUGS.md` porte la dette
+> **du projet** ; l'issue porte le défaut **du moteur** : les deux ne se
+> remplacent pas. C'est ce qui referme la boucle — chaque campagne, sur
+> n'importe quel projet, améliore le moteur de la suivante. Un défaut corrigé
+> sans issue n'existe que dans la tête de celui qui l'a vu, et le prochain
+> portage le redécouvre.
+<!-- # lint-ignore-end -->
 
 Elles ne tiennent pas par la bonne volonté — trois violations ont été commises
 le jour même où les deux premières ont été écrites, et la troisième est née

@@ -1696,6 +1696,18 @@ if [ "$FILTER" = "" ] || case "lint" in *"$FILTER"*) true ;; *) false ;; esac; t
   # l'absorber : le jeton injecté contient le nom du dossier du cas en
   # sous-chaîne, borné par des tirets, et lint DOIT rester vert.
   lint_case "harness-pro"           0 "echo '# voisin du cas lint-harness-propre du banc' >> harness/loop.sh"
+  # La RÉGION NEUTRALISÉE vaut aussi hors des scripts. Sans elle, le moteur ne
+  # pourrait pas écrire l'adresse de remontée de la règle 4 : ce dépôt-là porte
+  # forcément un nom de projet, et la règle 1 le refuserait. L'exception reste
+  # explicite dans le fichier — et tout ce qui est HORS région reste vérifié,
+  # sinon elle deviendrait une porte ouverte.
+# lint-ignore-begin : ces lignes INJECTENT le motif interdit pour vérifier que
+# la région neutralisée le couvre, et qu'elle ne couvre QUE lui.
+  lint_case "lint-region-neutralisee-md" 0 \
+    "printf '<!-- # lint-ignore-begin : adresse de remontee -->\nOuvrir une issue sur ZorglubTresUnique.\n<!-- # lint-ignore-end -->\n' >> harness/templates/prompt.md"
+  lint_case "lint-hors-region-md"        1 \
+    "printf '<!-- # lint-ignore-begin : raison -->\nrien\n<!-- # lint-ignore-end -->\nAdapte pour ZorglubTresUnique.\n' >> harness/templates/prompt.md"
+# lint-ignore-end
 fi
 
 # ── `--archive-done` ── chaque tour repaie la lecture de TODO.md : les lots
