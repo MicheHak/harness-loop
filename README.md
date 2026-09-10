@@ -820,6 +820,7 @@ plafond : il ne s'agit pas d'une limite de facturation imposée au fournisseur.
 | `TURN_TIMEOUT` | 1800 s | Un appel modèle, réduit au temps de session restant |
 | `VERIFY_TIMEOUT` | 1800 s | Une exécution de tests, découverte ou hook de vérification |
 | `PREFLIGHT_TIMEOUT` | 30 s | Une sonde CLI/authentification ou commande STOP_APP |
+| `WALL_MIN_SLICE` | 1 s | Sous ce reste de budget de session, la durée est déclarée ATTEINTE plutôt que de lancer un appel qui sera tué avant son premier événement — et facturé quand même. Le seuil rend aussi la décision déterministe : `elapsed` étant un entier de secondes, un budget inférieur à la seconde partait tantôt en code 14, tantôt en incident d'agent (code 7), selon le côté de la frontière de seconde. |
 
 Ces délais doivent être strictement positifs. `timeout`/`gtimeout` est utilisé
 avec arrêt forcé après deux secondes de grâce ; sans cet outil, un watchdog

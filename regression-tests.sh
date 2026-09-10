@@ -120,6 +120,29 @@ PY
     [ "$(ctx_bytes final-prompt.md)" -eq 6 ]
   ) && ok "contexte-chemins-espaces" || ko "contexte-chemins-espaces"
 
+  # Le budget de durée, éprouvé sur la FONCTION avec un `elapsed` imposé : le
+  # cas de bout en bout `plafond-de-duree` dépend, lui, du côté de la frontière
+  # de seconde où tombe le lancement — c'est précisément ce qui le rendait
+  # rouge un coup sur deux au CI et vert en local. Ici, aucune horloge.
+  sed -n '/^WALL_MIN_SLICE=/,/^}/p' "$HERE/loop.sh" > "$ROOT/wall.sh"
+  (
+    . "$ROOT/wall.sh"
+    x=""
+    # Budget de 6 ms : épuisé des DEUX côtés de la frontière de seconde.
+    for e in 0 1; do
+      MAX_WALL_MINUTES=0.0001 SESSION_STARTED="$(( $(date +%s) - e ))"
+      export MAX_WALL_MINUTES SESSION_STARTED
+      wall_budget_reached || x="$x sous-la-seconde-non-epuise(elapsed=$e)"
+    done
+    # Campagne normale : le seuil ne doit rien avancer d'autre qu'une seconde.
+    MAX_WALL_MINUTES=120
+    SESSION_STARTED="$(( $(date +%s) - 7000 ))"; wall_budget_reached && x="$x arret-premature"
+    SESSION_STARTED="$(( $(date +%s) - 7200 ))"; wall_budget_reached || x="$x plafond-rate"
+    [ -z "$x" ] && exit 0
+    printf '%s' "$x" > "$ROOT/wall.err"; exit 1
+  ) && ok "budget-duree-sous-la-seconde (épuisé des deux côtés de la frontière, campagne normale intacte)" \
+    || ko "budget-duree-sous-la-seconde :$(cat "$ROOT/wall.err" 2>/dev/null)"
+
   # Fonctions réelles, sans lancer de modèle ni monter de campagne.
   sed -n '/^bounded_run()/,/^) 3</p' "$HERE/loop.sh" > "$ROOT/bounded.sh"
   sed -n '/^stop_bounded()/,/^agent_run()/p' "$HERE/loop.sh" | sed '$d' >> "$ROOT/bounded.sh"

@@ -544,7 +544,10 @@ agent_run_raw() { # rôle prompt jsonl stderr debug modèle session fournisseur 
   local -a run_timeout
   run_timeout=(bounded_run "$TURN_TIMEOUT")
   if [ -n "${SESSION_STARTED:-}" ] && awk -v n="${MAX_WALL_MINUTES:-0}" 'BEGIN{exit !(n>0)}'; then
-    remaining="$(awk -v m="$MAX_WALL_MINUTES" -v elapsed="$(( $(date +%s) - SESSION_STARTED ))" 'BEGIN{n=m*60-elapsed; print (n>0 ? n : 0)}')" || return 1
+    # Même seuil que `wall_budget_reached`, et pour la même raison : les deux
+    # doivent trancher pareil, sinon l'un refuse le tour pendant que l'autre
+    # lance un appel de quelques millisecondes.
+    remaining="$(awk -v m="$MAX_WALL_MINUTES" -v slice="${WALL_MIN_SLICE:-1}" -v elapsed="$(( $(date +%s) - SESSION_STARTED ))" 'BEGIN{n=m*60-elapsed; print (n>=slice ? n : 0)}')" || return 1
     if [ "$remaining" = 0 ]; then
       : > "$out"; printf 'durée maximale de session atteinte avant appel modèle\n' > "$err"
       return 124
@@ -724,8 +727,18 @@ account_tokens() {   # $1 = code de sortie, $2 = ligne HARNESS_RESULT, $3 = rôl
     say "⚠ appel $3 sans mesure de jetons (code $1, ${subtype:-sans résultat}) — cumul incomplet : $TOKENS_UNMEASURED appel(s) non mesuré(s) cette session"
   fi
 }
+# Moins d'UNE SECONDE de budget restant vaut budget ÉPUISÉ. Un appel modèle
+# lancé avec quelques millisecondes ne peut rien produire : il est tué avant son
+# premier événement, et il est facturé quand même — un appel payé pour rien, et
+# compté comme un incident d'agent, ce qui rapproche la campagne de son FAIL_MAX.
+# Le seuil rend surtout la décision DÉTERMINISTE : `elapsed` est un entier de
+# secondes, donc sans lui un même budget partait tantôt en « durée atteinte »
+# (code 14), tantôt en appel lancé puis tué (code 7), selon le côté de la
+# frontière de seconde où tombait le lancement. Rouge un coup sur deux au CI,
+# vert en local — le genre de rouge qu'on finit par ne plus lire.
+WALL_MIN_SLICE=1
 wall_budget_reached() {
-  awk -v m="$MAX_WALL_MINUTES" -v elapsed="$(( $(date +%s) - SESSION_STARTED ))" 'BEGIN{exit !(m>0 && elapsed>=m*60)}'
+  awk -v m="$MAX_WALL_MINUTES" -v slice="${WALL_MIN_SLICE:-1}" -v elapsed="$(( $(date +%s) - SESSION_STARTED ))" 'BEGIN{exit !(m>0 && m*60-elapsed<slice)}'
 }
 control_sleep() {
   local remaining="$1" step
