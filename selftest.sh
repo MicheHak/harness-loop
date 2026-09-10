@@ -716,6 +716,21 @@ fi
 # project_preverify : même contrat, en fonction — l'assainissement du projet
 # (tuer un worker zombie, un serveur de dev) avant chaque vérification.
 if [ "$FILTER" = "" ] || case "preverify" in *"$FILTER"*) true ;; *) false ;; esac; then
+  # Le crochet ABSENT est le cas coûteux : quatre arrêts injustifiés, parce que
+  # l'avertissement vivait dans un commentaire de project.sh — là où on ne le
+  # relit plus une fois la campagne lancée. Le préflight le dit maintenant.
+  d="$(setup "preverify-absente")"
+  ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh --check >"$d.out" 2>&1 ); got=$?
+  x=""
+  [ "$got" -eq 0 ] || x="$x check=$got"
+  grep -q 'project_preverify non déclarée' "$d.out" || x="$x preflight-muet"
+  grep -q 'FAUX ROUGES' "$d.out" || x="$x cause-non-nommee"
+  d="$(setup "preverify-declaree-silencieuse")"
+  printf 'project_preverify() { :; }\n' >> "$d/harness/project.sh"
+  ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh --check >"$d.out" 2>&1 )
+  grep -q 'project_preverify non déclarée' "$d.out" && x="$x crie-alors-que-declaree"
+  [ -z "$x" ] && ok "preverify-absente-annoncee (garde-fou inactif annoncé, muet une fois déclaré)" \
+              || ko "preverify-absente-annoncee :$x"
   d="$(setup "preverify-invoquee")"
   printf 'project_preverify() { date >> ../preverify-temoin; }\n' >> "$d/harness/project.sh"
   ( cd "$d" && git add -A >/dev/null 2>&1 && git commit -q -m "banc : preverify" >/dev/null 2>&1 )
@@ -1133,6 +1148,27 @@ if [ "$FILTER" = "" ] || case "demarrage" in *"$FILTER"*) true ;; *) false ;; es
   else
     ko "preflight-annonce-la-version-du-moteur"; grep -i 'moteur' "$d.out" | sed 's/^/      /'
   fi
+
+  # La bannière annonçait la version INSTALLÉE et « copie conforme de … », sans
+  # jamais la comparer à la SOURCE : on pouvait tourner deux versions majeures
+  # en arrière sans qu'un mot ne le dise — et découvrir après coup qu'un
+  # avertissement, ou `--pause`, n'existait pas encore chez soi. Une source
+  # injoignable (autre poste, dossier déplacé) ne doit rien faire crier.
+  d="$(setup "preflight-version-en-retard")"
+  srcdir="$ROOT/source-du-moteur"; mkdir -p "$srcdir"; printf '99.0.0\n' > "$srcdir/VERSION"
+  shaval="$(tr -d '\r' < "$d/harness/loop.sh" | sha256 | cut -d' ' -f1)"
+  printf '# source  : %s\n# version : 0.0.0\n%s  loop.sh\n' "$srcdir" "$shaval" > "$d/harness/ENGINE.manifest"
+  ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh --check >"$d.out" 2>&1 )
+  x=""
+  grep -q 'la source est en 99\.0\.0' "$d.out" || x="$x retard-non-annonce"
+  d="$(setup "preflight-source-injoignable")"
+  shaval="$(tr -d '\r' < "$d/harness/loop.sh" | sha256 | cut -d' ' -f1)"
+  printf '# source  : %s\n# version : 0.0.0\n%s  loop.sh\n' "$ROOT/source-qui-nexiste-pas" "$shaval" > "$d/harness/ENGINE.manifest"
+  ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh --check >"$d.out" 2>&1 ); got=$?
+  [ "$got" -eq 0 ] || x="$x injoignable-bloque=$got"
+  grep -q 'la source est en' "$d.out" && x="$x crie-sur-source-injoignable"
+  [ -z "$x" ] && ok "preflight-version-en-retard (retard sur la source annoncé, muet si injoignable)" \
+              || ko "preflight-version-en-retard :$x"
 
   # Manifeste rendu en CRLF par un checkout Windows du dépôt d'ACCUEIL : le \r
   # collait aux chemins et TOUT le moteur passait pour « (supprimé) » — faux

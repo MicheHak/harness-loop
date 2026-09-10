@@ -328,6 +328,22 @@ PowerShell.
   TERM que `--stop-now` envoie au chef juste après avoir tué l'agent tombait
   autrement au milieu du ménage, et bash ne rejoue pas un trap EXIT déjà en
   cours — `.lock` restait en place et la session suivante refusait de démarrer.
+- **Un `--stop` qui laisse une case cochée le CONSIGNE.** `--stop` sort sans
+  vérifier le tour : c'est documenté et voulu. Le piège est ailleurs — si
+  l'agent a commité ET coché sa case dans les secondes qui précèdent, l'état
+  qu'il laisse est **indiscernable d'un état sain**. `--rescue` ne rattrape
+  rien (l'arbre est propre, c'est l'agent qui a commité), `reprise_guard` non
+  plus (il garde les fichiers gelés et les lignes effacées, pas les cases
+  cochées sans preuve), et la session suivante reprend à la tâche d'après sans
+  jamais y revenir : la tâche a traversé sans la vérification ni l'examen, les
+  deux garanties qui font la valeur du harness. Vécu — onze minutes de tour, un
+  commit, et zéro ligne dans `turns.tsv`. Depuis la 2.3.0, tout `--stop` écrit
+  sa ligne d'arrêt dans `turns.tsv` (`stop=avant-verification task=… sha=…`), et
+  le cas « arbre propre, case cochée » ajoute une entrée dans `BUGS.md` — la
+  file d'action de l'humain — plus un marqueur `logs/stop-unverified` que le
+  préflight redit à **chaque** démarrage, jusqu'à ce que quelqu'un relise le
+  commit ou décoche la tâche. Arbre sale, il n'y a pas de dette : `--rescue`
+  fait son travail, et rien ne crie.
 - **Le verrou dit qui le tient** : `.lock/info` porte le PID du chef (et le PID
   Windows s'il existe), la branche, l'heure, la session. `loop.sh --stop` lit ce
   PID et envoie TERM — plus d'archéologie de `ps`, où les sous-shells de
@@ -876,6 +892,8 @@ modifiée sur la machine, rien qui survive au processus.
 | `MAX_WALL_MINUTES=120` | Limite par défaut. Pour supprimer coût, jetons **et** durée, il faut aussi `ALLOW_UNLIMITED=1`. |
 | `CONTEXT_POLICY=fail` | Refuse de lancer un tour si le chemin de lecture dépasse `CONTEXT_BUDGET`. Le défaut `warn` conserve le signal sans blocage. |
 | `PROVIDER_PREFLIGHT=auto` | Vérifie l'authentification si le CLI expose la commande ; `strict` refuse aussi un CLI qui ne permet pas ce contrôle ; `off` le désactive explicitement. |
+| `project_preverify` (crochet de `project.sh`) | Assainit l'environnement avant **chaque** vérification, rejeu compris : workers de test zombies, serveurs de dev restés ouverts — la cause connue des FAUX ROUGES. Le préflight annonce désormais qu'elle n'est **pas** déclarée : l'avertissement existait, mais dans un commentaire de `project.sh`, là où on ne le relit plus une fois la campagne lancée — quatre arrêts injustifiés. Le crochet reste du ressort du projet : le moteur ne sait pas distinguer un lanceur de tests d'un serveur d'analyse d'IDE, et un filtre trop large ferait plus de dégâts que les zombies. |
+| ENGINE.manifest → `source` | Le préflight compare la version INSTALLÉE à celle de la source quand ce chemin est joignable, et annonce le retard (`⚠ moteur 1.11.0 — la source est en 2.3.0`). Avant, la bannière disait « copie conforme de … » sans jamais comparer : on tournait deux versions majeures en arrière sans qu'un mot ne le dise. Source injoignable, il se tait. |
 | `AGENT_PREFLIGHT_CMD`, `REVIEW_PREFLIGHT_CMD` | Commandes propres au projet pour vérifier la disponibilité sans génération ; un code non nul refuse le lancement. |
 | `CODEX_GIT_SAFE_DIRECTORY=on` | Rend git visible à l'agent Codex quand son bac à sable l'exécute sous un autre compte que le propriétaire des fichiers. `off` le désactive ; un `shell_environment_policy` explicite dans `CODEX_EXTRA_ARGS` reste prioritaire. |
 | `CLAUDE_STRICT_MCP=auto` | Refuser l'USAGE d'un serveur MCP ne l'empêche pas d'être CHARGÉ : mesuré, dix serveurs montés et maintenus pendant les 780 s d'un tour, tous refusés nommément par `DISALLOWED`, dont un exposant près de 90 outils — payés en contexte à chaque tour **et** à chaque examen. `auto` ajoute `--strict-mcp-config` à l'invocation Claude dès que `DISALLOWED` refuse un outil `mcp__*` : le projet a déjà dit qu'il n'en voulait pas. `on` / `off` tranchent à la main, et `off` est annoncé au préflight. C'est la seule prise côté Claude — le CLI n'a pas d'équivalent par serveur du `-c mcp_servers.X.enabled=false` de Codex. |

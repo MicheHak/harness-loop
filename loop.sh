@@ -750,11 +750,44 @@ pause_checkpoint() {
 # --stop : l'agent en cours finit, rien n'est vérifié ni sauvé, code 130 (le
 # code historique, conservé). Ctrl-C et TERM restent des interruptions
 # immédiates (on_signal) : le différé ne passe que par le fichier.
-stop_checkpoint() {
+stop_checkpoint() {   # $1 = identifiant de la tâche en cours, s'il est connu
   stop_requested || return 0
+  local id="${1:-}" sha
+  sha="$(git log -1 --format=%h 2>/dev/null || true)"
   RUNTIME_PHASE=stopped; RUNTIME_ROLE=orchestration; RUNTIME_REASON="arrêt demandé (--stop)"
   RUNTIME_PROVIDER="$PROVIDER"; RUNTIME_CODE=130; RUNTIME_TERMINAL=1; runtime_write
+  # Le registre reste COMPLET. Sans cette ligne, `turns.tsv` n'a AUCUNE trace
+  # d'un tour qui a pu tourner onze minutes et produire un commit — et plus rien
+  # en aval ne peut s'appuyer sur « une ligne par tentative ». Vécu.
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "T${turn:-0}" "ARRET" "—" "rc=130" \
+    "stop=avant-verification${id:+ task=$id} sha=${sha:-—} campaign_session=$SESSION" >> "$H/logs/turns.tsv"
   say "⚠ arrêt demandé par --stop — la boucle s'arrête sans vérifier ce tour (« ./$H/loop.sh --rescue » sauve son travail éventuel)"
+  # La dette INVISIBLE : si l'agent a coché sa case avant l'arrêt, la tâche
+  # traverse les sessions comme si elle avait été vérifiée ET examinée, alors
+  # qu'elle n'a reçu ni l'un ni l'autre — les deux garanties qui font la valeur
+  # du harness. `--rescue` ne la rattrape pas (il ne regarde que l'arbre, propre
+  # puisque c'est l'AGENT qui a commité) et `reprise_guard` non plus (il garde
+  # les fichiers gelés et les lignes effacées, pas les cases cochées sans
+  # preuve). La session suivante reprend à la tâche d'après et n'y revient
+  # JAMAIS. On la porte donc là où va tout ce que la machine ne sait pas
+  # trancher : BUGS.md, plus un marqueur que le préflight relit à chaque
+  # démarrage — un avertissement dans un loop.log d'une session précédente ne
+  # se relit pas.
+  # `dirty` fait la différence entre les deux arrêts : arbre SALE, l'agent n'a
+  # pas commité et `--rescue` rattrape tout — il n'y a pas de dette. Arbre
+  # PROPRE avec la case cochée, c'est l'AGENT qui a commité : plus rien à
+  # sauver, et plus personne pour vérifier. C'est ce second cas, et lui seul,
+  # qui traverse les sessions sans un mot.
+  if [ -n "$id" ] && ! dirty \
+     && grep -qE "^[[:space:]]*-[[:space:]]*\[[xX]\].*\[$id\]" "$H/TODO.md" 2>/dev/null; then
+    printf 'task=%s\nsha=%s\nat=%s\n' "$id" "${sha:-inconnu}" "$(date '+%Y-%m-%d %H:%M:%S')" > "$H/logs/stop-unverified"
+    printf "\n- [ ] **Tâche %s cochée mais JAMAIS vérifiée** (arrêt --stop du %s) : la suite\n      n'a pas été rejouée et aucun examen n'a eu lieu sur ce tour. Relire \`%s\`\n      (\`git show %s\`) puis effacer \`%s/logs/stop-unverified\`, ou décocher %s dans\n      TODO.md pour que la boucle la rejoue.\n" \
+      "$id" "$(date '+%Y-%m-%d %H:%M:%S')" "${sha:-?}" "${sha:-?}" "$H" "$id" >> "$H/BUGS.md" \
+      && git add "$H/BUGS.md" >/dev/null 2>&1 \
+      && git commit -q -m "$COMMIT_PREFIX: $id cochée sans vérification (arrêt --stop) — dette consignée" -- "$H/BUGS.md" >/dev/null 2>&1 \
+      || say "⚠ dette écrite dans $H/BUGS.md mais non commitée — la commiter à la main"
+    say "⚠ $id est cochée alors que son tour n'a été ni vérifié ni examiné — consigné dans $H/BUGS.md"
+  fi
   exit 130
 }
 
@@ -1771,6 +1804,22 @@ preflight() {
     local d0; d0="$(engine_drift)"
     if [ -n "$d0" ]; then say_engine_drift "$d0" "avant même ce lancement"
     else say "  copie conforme de $(engine_origin source)"; fi
+    # La bannière annonçait la version INSTALLÉE et « copie conforme de … »,
+    # sans jamais la comparer à la source : on pouvait tourner deux versions
+    # majeures en arrière sans qu'un mot ne le dise, et découvrir après coup
+    # qu'un avertissement — ou un `--pause` — n'existait pas encore chez soi.
+    # `harness-update` existait déjà ; encore fallait-il PENSER à l'appeler.
+    # Le chemin de la source est une donnée du manifeste : s'il n'est pas
+    # joignable depuis cette machine (autre poste, dossier déplacé), on se tait
+    # plutôt que de crier sur une comparaison impossible.
+    local src_dir src_ver
+    src_dir="$(engine_origin source)"
+    if [ -n "$src_dir" ] && [ -r "$src_dir/VERSION" ]; then
+      src_ver="$(tr -d '\r[:space:]' < "$src_dir/VERSION" 2>/dev/null)"
+      if [ -n "$src_ver" ] && [ "$src_ver" != "$(harness_version)" ]; then
+        say "⚠ moteur $(harness_version) — la source est en $src_ver : monter de version avant de lancer (/harness-update)"
+      fi
+    fi
   else
     say "  pas d'ENGINE.manifest — cette installation est traitée comme la SOURCE du moteur"
   fi
@@ -1864,6 +1913,25 @@ preflight() {
   fi
 
   # Vérifications propres au projet, s'il en déclare (project.sh).
+  # Un garde-fou INACTIF s'annonce — c'est déjà ce que fait le préflight pour
+  # les plafonds et la denylist. Celui-ci manquait, et il a coûté QUATRE arrêts
+  # injustifiés : `project_preverify` est le seul endroit où l'on tue les
+  # résidus d'environnement (workers de test zombies, serveurs de dev restés
+  # ouverts) qui fabriquent de FAUX ROUGES avant chaque vérification, rejeu
+  # compris. L'avertissement existait déjà — en commentaire dans project.sh,
+  # c'est-à-dire là où on ne le relit plus une fois la campagne lancée.
+  # Le crochet reste du ressort du PROJET : le moteur ne sait pas distinguer un
+  # lanceur de tests d'un serveur d'analyse d'IDE, et un filtre trop large
+  # ferait plus de dégâts que les zombies. Il prévient, il ne décide pas.
+  if ! type project_preverify >/dev/null 2>&1; then
+    say "⚠ project_preverify non déclarée — les résidus de test (workers zombies, serveurs de dev) ne seront pas nettoyés avant chaque vérification : cause connue de FAUX ROUGES (cf. $H/project.sh)"
+  fi
+  # Une tâche cochée sans vérification traverse les sessions sans un mot : le
+  # marqueur est relu à CHAQUE démarrage, jusqu'à ce qu'un humain tranche.
+  if [ -f "$H/logs/stop-unverified" ]; then
+    say "⚠ $(sed -n 's/^task=//p' "$H/logs/stop-unverified" | head -1) est cochée mais son tour n'a JAMAIS été vérifié (arrêt du $(sed -n 's/^at=//p' "$H/logs/stop-unverified" | head -1))"
+    say "  relire $(sed -n 's/^sha=//p' "$H/logs/stop-unverified" | head -1) puis effacer $H/logs/stop-unverified, ou décocher la tâche — détail dans $H/BUGS.md"
+  fi
   if type project_preflight >/dev/null 2>&1; then project_preflight; fi
   [ -f "$H/digest.py" ]                   || die "$H/digest.py absent (lecteur de traces)"
   # `command -v` ne suffit pas : sous Windows, `python` peut être l'alias du Store —
@@ -2382,8 +2450,10 @@ CONT
       say "⚠ reprise de session : surcharges de configuration ignorées par le CLI (voir $base.err)"
     fi
     # Un --stop sort ici, l'agent ayant rendu la main ; une pause ne relance
-    # ni un retry ni une reprise de session.
-    stop_checkpoint
+    # ni un retry ni une reprise de session. La tâche du tour lui est passée :
+    # c'est ICI que l'agent vient de cocher sa case sans que rien ne l'ait
+    # vérifiée.
+    stop_checkpoint "${task_id:-}"
     pause_requested && break
     # Inutile d'attendre une fenêtre de quota si aucun nouvel appel n'est
     # autorisé par le budget. Un succès reste éligible à COMPLETE ci-dessous.
@@ -2738,7 +2808,7 @@ CONT
   [ "${TOKENS_UNMEASURED:-0}" -gt 0 ] && token_note="$token_note (+$TOKENS_UNMEASURED appel(s) non mesuré(s))"
   say "ℹ état : $(todo_done)/$TODOS tâche(s) cochée(s), $TESTS test(s), $(git rev-list --count "$START_SHA"..HEAD 2>/dev/null || echo '?') commit(s) cette session, ${SPENT} \$ dépensés · $token_note"
   runtime_set between_turns orchestration "tour $turn terminé"
-  stop_checkpoint
+  stop_checkpoint "${task_id:-}"
   pause_checkpoint
 
   # La revendication de fin se tranche AVANT le plafond de coût : la

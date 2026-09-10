@@ -517,6 +517,40 @@ if [ "$FILTER" = "" ] || case "regressions-2.0" in *"$FILTER"*) true ;; *) false
     fi
   done
 
+  # La tâche COCHÉE mais jamais vérifiée : l'agent commite, coche sa case, et
+  # `--stop` sort avant la vérification et l'examen. `--rescue` ne rattrape
+  # rien (l'arbre est propre, c'est l'agent qui a commité) et `reprise_guard`
+  # non plus (il garde les fichiers gelés, pas les cases cochées sans preuve).
+  # Vécu : onze minutes de tour, un commit, et ZÉRO ligne dans turns.tsv — la
+  # session suivante reprend à la tâche d'après et n'y revient jamais.
+  d="$(setup controle-stop-coche)"
+  printf '#!/usr/bin/env bash\ncase "$1" in auth|login|exec) if [ "${2:-}" = --help ] || [ "${2:-}" = status ]; then exec ./harness/fake-agent.sh "$@"; fi ;; esac\nprintf started > harness/logs/agent-started\nsleep 4\nexec ./harness/fake-agent.sh "$@"\n' > "$d/harness/slow.sh"
+  chmod +x "$d/harness/slow.sh"
+  ( cd "$d" && git add -A && git commit -qm 'banc : agent lent' ) >/dev/null 2>&1
+  ( cd "$d" && exec env AGENT_BIN=./harness/slow.sh PROVIDER_PREFLIGHT=off COMMIT_MODE=agent \
+      FAKE_SCENARIOS='commit-test commit-test' MAX_TURNS=3 bash harness/loop.sh > "$d.out" 2>&1 ) &
+  controller=$!
+  i=0; while [ ! -f "$d/harness/logs/agent-started" ] && kill -0 "$controller" 2>/dev/null && [ "$i" -lt 60 ]; do sleep 1; i=$((i+1)); done
+  ( cd "$d" && bash harness/loop.sh --stop > "$d.control" 2>&1 )
+  wait "$controller"; got=$?
+  x=""
+  [ "$got" -eq 130 ] || x="$x code=$got"
+  # 1. le registre est complet : le tour arrêté laisse une ligne.
+  grep -q 'stop=avant-verification' "$d/harness/logs/turns.tsv" 2>/dev/null || x="$x turns-sans-ligne-arret"
+  if [ -z "$(git -C "$d" status --porcelain)" ]; then
+    # 2. la dette est portée à l'humain, et 3. le préflight suivant la redit.
+    [ -f "$d/harness/logs/stop-unverified" ] || x="$x marqueur-absent"
+    grep -q 'JAMAIS vérifiée' "$d/harness/BUGS.md" 2>/dev/null || x="$x bugs-muet"
+    ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash harness/loop.sh --check > "$d.check" 2>&1 )
+    grep -q "n'a JAMAIS été vérifié" "$d.check" || x="$x preflight-suivant-muet"
+  else
+    # Arbre sale : --rescue rattrape, il n'y a PAS de dette — et surtout pas
+    # d'avertissement, sinon on crie au loup à chaque --stop.
+    [ -f "$d/harness/logs/stop-unverified" ] && x="$x faux-positif-arbre-sale"
+  fi
+  [ -z "$x" ] && ok "controle-stop-coche (ligne d'arrêt, dette dans BUGS.md, redite au préflight)" \
+    || { ko "controle-stop-coche :$x"; tail -4 "$d.out"; }
+
   # N3 — contrat de reprise (codex-cli 0.153.4) : le faux CLI refuse à la
   # reprise ce que le vrai refuse ; le préflight refuse avant tout appel une
   # option de CODEX_EXTRA_ARGS qui ferait échouer la reprise en plein tour.
