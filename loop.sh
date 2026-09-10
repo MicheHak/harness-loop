@@ -596,10 +596,17 @@ stop_agent_tree() {
     # comprend pas -o. Le signal Bash reste utilisable pour nos propres enfants.
     processes="$(ps -ax -o pid= -o ppid= 2>/dev/null)" || \
       processes="$(ps -ef 2>/dev/null | awk 'NR>1 {print $2, $3}')"
+    # Le PARENT d'ABORD, la descendance ensuite. L'inverse laisse fuir l'agent :
+    # tuer sa feuille le RÉVEILLE (son `sleep` rend la main), et `process_gone`
+    # attend une seconde pleine avant que le signal ne parte vers lui — le temps
+    # qu'il lance sa commande suivante et finisse son tour comme si de rien
+    # n'était. Mesure : 1030 ms de retard, l'agent va au bout à tous les coups.
+    # La photographie de l'arbre est prise AVANT, donc la descendance reste
+    # joignable même une fois son parent parti.
+    kill -"$signal" "$child" 2>/dev/null || true
     for child_pid in $(printf '%s\n' "$processes" | awk -v p="$child" '$2==p {print $1}'); do
       stop_agent_tree "$child_pid" "$signal" || rc=1
     done
-    kill -"$signal" "$child" 2>/dev/null || true
   fi
   process_gone "$child" || rc=1
   [ -n "$win" ] && [ "$windows_ok" -eq 0 ] && rc=1
@@ -2002,6 +2009,12 @@ esac
 # en attente (cf. audit_flush) — codes 6 et 10, tout `die`, un signal.
 on_exit() {
   local rc=$?
+  # Le ménage ne se laisse pas interrompre. Un TERM qui arrive PENDANT ce trap
+  # (c'est le cas de `--stop-now` : il tue l'agent, puis signale le chef) part
+  # dans on_signal, qui sort en 130 — et bash ne rejoue pas un trap EXIT déjà
+  # en cours. Tout ce qui suit était alors sauté, `.lock` compris : la session
+  # suivante refusait de démarrer sur un verrou orphelin. Vécu au banc.
+  trap '' INT TERM
   if [ "${audit_pending:-0}" -eq 1 ] && [ ! -f "$H/logs/review-integrity.block" ]; then
     say "⚠ session terminée avec l'examen de ${audit_task:-la tâche} en attente ($audit_n retouche(s)) → consignées dans $H/BUGS.md"
     audit_flush "session terminée avant correction" || say "⚠ dette conservée dans l'arbre et le rapport actif ; commit à reprendre"

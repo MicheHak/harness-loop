@@ -319,6 +319,15 @@ PowerShell.
   Avant la v1.8.0, le trap ne faisait que
   rendre le verrou et la boucle **continuait** — tour suivant lancé, facturé,
   sans verrou (`selftest.sh signal`).
+  Deux détails d'implémentation portent tout cela, et la 2.1.1 les a corrigés :
+  l'arbre de processus est signalé **du parent vers les feuilles**, jamais
+  l'inverse — tuer la feuille d'abord *réveille* le script visé, qui lance sa
+  commande suivante et finit son tour pendant la seconde que `process_gone`
+  passe à constater la mort de la feuille (mesuré : 1030 ms, l'agent va au bout
+  à tous les coups). Et le trap de sortie **désarme INT/TERM en entrant** : le
+  TERM que `--stop-now` envoie au chef juste après avoir tué l'agent tombait
+  autrement au milieu du ménage, et bash ne rejoue pas un trap EXIT déjà en
+  cours — `.lock` restait en place et la session suivante refusait de démarrer.
 - **Le verrou dit qui le tient** : `.lock/info` porte le PID du chef (et le PID
   Windows s'il existe), la branche, l'heure, la session. `loop.sh --stop` lit ce
   PID et envoie TERM — plus d'archéologie de `ps`, où les sous-shells de

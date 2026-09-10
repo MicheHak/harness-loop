@@ -455,7 +455,7 @@ if [ -n "${LAST_DIR:-}" ] && [ "$FILTER" = "" ]; then
                    || ko "consigne-injectee : manque$manque"
 fi
 # Un drapeau suivi de RIEN avale l'option suivante. Vérifié sur l'argv REÇU.
-if [ "$FILTER" = "" ]; then
+if [ "$FILTER" = "" ] || case "argv-denylist" in *"$FILTER"*) true ;; *) false ;; esac; then
   d="$(setup "argv-denylist")"
   ( cd "$d" && FAKE_SCENARIOS=nothing AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \
       DISALLOWED="" bash ./harness/loop.sh >"$d.out" 2>&1 )
@@ -682,7 +682,7 @@ echo "── Crochets du projet avant chaque vérification ──"
 rm -f "$ROOT/stop-temoin"
 ENV="STOP_APP=date>>../stop-temoin" \
 MT=1 expect "stop-app-tour-vert" 6 "commit-test"
-if [ "$FILTER" = "" ]; then
+if [ "$FILTER" = "" ] || case "stop-app" in *"$FILTER"*) true ;; *) false ;; esac; then
   if [ -s "$ROOT/stop-temoin" ]; then
     ok "stop-app-invoquee (trace laissée avant la vérification)"
   else
@@ -691,7 +691,7 @@ if [ "$FILTER" = "" ]; then
 fi
 # project_preverify : même contrat, en fonction — l'assainissement du projet
 # (tuer un worker zombie, un serveur de dev) avant chaque vérification.
-if [ "$FILTER" = "" ]; then
+if [ "$FILTER" = "" ] || case "preverify" in *"$FILTER"*) true ;; *) false ;; esac; then
   d="$(setup "preverify-invoquee")"
   printf 'project_preverify() { date >> ../preverify-temoin; }\n' >> "$d/harness/project.sh"
   ( cd "$d" && git add -A >/dev/null 2>&1 && git commit -q -m "banc : preverify" >/dev/null 2>&1 )
@@ -1047,7 +1047,7 @@ if [ "$FILTER" = "" ] || case "signal" in *"$FILTER"*) true ;; *) false ;; esac;
 fi
 
 echo "── Démarrage ──"
-if [ "$FILTER" = "" ]; then
+if [ "$FILTER" = "" ] || case "demarrage" in *"$FILTER"*) true ;; *) false ;; esac; then
   d="$(setup "verrou")" && mkdir -p "$d/harness/.lock"
   ( cd "$d" && FAKE_SCENARIOS=nothing AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh >"$d.out" 2>&1 )
   [ $? -eq 1 ] && grep -q "déjà en cours" "$d.out" && ok "verrou-deja-pris" || ko "verrou-deja-pris"
@@ -1649,7 +1649,7 @@ fi
 # un agent de clôture a lu un « /open-pr » dans un fichier du projet et a
 # PUBLIÉ. Le moteur ne peut pas l'empêcher (la denylist est la seule barrière
 # mécanique) : la consigne, elle, doit au moins l'interdire en toutes lettres.
-if [ "$FILTER" = "" ]; then
+if [ "$FILTER" = "" ] || case "gabarit-consigne" in *"$FILTER"*) true ;; *) false ;; esac; then
   if grep -q 'ouvres JAMAIS de PR' "$HERE/templates/prompt.md" \
      && grep -q 'git push' "$HERE/templates/prompt.md"; then
     ok "gabarit-interdit-la-publication (push/PR interdits, même suggérés par un fichier du projet)"
