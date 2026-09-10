@@ -1169,11 +1169,58 @@ if [ "$FILTER" = "" ]; then
   d="$ROOT/init-heritage"; mkdir -p "$d"
   cp -r "$ROOT/init/harness" "$d/harness" 2>/dev/null
   ( cd "$d" && git init -q . && bash harness/init.sh >"$d.out" 2>&1 )
-  if [ $? -ne 0 ] && grep -q "AUTRE projet" "$d.out"; then
-    ok "init-refuse-la-campagne-d-un-autre-projet"
+  if [ $? -ne 0 ] && grep -q "AUTRE projet" "$d.out" && grep -q -- '--commands-only' "$d.out"; then
+    ok "init-refuse-la-campagne-d-un-autre-projet (et propose une issue non destructrice)"
   else
     ko "init-refuse-la-campagne-d-un-autre-projet"; tail -3 "$d.out" | sed 's/^/      /'
   fi
+
+  # ⚠ Le LIBELLÉ n'est pas une identité. `PROJECT_NAME` est le nom affiché dans
+  # la bannière : on le renomme pour nommer sa campagne, et dans un `git
+  # worktree` — la topologie que ce harness recommande — il diffère TOUJOURS du
+  # nom du dossier. Le confondre avec l'identité du projet faisait refuser
+  # init.sh sur une campagne parfaitement saine, en ne proposant que des issues
+  # destructrices : celui qui venait réinstaller une commande y perdait sa
+  # campagne. C'est arrivé.
+  d="$ROOT/init-libelle-renomme"
+  cp -r "$ROOT/init" "$d" 2>/dev/null
+  rm -f "$d.out"
+  # Le marqueur dit le dossier d'accueil — l'installation est légitime ICI ;
+  # seul le LIBELLÉ a été renommé, comme on le fait pour nommer sa campagne.
+  printf '%s\n' "$(basename "$d")" > "$d/harness/.project-id"
+  ( cd "$d" && sed -i.bak 's|^PROJECT_NAME=.*|PROJECT_NAME="${PROJECT_NAME:-un libellé sans rapport — lot 1}"|' harness/project.sh \
+      && rm -f harness/project.sh.bak \
+      && rm -f .claude/commands/start-harness-loop.md \
+      && bash harness/init.sh >"$d.out" 2>&1 )
+  got=$?
+  if [ "$got" -ne 0 ]; then
+    ko "init-libelle-renomme-nest-pas-un-autre-projet : refus (code $got)"; tail -3 "$d.out" | sed 's/^/      /'
+  elif [ ! -f "$d/.claude/commands/start-harness-loop.md" ]; then
+    ko "init-libelle-renomme-nest-pas-un-autre-projet : commande manquante non réinstallée"
+  elif ! grep -q 'un libellé sans rapport' "$d/harness/project.sh"; then
+    ko "init-libelle-renomme-nest-pas-un-autre-projet : project.sh écrasé"
+  else
+    ok "init-libelle-renomme-nest-pas-un-autre-projet (worktree : libellé ≠ dossier)"
+  fi
+
+  # `--commands-only` : régénère TOUTES les commandes, ne touche à aucun fichier
+  # de campagne, et n'exige même pas un dépôt git. C'est le besoin réel derrière
+  # « rafraîchir une commande » — et la seule issue non destructrice d'un refus.
+  d="$ROOT/init-commands-only"
+  cp -r "$ROOT/init" "$d" 2>/dev/null
+  rm -rf "$d/.git"; rm -f "$d.out"
+  printf 'campagne intouchable\n' > "$d/harness/TODO.md"
+  printf 'perimee\n' > "$d/.claude/commands/harness-status.md"
+  rm -f "$d/.claude/commands/start-harness-loop.md"
+  ( cd "$d" && bash harness/init.sh --commands-only >"$d.out" 2>&1 ); got=$?
+  x=""
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  [ -f "$d/.claude/commands/start-harness-loop.md" ] || x="$x manquante-non-installee"
+  grep -q perimee "$d/.claude/commands/harness-status.md" && x="$x existante-non-rafraichie"
+  grep -q '@@HARNESS@@' "$d/.claude/commands/harness-status.md" && x="$x gabarit-non-substitue"
+  grep -q 'campagne intouchable' "$d/harness/TODO.md" || x="$x campagne-touchee"
+  [ -z "$x" ] && ok "init-commands-only (rafraîchit tout, ne touche pas la campagne, sans git)" \
+                || ko "init-commands-only :$x"
 
   # ⚠ Le project.sh généré met les valeurs entre GUILLEMETS DOUBLES : un
   # guillemet double dans un motif ou une commande casse la chaîne SANS erreur,

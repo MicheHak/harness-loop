@@ -15,8 +15,15 @@
 # Usage :
 #   ./harness/init.sh [--name "nom de la campagne"] [--stack <pile>] [--force]
 #   ./harness/init.sh --export <dossier>
+#   ./harness/init.sh --commands-only
 #   piles reconnues : dotnet node python go rust maven gradle make
 #                     flutter dart php autre
+#
+# `--commands-only` régénère `.claude/commands/` depuis les gabarits — celles
+# qui manquent ET celles qui existent déjà — sans toucher à un seul fichier de
+# campagne, ni même exiger un dépôt git. C'est la façon de rafraîchir les
+# commandes après une mise à jour du moteur, et la seule issue non destructrice
+# quand init.sh refuse de démarrer.
 #
 # `--export <dossier>` a DEUX usages, et un seul mode :
 #   · dossier vierge → KIT NEUF : le moteur seul, aucune campagne, aucun log.
@@ -38,6 +45,11 @@ cd "$HERE/.." || exit 1
 die()  { echo "❌ $1" >&2; exit "${2:-1}"; }
 note() { echo "   $*"; }
 
+# Un `&`, un `\` ou un `|` dans un remplacement `sed` est réinterprété : `&`
+# recopie le motif trouvé. Défini ICI — donc avant `--commands-only`, qui sort
+# bien avant la génération de la campagne.
+sed_replacement() { printf '%s' "$1" | sed 's/[\\&|]/\\&/g'; }
+
 # ⚠ `shift 2` sur une option qui attend une valeur ABSENTE échoue sans faire
 # sortir le script (pas de `set -e`) : `$#` ne bouge plus et la boucle tourne
 # À L'INFINI. Un `./init.sh --export` sans dossier figeait le terminal, sans un
@@ -45,7 +57,7 @@ note() { echo "   $*"; }
 need_arg() {   # $1 = nom de l'option, $2 = nb d'arguments restants
   [ "$2" -ge 2 ] || die "$1 attend une valeur : ./$H/init.sh $1 <valeur>"
 }
-CAMPAIGN=""; STACK=""; FORCE=0; EXPORT_DIR=""
+CAMPAIGN=""; STACK=""; FORCE=0; EXPORT_DIR=""; COMMANDS_ONLY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --name)  need_arg --name  $#; CAMPAIGN="$2"; shift 2 ;;
@@ -54,8 +66,9 @@ while [ $# -gt 0 ]; do
     --stack=*) STACK="${1#--stack=}"; shift ;;
     --export) need_arg --export $#; EXPORT_DIR="$2"; shift 2 ;;
     --export=*) EXPORT_DIR="${1#--export=}"; shift ;;
+    --commands-only) COMMANDS_ONLY=1; shift ;;
     --force) FORCE=1; shift ;;
-    -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
     *) die "option inconnue : $1" ;;
   esac
 done
@@ -130,7 +143,10 @@ ENGINE_DIRS="templates ci assets"
 # qui les embarque fait échouer le préflight du projet d'accueil sur un fichier
 # protégé qui n'existe pas chez lui — et la campagne d'un autre projet devient
 # invisiblement celle du nouveau.
-CAMPAIGN_FILES="SPEC.md TODO.md PROGRESS.md DECISIONS.md BUGS.md CLAUDE.md prompt.md project.sh status.txt LESSONS.md"
+# `.project-id` en fait partie : c'est l'identité du projet d'ACCUEIL, et un kit
+# neuf ne doit surtout pas en porter une — c'est ce marqueur qui reconnaît un
+# dossier copié d'ailleurs.
+CAMPAIGN_FILES="SPEC.md TODO.md PROGRESS.md DECISIONS.md BUGS.md CLAUDE.md prompt.md project.sh status.txt LESSONS.md .project-id"
 
 do_export() {   # $1 = dossier de destination
   local dest="$1" mode f d ver sha copied="" left="" n=0
@@ -232,6 +248,43 @@ do_export() {   # $1 = dossier de destination
 
 if [ -n "$EXPORT_DIR" ]; then do_export "$EXPORT_DIR"; exit 0; fi
 
+# ── Commandes Claude Code ──────────────────────────────────────────────────
+# Le cycle de vie complet du harness, sans quoi il faut se souvenir de l'ordre
+# des scripts. Sans ce dossier, les commandes n'existent PAS dans le projet
+# d'accueil : c'est init.sh qui les y dépose, et lui seul. Elles ne nomment
+# aucun projet — seul `@@HARNESS@@` y est substitué, et elles se régénèrent
+# donc intégralement depuis les gabarits, sans rien perdre.
+install_commands() {   # $1 = 1 pour RÉÉCRIRE celles qui existent déjà
+  local refresh="$1" f dest n=0 r=0
+  [ -d "$HERE/templates/commands" ] || return 0
+  mkdir -p .claude/commands || die "impossible de créer .claude/commands"
+  for f in "$HERE"/templates/commands/*.md; do
+    [ -f "$f" ] || continue
+    dest=".claude/commands/$(basename "$f")"
+    if [ -f "$dest" ]; then
+      if [ "$refresh" -eq 1 ] || [ "$FORCE" -eq 1 ]; then r=$((r+1))
+      else continue; fi
+    else n=$((n+1)); fi
+    sed -e "s|@@HARNESS@@|$(sed_replacement "$H")|g" "$f" > "$dest" || die "substitution impossible : $dest"
+  done
+  note "✔ commandes dans .claude/commands/ : $n installée(s), $r rafraîchie(s)"
+}
+
+# ── `--commands-only` : la seule issue NON DESTRUCTRICE ────────────────────
+# Le besoin réel derrière « rafraîchir une commande » : les commandes sont des
+# artefacts du MOTEUR, sans contenu de campagne, mais `init.sh` nu conserve
+# tout fichier présent — il fallait donc les supprimer d'abord pour les revoir
+# arriver. Et si la détection de portage refusait de démarrer, elles restaient
+# supprimées : perdues, à recréer à la main depuis les gabarits.
+# Ce mode ne lit ni n'écrit AUCUN fichier de campagne, et n'a pas même besoin
+# d'un dépôt git.
+if [ "$COMMANDS_ONLY" -eq 1 ]; then
+  [ -d "$HERE/templates/commands" ] || die "$H/templates/commands/ absent : la copie du harness est incomplète"
+  echo "▶ harness v$(harness_version) : commandes seules — aucun fichier de campagne touché"
+  install_commands 1
+  exit 0
+fi
+
 git rev-parse --git-dir >/dev/null 2>&1 || die "pas un dépôt git — le harness commite à chaque tour (git init d'abord)"
 
 PROJECT="$(basename "$PWD")"
@@ -242,18 +295,41 @@ PROJECT="$(basename "$PWD")"
 # project.sh… Sans `--force`, init.sh les conserve — et le nouveau projet
 # hériterait en silence des tâches d'un autre. On le détecte et on refuse.
 # (`--export` évite le problème à la source : il ne les copie jamais.)
-if [ -f "$H/project.sh" ] && [ "$FORCE" -eq 0 ]; then
-  prev="$(bash -c ". '$H/project.sh' 2>/dev/null; printf '%s' \"\${PROJECT_NAME:-}\"" 2>/dev/null)"
-  if [ -n "$prev" ] && [ "$prev" != "$PROJECT" ]; then
-    echo "⚠ $H/ contient déjà la campagne d'un AUTRE projet : « $prev » (ici : « $PROJECT »)." >&2
-    echo "  Copie du dossier entier, sans doute. Trois façons de repartir propre :" >&2
-    echo "    ./$H/init.sh --force            # réécrit project.sh ET la campagne" >&2
-    echo "    rm -f $H/SPEC.md $H/TODO.md $H/PROGRESS.md $H/DECISIONS.md $H/BUGS.md \\" >&2
-    echo "          $H/CLAUDE.md $H/prompt.md $H/project.sh $H/status.txt && ./$H/init.sh" >&2
-    echo "    (mieux : repartir d'un kit propre — ./$H/init.sh --export <dossier> depuis" >&2
-    echo "     le harness d'origine, qui n'exporte QUE le moteur)" >&2
-    echo "  (garder les logs de l'autre projet n'a pas de sens non plus : rm -rf $H/logs)" >&2
-    exit 1
+#
+# ⚠ L'identité comparée est un MARQUEUR DÉDIÉ, jamais `PROJECT_NAME`. Celui-ci
+# est un LIBELLÉ humain — « Nom affiché dans la bannière de démarrage » — que
+# l'on renomme précisément pour nommer sa campagne, et qui diffère donc
+# SYSTÉMATIQUEMENT du nom du dossier dans un `git worktree`, la topologie que ce
+# harness recommande pourtant lui-même. Les comparer faisait refuser init.sh sur
+# des campagnes parfaitement saines, en ne proposant que des issues
+# destructrices : celui qui venait réinstaller une commande y perdait sa
+# campagne. Un libellé n'est pas un identifiant.
+ID_FILE="$H/.project-id"
+prev=""
+[ -f "$ID_FILE" ] && prev="$(grep -v '^#' "$ID_FILE" 2>/dev/null | head -1 | tr -d '\r')"
+if [ -n "$prev" ] && [ "$prev" != "$PROJECT" ] && [ "$FORCE" -eq 0 ]; then
+  echo "⚠ $H/ vient d'un AUTRE projet : « $prev » (ici : « $PROJECT »)." >&2
+  echo "  Copie du dossier entier, sans doute : sa campagne (SPEC.md, TODO.md, PROGRESS.md…) est encore là." >&2
+  echo "  Sans rien détruire — si tu venais seulement (ré)installer les commandes :" >&2
+  echo "    ./$H/init.sh --commands-only" >&2
+  echo "  Pour repartir propre — ces deux-là EFFACENT la campagne présente :" >&2
+  echo "    ./$H/init.sh --force            # réécrit project.sh ET la campagne" >&2
+  echo "    rm -f $H/SPEC.md $H/TODO.md $H/PROGRESS.md $H/DECISIONS.md $H/BUGS.md \\" >&2
+  echo "          $H/CLAUDE.md $H/prompt.md $H/project.sh $H/status.txt && ./$H/init.sh" >&2
+  echo "  (mieux : repartir d'un kit propre — ./$H/init.sh --export <dossier> depuis" >&2
+  echo "   le harness d'origine, qui n'exporte QUE le moteur)" >&2
+  echo "  (garder les logs de l'autre projet n'a pas de sens non plus : rm -rf $H/logs)" >&2
+  exit 1
+fi
+# Installation antérieure au marqueur : le libellé reste le seul indice, et il
+# est AMBIGU — renommé pour la campagne, ou hérité d'un autre projet ? On ne
+# refuse rien sur un indice (c'était le défaut), on le DIT. Le marqueur posé
+# juste après tranche dès le portage suivant.
+if [ -z "$prev" ] && [ -f "$H/project.sh" ]; then
+  legacy="$(bash -c ". '$H/project.sh' 2>/dev/null; printf '%s' \"\${PROJECT_NAME:-}\"" 2>/dev/null)"
+  if [ -n "$legacy" ] && [ "$legacy" != "$PROJECT" ]; then
+    note "· installation antérieure au marqueur d'origine, et PROJECT_NAME=« $legacy » ≠ « $PROJECT »."
+    note "  Si ce $H/ vient d'un AUTRE projet, sa campagne est encore là : relire $H/TODO.md avant de lancer quoi que ce soit."
   fi
 fi
 
@@ -560,6 +636,18 @@ POLY_TXT="$(poly_block '# ')"
 
 echo "▶ harness v$(harness_version) : installation dans « $PROJECT » — pile détectée : $STACK"
 
+# Le marqueur d'origine, posé dès qu'il manque : une installation existante et
+# légitime l'ADOPTE donc à la première mise à jour, et le dossier devient
+# reconnaissable partout où on le copiera ensuite. `--force` le réécrit.
+if [ ! -f "$ID_FILE" ] || [ "$FORCE" -eq 1 ]; then
+  { echo "# Nom du dossier du projet d'accueil au moment de l'installation."
+    echo "# Sert UNIQUEMENT à reconnaître un dossier harness copié depuis un AUTRE"
+    echo "# projet. Ce n'est PAS un libellé — PROJECT_NAME (project.sh) l'est, et se"
+    echo "# renomme librement, notamment en git worktree. Ne pas éditer."
+    printf '%s\n' "$PROJECT"
+  } > "$ID_FILE" || die "impossible d'écrire $ID_FILE"
+fi
+
 # ── project.sh ──
 if [ -f "$H/project.sh" ] && [ "$FORCE" -eq 0 ]; then
   note "· $H/project.sh existe déjà — conservé (--force pour le réécrire)"
@@ -602,6 +690,17 @@ PROVIDER_PREFLIGHT="\${PROVIDER_PREFLIGHT:-auto}"
 STOP_TIMEOUT="\${STOP_TIMEOUT:-10}"
 AGENT_PREFLIGHT_CMD="\${AGENT_PREFLIGHT_CMD:-}"
 REVIEW_PREFLIGHT_CMD="\${REVIEW_PREFLIGHT_CMD:-}"
+# Le bac à sable de Codex peut exécuter l'agent sous un AUTRE compte que le
+# propriétaire des fichiers (c'est le cas sous Windows). Git refuse alors TOUTE
+# commande dans le dépôt — « detected dubious ownership » — et l'agent devient
+# aveugle à son propre statut et à son propre diff, sans que rien ne le dise.
+# Mesuré : un examinateur dans cet état a rendu « propre, 0 retouche » trois fois
+# de suite. \`on\` (le défaut) pose \`safe.directory\` dans l'environnement du shell
+# de l'agent — trois variables, rien d'écrit sur la machine, rien qui survive au
+# processus. \`off\` le coupe ; un \`shell_environment_policy\` posé explicitement
+# dans CODEX_EXTRA_ARGS ci-dessous reste prioritaire.
+CODEX_GIT_SAFE_DIRECTORY="\${CODEX_GIT_SAFE_DIRECTORY:-on}"
+
 # Tableaux Bash : chaque élément reste un argument, même avec des espaces.
 CODEX_EXTRA_ARGS=()
 CODEX_REVIEW_EXTRA_ARGS=()
@@ -734,7 +833,6 @@ EOF
 fi
 
 # ── Campagne : jamais écrasée sans --force (elle contient du travail) ──
-sed_replacement() { printf '%s' "$1" | sed 's/[\\&|]/\\&/g'; }
 subst() {   # $1 = gabarit, $2 = destination
   if [ -f "$2" ] && [ "$FORCE" -eq 0 ]; then note "· $2 existe déjà — conservé"; return; fi
   sed -e "s|@@PROJECT@@|$(sed_replacement "$PROJECT")|g" \
@@ -755,20 +853,8 @@ fi
 
 mkdir -p "$H/logs" && printf '*\n' > "$H/logs/.gitignore"
 
-# ── Commandes Claude Code — le cycle de vie complet, sans quoi il faut se
-# souvenir de l'ordre des scripts. Elles ne nomment aucun projet.
-# Sans ce dossier, les huit commandes n'existent PAS dans le projet d'accueil :
-# c'est init.sh qui les y dépose, et lui seul.
-if [ -d "$HERE/templates/commands" ]; then
-  mkdir -p .claude/commands
-  for f in "$HERE"/templates/commands/*.md; do
-    [ -f "$f" ] || continue
-    dest=".claude/commands/$(basename "$f")"
-    if [ -f "$dest" ] && [ "$FORCE" -eq 0 ]; then note "· $dest existe déjà — conservé"; continue; fi
-    sed -e "s|@@HARNESS@@|$(sed_replacement "$H")|g" "$f" > "$dest" || die "substitution impossible : $dest"
-  done
-  note "✔ commandes installées dans .claude/commands/ (/start-harness-loop, /harness-status…)"
-fi
+# Les commandes : celles qui MANQUENT (`--commands-only` rafraîchit les autres).
+install_commands 0
 
 for x in loop.sh init.sh lint.sh selftest.sh fake-agent.sh; do
   [ -f "$HERE/$x" ] && chmod +x "$HERE/$x" 2>/dev/null

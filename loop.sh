@@ -102,7 +102,8 @@ Usage : loop.sh [--check | --reset | --rescue | --pause | --stop | --stop-now | 
   --archive-done  archiver les lots finis entre deux sessions
   --init          créer la campagne (arguments transmis à init.sh)
 Réglages dans project.sh : AGENT_PROVIDER, AGENT_BIN, COMMIT_MODE,
-MAX_TURNS, MAX_TOKENS, MAX_COST, MAX_WALL_MINUTES, COLLAB_MODE.
+MAX_TURNS, MAX_TOKENS, MAX_COST, MAX_WALL_MINUTES, COLLAB_MODE,
+CODEX_GIT_SAFE_DIRECTORY.
 HELP
     exit 0 ;;
 esac
@@ -187,6 +188,18 @@ STALL_MAX="${STALL_MAX:-3}"          # tours SANS ÉCHEC et sans commit avant ab
 RESCUE_MAX="${RESCUE_MAX:-3}"
 INFRA_FAILURE_MAX="${INFRA_FAILURE_MAX:-3}"
 COMMIT_MODE="${COMMIT_MODE:-auto}" # auto : Codex=parent, Claude=agent
+# Le bac à sable de Codex peut exécuter l'agent sous un AUTRE compte que le
+# propriétaire des fichiers (c'est le cas sous Windows). Git refuse alors TOUTE
+# commande dans le dépôt — « detected dubious ownership » — et l'agent devient
+# aveugle à son propre statut et à son propre diff, SANS que rien ne le dise.
+# Mesuré : un examinateur dans cet état a rendu « propre, 0 retouche » trois
+# fois de suite ; le même, une fois la parade posée, a trouvé des retouches
+# réelles à chaque tour — dont un composant livré qu'aucun appelant n'utilisait.
+# Un examen aveugle qui approuve tout est PIRE qu'un examen absent : il donne
+# une garantie fausse. La parade n'expose que trois variables au shell de
+# l'agent, à la différence d'un héritage complet de l'environnement.
+# on | off.
+CODEX_GIT_SAFE_DIRECTORY="${CODEX_GIT_SAFE_DIRECTORY:-on}"
 RESCUE_LOG_MODE="${RESCUE_LOG_MODE:-commits}" # commits | single
 ALLOW_UNLIMITED="${ALLOW_UNLIMITED:-0}"
 CONTEXT_POLICY="${CONTEXT_POLICY:-warn}"
@@ -426,14 +439,36 @@ for args_name in CODEX_EXTRA_ARGS CODEX_REVIEW_EXTRA_ARGS CODEX_WRITABLE_DIRS CO
 done
 
 provider_args() { # fournisseur rôle ; résultat dans PROVIDER_ARGS
-  local server root roots
+  local server root roots own
   PROVIDER_ARGS=()
   if [ "$1" = codex ]; then
     if [ "$2" = audit ]; then PROVIDER_ARGS=(${CODEX_REVIEW_EXTRA_ARGS[@]+"${CODEX_REVIEW_EXTRA_ARGS[@]}"})
     else PROVIDER_ARGS=(${CODEX_EXTRA_ARGS[@]+"${CODEX_EXTRA_ARGS[@]}"}); fi
+    # Rendre git VISIBLE à l'agent (cf. CODEX_GIT_SAFE_DIRECTORY). Passé par
+    # l'environnement du shell plutôt qu'en écrivant dans une configuration
+    # git : rien n'est modifié hors du processus de l'agent, et le réglage
+    # disparaît avec lui. On s'efface devant un réglage explicite du projet —
+    # le nôtre viendrait APRÈS dans argv, et écraserait le sien en silence.
+    # `:-on` et non la variable nue : le banc EXTRAIT cette fonction et la
+    # source seule, sans le reste du fichier — un réglage nu la rendrait
+    # inutilisable hors de son contexte, et le cas tomberait sur `set -u`.
+    if [ "${CODEX_GIT_SAFE_DIRECTORY:-on}" = on ]; then
+      own=0
+      for server in ${PROVIDER_ARGS[@]+"${PROVIDER_ARGS[@]}"}; do
+        case "$server" in *shell_environment_policy*) own=1 ;; esac
+      done
+      [ "$own" -eq 1 ] || PROVIDER_ARGS+=( -c 'shell_environment_policy.set={GIT_CONFIG_COUNT="1",GIT_CONFIG_KEY_0="safe.directory",GIT_CONFIG_VALUE_0="*"}' )
+    fi
     for server in ${CODEX_DISABLED_MCP_SERVERS[@]+"${CODEX_DISABLED_MCP_SERVERS[@]}"}; do
       case "$server" in ''|*[!A-Za-z0-9_-]*) echo "nom de serveur MCP invalide : $server" >&2; return 1 ;; esac
-      PROVIDER_ARGS+=( -c "mcp_servers.\"$server\".enabled=false" )
+      # ⚠ Clé TOML NUE, jamais entre guillemets. La ligne ci-dessus garantit
+      # déjà un nom qui est une clé nue valide, donc les guillemets n'ajoutent
+      # aucune sécurité — et ils CASSENT tout : le CLI les prend à la lettre,
+      # fabrique une table `mcp_servers."<nom>"` NEUVE au lieu de fusionner avec
+      # le serveur déjà déclaré, et refuse de charger sa configuration («
+      # invalid transport »). Le processus meurt AVANT le premier événement :
+      # flux vide, code 1, et la boucle ne voit qu'un tour sans résultat.
+      PROVIDER_ARGS+=( -c "mcp_servers.$server.enabled=false" )
     done
     # Contrat relevé hors ligne (codex-cli 0.153.4, `exec resume --help`) : la
     # reprise accepte -c, -m, --json, refuse les options de premier lancement.
@@ -1656,7 +1691,7 @@ provider_preflight() { # fournisseur binaire rôle
 }
 
 preflight() {
-  local t
+  local t audit_no_model
   for t in "$TURN_TIMEOUT" "$VERIFY_TIMEOUT" "$PREFLIGHT_TIMEOUT"; do
     awk -v n="$t" 'BEGIN{exit !(n ~ /^[0-9]+([.][0-9]+)?$/ && n>0)}' || die "timeout invalide : $t (nombre strictement positif requis)"
   done
@@ -1680,6 +1715,22 @@ preflight() {
   git rev-parse --git-dir >/dev/null 2>&1 || die "pas un dépôt git : le harness commite, il lui en faut un (git init)"
   H_GIT_PREFIX="$(git rev-parse --show-prefix)$H/"
   git_write_preflight
+  case "$CODEX_GIT_SAFE_DIRECTORY" in on|off) ;; *) die "CODEX_GIT_SAFE_DIRECTORY invalide (on | off)" ;; esac
+  # ── Le worktree LIÉ, et l'agent qui ne peut pas commiter ──────────────────
+  # Dans un worktree lié, `index.lock` ne vit pas dans le dossier de travail
+  # mais dans les métadonnées du dépôt PRINCIPAL. Un agent enfermé dans un bac
+  # à sable qui n'autorise l'écriture que sous son dossier de travail échoue
+  # donc sur `git add`, en « Permission denied ». Mesuré sous Windows avec
+  # Codex : ni une racine d'écriture supplémentaire, ni un dossier autorisé en
+  # plus, ni une ACL nominative n'y changent quoi que ce soit.
+  # `git_write_preflight` ci-dessus sonde le PARENT — qui, lui, écrit très
+  # bien : sans ce contrôle, le refus ne se découvre qu'après plusieurs tours
+  # dont pas un seul n'a été commité. COMMIT_MODE=harness (le défaut de ce
+  # fournisseur) confie le commit au parent et règle le problème.
+  if [ "$PROVIDER" = codex ] && [ "$COMMIT_MODE" = agent ] \
+     && [ "$(git rev-parse --git-dir)" != "$(git rev-parse --git-common-dir)" ]; then
+    die "COMMIT_MODE=agent avec ce fournisseur dans un worktree LIÉ : son bac à sable ne peut pas écrire index.lock (il vit dans les métadonnées du dépôt principal, hors du dossier de travail) et aucun tour ne serait commité. → COMMIT_MODE=harness, le défaut de ce fournisseur" 15
+  fi
   case "$RESCUE_LOG_MODE" in commits|single) ;; *) die "RESCUE_LOG_MODE invalide (commits | single)" ;; esac
   for t in "$RESCUE_MAX" "$INFRA_FAILURE_MAX"; do
     case "$t" in ''|*[!0-9]*|0) die "RESCUE_MAX/INFRA_FAILURE_MAX doit être un entier positif" ;; esac
@@ -1782,8 +1833,30 @@ preflight() {
       review_models="$review_models + $PROVIDER:$reviewer_model"
     fi
     say "  examen : ACTIF · mode $COLLAB_MODE · reviewer $review_pair · modèles $review_models · $AUDIT_MAX_ROUNDS tour(s) d'assèchement"
-    if [ -z "$AUDIT_MODEL$CLAUDE_REVIEW_MODEL$CODEX_REVIEW_MODEL" ] && [ -n "$MODEL" ]; then
-      say "⚠ AUDIT_MODEL vide alors que MODEL=$MODEL : l'examinateur partira sur le défaut du CLI. Le prendre DIFFÉRENT du rédacteur est le fond de l'affaire — sinon il hérite de ses angles morts (cf. $H/project.sh)"
+    # Cet avertissement porte DEUX arguments, et ils n'ont pas la même portée.
+    #
+    # Le COÛT vaut toujours : un modèle d'examen vide, c'est le défaut du CLI,
+    # c'est-à-dire le plus CAPABLE, donc le plus cher — pour une tâche que ce
+    # moteur décrit lui-même comme « une fraction du travail d'un tour ».
+    # Mesuré sur une campagne réelle : 11,74 $, 5,71 $ et 9,98 $ pour trois
+    # relectures, la dernière n'ayant même rendu aucun verdict.
+    #
+    # Les ANGLES MORTS ne valent que si un examinateur relit avec le fournisseur
+    # du rédacteur (`solo`, ou `dual-review` où le principal relit aussi). En
+    # `cross-review` la diversité est acquise par construction — et un lecteur
+    # qui n'entend QUE cet argument-là en conclut, à raison, qu'il est en règle,
+    # laisse le réglage vide, et découvre la facture après. C'est arrivé : ne
+    # jamais réduire cet avertissement au seul argument de diversité.
+    audit_no_model=""
+    [ -n "$(review_model_for "$REVIEW_PROVIDER_RESOLVED")" ] || audit_no_model="$REVIEW_PROVIDER_RESOLVED"
+    if [ "$COLLAB_MODE" = dual-review ] && [ -z "$(review_model_for "$PROVIDER")" ]; then
+      audit_no_model="${audit_no_model:+$audit_no_model + }$PROVIDER"
+    fi
+    if [ -n "$audit_no_model" ]; then
+      say "⚠ modèle d'examen non réglé ($audit_no_model) : le défaut du CLI est le modèle le plus capable, donc le plus CHER — un modèle plus léger suffit à relire un diff (AUDIT_MODEL, cf. $H/project.sh)"
+      if [ "$REVIEW_PROVIDER_RESOLVED" = "$PROVIDER" ] || [ "$COLLAB_MODE" = dual-review ]; then
+        say "  et le prendre DIFFÉRENT du rédacteur${MODEL:+ (MODEL=$MODEL)} est le fond de l'affaire : même fournisseur, mêmes angles morts"
+      fi
     fi
   else
     say "⚠ examen DÉSACTIVÉ (AUDIT=0) — un tour vert mais CREUX ne sera repéré par personne avant la relecture humaine"

@@ -146,12 +146,35 @@ cd /projet && ./harness/init.sh --name "nom de la campagne"
 
 Copier le dossier entier au lieu d'un kit marche aussi, mais il embarque
 `SPEC.md`, `TODO.md`, `PROGRESS.md`, `project.sh` et les logs de l'autre projet.
-`init.sh` le détecte (le `PROJECT_NAME` du `project.sh` trouvé ne correspond pas
-au dossier courant) et **refuse** plutôt que de laisser le nouveau projet
+`init.sh` le détecte et **refuse** plutôt que de laisser le nouveau projet
 hériter en silence des tâches d'un autre — il donne alors les façons de repartir
 propre. C'est ce qui a réellement coûté une demi-heure de rétro-ingénierie sur
 un portage : `PROTECTED_FILES` pointait un document qui n'existait pas dans le
 dépôt d'accueil, et le préflight refusait de démarrer sur ce seul motif.
+
+Ce qu'il compare est un **marqueur dédié**, `harness/.project-id`, posé à
+l'installation et jamais exporté. Surtout pas `PROJECT_NAME`, qui est un
+**libellé** — le nom affiché dans la bannière, que l'on renomme précisément pour
+nommer sa campagne, et qui diffère donc *systématiquement* du nom du dossier dans
+un `git worktree`, la topologie que ce README recommande deux sections plus bas.
+Les confondre faisait refuser `init.sh` sur des campagnes parfaitement saines, en
+ne proposant que des issues destructrices : qui venait réinstaller une commande y
+perdait sa campagne. Une installation antérieure au marqueur l'adopte au premier
+`init.sh` ; entre-temps elle ne reçoit qu'un avertissement, jamais un refus.
+
+### Rafraîchir les seules commandes — `init.sh --commands-only`
+
+```bash
+./harness/init.sh --commands-only
+```
+
+Régénère `.claude/commands/` depuis `templates/commands/` — celles qui manquent
+**et** celles qui existent déjà. Ce sont des artefacts du moteur, sans contenu de
+campagne : seul `@@HARNESS@@` y est substitué, rien ne s'y perd. Le mode ne lit ni
+n'écrit aucun fichier de campagne et n'exige même pas un dépôt git. C'est la
+façon de rafraîchir les commandes après une mise à jour du moteur (`init.sh` nu
+n'installe que celles qui manquent), et la seule issue non destructrice quand la
+détection ci-dessus refuse de démarrer.
 
 `init.sh` détecte la pile (dotnet, node, python, go, rust, maven, gradle, make,
 **flutter**, **dart**, **php**), écrit `project.sh` avec des valeurs proposées,
@@ -805,6 +828,27 @@ dans les métadonnées Git réelles, y compris celles d'un worktree, puis la ret
 Il ne modifie aucune ACL. Des hooks Git ou des permissions plus fines peuvent
 encore refuser le commit : le travail est alors conservé et la campagne s'arrête.
 
+Cette sonde mesure le **parent**, jamais l'agent — et l'agent Codex, lui, est
+enfermé dans un bac à sable qui n'autorise l'écriture que sous son dossier de
+travail. Dans un `git worktree` **lié**, `index.lock` vit dans les métadonnées du
+dépôt principal, hors de ce dossier : `git add` y échoue en *Permission denied*,
+et ni une racine d'écriture supplémentaire, ni un dossier autorisé en plus, ni une
+ACL nominative n'y changent quoi que ce soit. Le préflight **refuse** désormais
+cette combinaison (`COMMIT_MODE=agent`, Codex, worktree lié) au lieu de la laisser
+découvrir après plusieurs tours dont pas un n'a été commité — `COMMIT_MODE=harness`,
+le défaut de ce fournisseur, confie le commit au parent et règle le problème.
+
+Symptôme voisin et plus insidieux : lorsque le bac à sable exécute l'agent sous un
+autre compte que le propriétaire des fichiers, git refuse **toute** commande
+(*detected dubious ownership*) et l'agent ne voit ni son statut ni son diff, sans
+que rien ne le dise. Mesuré : un examinateur dans cet état a rendu « propre, 0
+retouche » trois fois de suite ; le même, une fois `safe.directory` posé, a trouvé
+des retouches réelles à chaque tour — dont un composant livré qu'aucun appelant
+n'utilisait. Un examen aveugle qui approuve tout est pire qu'un examen absent.
+`CODEX_GIT_SAFE_DIRECTORY=on` (le défaut) pose ce réglage dans l'environnement du
+shell de l'agent, et rien d'autre : trois variables, aucune configuration git
+modifiée sur la machine, rien qui survive au processus.
+
 | Réglage | Comportement |
 |---|---|
 | `RESCUE_MAX=3` | Arrêt après des sauvetages successifs sur la même tâche ; les commits techniques ne réarment plus le compteur de progression. |
@@ -814,6 +858,7 @@ encore refuser le commit : le travail est alors conservé et la campagne s'arrê
 | `CONTEXT_POLICY=fail` | Refuse de lancer un tour si le chemin de lecture dépasse `CONTEXT_BUDGET`. Le défaut `warn` conserve le signal sans blocage. |
 | `PROVIDER_PREFLIGHT=auto` | Vérifie l'authentification si le CLI expose la commande ; `strict` refuse aussi un CLI qui ne permet pas ce contrôle ; `off` le désactive explicitement. |
 | `AGENT_PREFLIGHT_CMD`, `REVIEW_PREFLIGHT_CMD` | Commandes propres au projet pour vérifier la disponibilité sans génération ; un code non nul refuse le lancement. |
+| `CODEX_GIT_SAFE_DIRECTORY=on` | Rend git visible à l'agent Codex quand son bac à sable l'exécute sous un autre compte que le propriétaire des fichiers. `off` le désactive ; un `shell_environment_policy` explicite dans `CODEX_EXTRA_ARGS` reste prioritaire. |
 
 Le contrôle d'authentification utilise `codex login status` ou `claude auth status`,
 sans imprimer les données du compte. Il ne garantit **pas** un solde de jetons,

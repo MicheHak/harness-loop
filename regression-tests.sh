@@ -255,17 +255,45 @@ ARGS
   x=""
   grep -qx 'label="un chemin & des espaces"' "$d/harness/logs/.fake-argv" || x="$x execution"
   grep -q 'sandbox_workspace_write.writable_roots=\["un dossier avec espaces"\]' "$d/harness/logs/.fake-argv" || x="$x racines"
-  grep -q 'mcp_servers."test_server".enabled=false' "$d/harness/logs/.fake-argv" || x="$x mcp"
+  # Clé NUE : entre guillemets, le CLI fabrique une table neuve au lieu de
+  # fusionner, et meurt au chargement de sa configuration (« invalid transport »).
+  grep -qFx 'mcp_servers.test_server.enabled=false' "$d/harness/logs/.fake-argv" || x="$x mcp"
   grep -qx 'label="review séparée"' "$d/harness/logs/.fake-argv-audit" || x="$x review"
   grep -q writable_roots "$d/harness/logs/.fake-argv-audit" && x="$x reviewer-inscriptible"
+  # Rendre git visible à l'agent vaut pour les DEUX rôles — et d'abord pour
+  # l'examinateur : aveugle à son diff, il approuve tout sans le dire.
+  safe='shell_environment_policy.set={GIT_CONFIG_COUNT="1",GIT_CONFIG_KEY_0="safe.directory",GIT_CONFIG_VALUE_0="*"}'
+  grep -qFx "$safe" "$d/harness/logs/.fake-argv"       || x="$x safe-directory"
+  grep -qFx "$safe" "$d/harness/logs/.fake-argv-audit" || x="$x safe-directory-reviewer"
   [ -z "$x" ] && ok "arguments-natifs (valeurs indivisibles, rôles distincts)" || ko "arguments-natifs :$x (code=$got)"
+  # Le dépôt de CE cas est repris plus bas par la reprise Codex : son project.sh
+  # porte les tableaux que l'adaptateur extrait relit. Nommé explicitement — sur
+  # le `$d` ambiant, tout cas inséré entre les deux faisait tomber la reprise sur
+  # un `unbound variable`, sans un mot du vrai coupable. Mesuré.
+  ARGS_DIR="$d"
+
+  # `off` coupe l'injection ; un réglage explicite du projet la remplace au lieu
+  # de s'y ajouter — sinon le nôtre, venant APRÈS dans argv, écraserait le sien.
+  d="$(setup safe-directory-reglable)"
+  ENV="AGENT_PROVIDER=codex FAKE_STREAM_PROVIDER=codex CODEX_GIT_SAFE_DIRECTORY=off" MT=1 \
+    run_loop "$d" parent-ready >/dev/null 2>&1
+  x=""
+  grep -q 'shell_environment_policy' "$d/harness/logs/.fake-argv" && x="$x off-inopérant"
+  d="$(setup safe-directory-projet)"
+  printf 'CODEX_EXTRA_ARGS=(-c %s)\n' "'shell_environment_policy.inherit=\"all\"'" >> "$d/harness/project.sh"
+  ( cd "$d" && git add harness/project.sh && git commit -qm 'banc : politique du projet' ) >/dev/null 2>&1
+  ENV="AGENT_PROVIDER=codex FAKE_STREAM_PROVIDER=codex" MT=1 run_loop "$d" parent-ready >/dev/null 2>&1
+  grep -qFx 'shell_environment_policy.inherit="all"' "$d/harness/logs/.fake-argv" || x="$x reglage-projet-perdu"
+  grep -q 'GIT_CONFIG_COUNT' "$d/harness/logs/.fake-argv" && x="$x ecrase-le-reglage-projet"
+  [ -z "$x" ] && ok "safe-directory-reglable (off respecté, réglage du projet prioritaire)" || ko "safe-directory-reglable :$x"
+
 
   # Éprouver le point d'entrée de reprise sans génération réelle : le faux CLI
   # enregistre exactement argv, y compris le SID et les configurations.
-  sed -n '/^provider_args()/,/^stop_bounded()/p' "$HERE/loop.sh" | sed '$d' > "$d/harness/adapter.sh"
-  sed -n '/^bounded_run()/,/^) 3</p' "$HERE/loop.sh" >> "$d/harness/adapter.sh"
-  sed -n '/^stop_bounded()/,/^agent_run()/p' "$HERE/loop.sh" | sed '$d' >> "$d/harness/adapter.sh"
-  ( cd "$d" && . harness/project.sh && . harness/adapter.sh
+  sed -n '/^provider_args()/,/^stop_bounded()/p' "$HERE/loop.sh" | sed '$d' > "$ARGS_DIR/harness/adapter.sh"
+  sed -n '/^bounded_run()/,/^) 3</p' "$HERE/loop.sh" >> "$ARGS_DIR/harness/adapter.sh"
+  sed -n '/^stop_bounded()/,/^agent_run()/p' "$HERE/loop.sh" | sed '$d' >> "$ARGS_DIR/harness/adapter.sh"
+  ( cd "$ARGS_DIR" && . harness/project.sh && . harness/adapter.sh
     PROVIDER=codex; AGENT_BIN=./harness/fake-agent.sh; TIMEOUT_CMD=(); TURN_TIMEOUT=120; STOP_TIMEOUT=3; H=harness
     if python3 -c 'import json' >/dev/null 2>&1; then PYTHON=python3; else PYTHON=python; fi
     export FAKE_SCENARIOS=nothing
@@ -274,11 +302,57 @@ ARGS
   )
   x=""
   for arg in resume preserved-session 'label="un chemin & des espaces"'; do
-    grep -qxF -- "$arg" "$d/harness/logs/.fake-argv" || x="$x argument-perdu"
+    grep -qxF -- "$arg" "$ARGS_DIR/harness/logs/.fake-argv" || x="$x argument-perdu"
   done
-  grep -q 'writable_roots' "$d/harness/logs/.fake-argv" || x="$x racines-perdues"
-  grep -q 'test_server' "$d/harness/logs/.fake-argv" || x="$x mcp-perdu"
+  grep -q 'writable_roots' "$ARGS_DIR/harness/logs/.fake-argv" || x="$x racines-perdues"
+  grep -q 'test_server' "$ARGS_DIR/harness/logs/.fake-argv" || x="$x mcp-perdu"
   [ -z "$x" ] && ok "arguments-reprise-codex (SID et configurations conservés)" || ko "arguments-reprise-codex :$x"
+  # L'avertissement du modèle d'examen porte DEUX arguments de portée inégale.
+  # Le COÛT vaut partout : vide = défaut du CLI = le modèle le plus capable,
+  # donc le plus cher, pour « une fraction du travail d'un tour » — mesuré à
+  # 11,74 $, 5,71 $ et 9,98 $ sur trois relectures réelles. Les ANGLES MORTS ne
+  # valent que si un examinateur partage le fournisseur du rédacteur. Réduire
+  # l'avertissement au second argument le rend muet en cross-review, où le
+  # lecteur conclut alors qu'il est en règle et découvre la facture après : ce
+  # banc existe pour que cette erreur ne puisse pas être refaite deux fois.
+  d="$(setup audit-model-avertissement)"
+  ( cd "$d" && env AGENT_BIN=./harness/fake-agent.sh AUDIT=1 MODEL=redacteur-banc \
+      PROVIDER_PREFLIGHT=off bash harness/loop.sh --check >"$d.solo" 2>&1 )
+  ( cd "$d" && env AGENT_BIN=./harness/fake-agent.sh AUDIT=1 MODEL=redacteur-banc \
+      PROVIDER_PREFLIGHT=off COLLAB_MODE=cross-review REVIEW_AGENT_BIN=./harness/fake-agent.sh \
+      bash harness/loop.sh --check >"$d.croise" 2>&1 )
+  ( cd "$d" && env AGENT_BIN=./harness/fake-agent.sh AUDIT=1 MODEL=redacteur-banc \
+      AUDIT_MODEL=examinateur-leger PROVIDER_PREFLIGHT=off bash harness/loop.sh --check >"$d.regle" 2>&1 )
+  x=""
+  grep -q 'plus CHER' "$d.solo"     || x="$x solo-sans-cout"
+  grep -q 'angles morts' "$d.solo"  || x="$x solo-sans-angles-morts"
+  grep -q 'plus CHER' "$d.croise"   || x="$x croise-sans-cout"
+  grep -q 'angles morts' "$d.croise" && x="$x croise-angles-morts-hors-sujet"
+  grep -q 'plus CHER' "$d.regle"    && x="$x crie-alors-que-regle"
+  [ -z "$x" ] && ok "audit-model-avertissement (coût partout, angles morts si même fournisseur, muet si réglé)" \
+              || ko "audit-model-avertissement :$x"
+
+  # Codex dans un worktree LIÉ ne peut pas écrire index.lock : il vit dans les
+  # métadonnées du dépôt principal, hors de son bac à sable. Le préflight refuse
+  # au démarrage, au lieu de laisser découvrir au bout de plusieurs tours que
+  # rien n'a été commité — la sonde d'écriture, elle, mesure le PARENT.
+  d="$(setup worktree-codex)"
+  ( cd "$d" && git worktree add -q ../worktree-codex-lie -b campagne-banc ) >/dev/null 2>&1
+  w="$ROOT/worktree-codex-lie"
+  if [ -d "$w/harness" ]; then
+    ( cd "$w" && env AGENT_BIN=./harness/fake-agent.sh AGENT_PROVIDER=codex COMMIT_MODE=agent \
+        PROVIDER_PREFLIGHT=off bash harness/loop.sh --check >"$w.out" 2>&1 ); got=$?
+    x=""
+    [ "$got" -eq 15 ] || x="$x code=$got"
+    grep -q 'worktree' "$w.out" || x="$x sans-explication"
+    ( cd "$w" && env AGENT_BIN=./harness/fake-agent.sh AGENT_PROVIDER=codex \
+        PROVIDER_PREFLIGHT=off bash harness/loop.sh --check >"$w.auto" 2>&1 ) || x="$x defaut-refuse"
+    [ -z "$x" ] && ok "worktree-codex (COMMIT_MODE=agent refusé, le défaut passe)" \
+                || ko "worktree-codex :$x"
+    ( cd "$d" && git worktree remove --force ../worktree-codex-lie ) >/dev/null 2>&1
+  else
+    SKIP=$((SKIP+1)); printf '  \033[33m~\033[0m %s\n' "worktree-codex (git worktree indisponible)"
+  fi
 
   for action in pause stop-now; do
     d="$(setup "controle-$action")"
