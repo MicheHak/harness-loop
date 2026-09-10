@@ -455,7 +455,7 @@ if [ -n "${LAST_DIR:-}" ] && [ "$FILTER" = "" ]; then
                    || ko "consigne-injectee : manque$manque"
 fi
 # Un drapeau suivi de RIEN avale l'option suivante. Vérifié sur l'argv REÇU.
-if [ "$FILTER" = "" ]; then
+if [ "$FILTER" = "" ] || case "argv-denylist" in *"$FILTER"*) true ;; *) false ;; esac; then
   d="$(setup "argv-denylist")"
   ( cd "$d" && FAKE_SCENARIOS=nothing AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \
       DISALLOWED="" bash ./harness/loop.sh >"$d.out" 2>&1 )
@@ -474,6 +474,30 @@ if [ "$FILTER" = "" ]; then
   else
     ko "argv-denylist-pleine : la denylist n'atteint pas le CLI"
   fi
+  # Refuser l'USAGE d'un MCP ne l'empêche pas d'être CHARGÉ : mesuré, dix
+  # serveurs montés et maintenus pendant les 780 s d'un tour, tous refusés
+  # nommément. `--strict-mcp-config` est la seule prise côté Claude. En `auto`
+  # (le défaut) le moteur suit ce que le projet a déjà déclaré ; il ne se pose
+  # PAS quand le projet ne refuse aucun mcp__*, sinon on couperait les MCP de
+  # quelqu'un qui les veut.
+  d="$(setup "argv-strict-mcp")"
+  ( cd "$d" && FAKE_SCENARIOS=nothing AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \
+      DISALLOWED="WebFetch mcp__pixellab" bash ./harness/loop.sh >"$d.out" 2>&1 )
+  x=""
+  grep -qxF -- '--strict-mcp-config' "$d/harness/logs/.fake-argv" 2>/dev/null || x="$x absent-alors-que-mcp-refuse"
+  grep -q 'MCP non chargés\|serveurs MCP non chargés' "$d.out" || x="$x preflight-muet"
+  d="$(setup "argv-strict-mcp-sans-mcp")"
+  ( cd "$d" && FAKE_SCENARIOS=nothing AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \
+      DISALLOWED="WebFetch" bash ./harness/loop.sh >"$d.out" 2>&1 )
+  grep -qxF -- '--strict-mcp-config' "$d/harness/logs/.fake-argv" 2>/dev/null && x="$x pose-sans-raison"
+  d="$(setup "argv-strict-mcp-off")"
+  ( cd "$d" && FAKE_SCENARIOS=nothing AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \
+      DISALLOWED="mcp__pixellab" CLAUDE_STRICT_MCP=off bash ./harness/loop.sh >"$d.out" 2>&1 )
+  grep -qxF -- '--strict-mcp-config' "$d/harness/logs/.fake-argv" 2>/dev/null && x="$x off-ignore"
+  grep -q 'le chargement est payé' "$d.out" || x="$x off-sans-avertissement"
+  [ -z "$x" ] && ok "argv-strict-mcp (posé si DISALLOWED refuse un mcp__*, jamais sinon, off annoncé)" \
+              || ko "argv-strict-mcp :$x"
+
   # Les motifs À ESPACES (Bash(git push:*)…) : impossibles dans DISALLOWED
   # (découpé sur les espaces), ils passent par DISALLOWED_PATTERNS séparés par
   # « | » et doivent arriver au CLI en UN argument chacun, intacts.
@@ -682,7 +706,7 @@ echo "── Crochets du projet avant chaque vérification ──"
 rm -f "$ROOT/stop-temoin"
 ENV="STOP_APP=date>>../stop-temoin" \
 MT=1 expect "stop-app-tour-vert" 6 "commit-test"
-if [ "$FILTER" = "" ]; then
+if [ "$FILTER" = "" ] || case "stop-app" in *"$FILTER"*) true ;; *) false ;; esac; then
   if [ -s "$ROOT/stop-temoin" ]; then
     ok "stop-app-invoquee (trace laissée avant la vérification)"
   else
@@ -691,7 +715,22 @@ if [ "$FILTER" = "" ]; then
 fi
 # project_preverify : même contrat, en fonction — l'assainissement du projet
 # (tuer un worker zombie, un serveur de dev) avant chaque vérification.
-if [ "$FILTER" = "" ]; then
+if [ "$FILTER" = "" ] || case "preverify" in *"$FILTER"*) true ;; *) false ;; esac; then
+  # Le crochet ABSENT est le cas coûteux : quatre arrêts injustifiés, parce que
+  # l'avertissement vivait dans un commentaire de project.sh — là où on ne le
+  # relit plus une fois la campagne lancée. Le préflight le dit maintenant.
+  d="$(setup "preverify-absente")"
+  ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh --check >"$d.out" 2>&1 ); got=$?
+  x=""
+  [ "$got" -eq 0 ] || x="$x check=$got"
+  grep -q 'project_preverify non déclarée' "$d.out" || x="$x preflight-muet"
+  grep -q 'FAUX ROUGES' "$d.out" || x="$x cause-non-nommee"
+  d="$(setup "preverify-declaree-silencieuse")"
+  printf 'project_preverify() { :; }\n' >> "$d/harness/project.sh"
+  ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh --check >"$d.out" 2>&1 )
+  grep -q 'project_preverify non déclarée' "$d.out" && x="$x crie-alors-que-declaree"
+  [ -z "$x" ] && ok "preverify-absente-annoncee (garde-fou inactif annoncé, muet une fois déclaré)" \
+              || ko "preverify-absente-annoncee :$x"
   d="$(setup "preverify-invoquee")"
   printf 'project_preverify() { date >> ../preverify-temoin; }\n' >> "$d/harness/project.sh"
   ( cd "$d" && git add -A >/dev/null 2>&1 && git commit -q -m "banc : preverify" >/dev/null 2>&1 )
@@ -1047,7 +1086,7 @@ if [ "$FILTER" = "" ] || case "signal" in *"$FILTER"*) true ;; *) false ;; esac;
 fi
 
 echo "── Démarrage ──"
-if [ "$FILTER" = "" ]; then
+if [ "$FILTER" = "" ] || case "demarrage" in *"$FILTER"*) true ;; *) false ;; esac; then
   d="$(setup "verrou")" && mkdir -p "$d/harness/.lock"
   ( cd "$d" && FAKE_SCENARIOS=nothing AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh >"$d.out" 2>&1 )
   [ $? -eq 1 ] && grep -q "déjà en cours" "$d.out" && ok "verrou-deja-pris" || ko "verrou-deja-pris"
@@ -1078,6 +1117,21 @@ if [ "$FILTER" = "" ]; then
   [ -z "$(git -C "$d" status --porcelain)" ] || x="$x arbre-sale"
   [ -z "$x" ] && ok "check-scelle-le-compte (« à mesurer » remplacé par la mesure, commité)" \
               || { ko "check-scelle-le-compte :$x"; grep -i 'scell\|mesurer' "$d.out" | sed 's/^/      /'; }
+  # Le même repère, PLIÉ sur deux lignes : ni grep ni sed ne le voient. La
+  # fonction sortait en silence et `--check` répondait « ✔ préflight ok » — la
+  # campagne partait avec son critère n° 2 à l'état de gabarit (vécu deux fois).
+  # Elle doit désormais CRIER, et le scellement reste à la main.
+  d="$(setup "check-repere-replie")"
+  printf 'Objectif gel\xc3\xa9 du banc.\nTests au d\xc3\xa9part : \xc3\xa0 mesurer\n(`./harness/loop.sh --check`).\n' > "$d/harness/SPEC.md"
+  ( cd "$d" && git add -A >/dev/null 2>&1 && git commit -q -m "banc : SPEC repere replie" >/dev/null 2>&1 )
+  ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh --check >"$d.out" 2>&1 ); got=$?
+  x=""
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  grep -q 'coupé sur deux lignes' "$d.out" || x="$x avertissement-muet"
+  grep -q 'à mesurer' "$d/harness/SPEC.md" || x="$x spec-touchee"
+  [ -z "$(git -C "$d" status --porcelain)" ] || x="$x arbre-sale"
+  [ -z "$x" ] && ok "check-repere-replie (repli annoncé, SPEC.md jamais réécrite)" \
+              || { ko "check-repere-replie :$x"; grep -i 'scell\|mesurer\|coupé' "$d.out" | sed 's/^/      /'; }
   d="$(setup "lancement-ne-scelle-pas")"
   printf 'Objectif gelé du banc.\nTests au départ : à mesurer (`./harness/loop.sh --check`).\n' > "$d/harness/SPEC.md"
   ( cd "$d" && git add -A >/dev/null 2>&1 && git commit -q -m "banc : SPEC à mesurer" >/dev/null 2>&1 )
@@ -1094,6 +1148,27 @@ if [ "$FILTER" = "" ]; then
   else
     ko "preflight-annonce-la-version-du-moteur"; grep -i 'moteur' "$d.out" | sed 's/^/      /'
   fi
+
+  # La bannière annonçait la version INSTALLÉE et « copie conforme de … », sans
+  # jamais la comparer à la SOURCE : on pouvait tourner deux versions majeures
+  # en arrière sans qu'un mot ne le dise — et découvrir après coup qu'un
+  # avertissement, ou `--pause`, n'existait pas encore chez soi. Une source
+  # injoignable (autre poste, dossier déplacé) ne doit rien faire crier.
+  d="$(setup "preflight-version-en-retard")"
+  srcdir="$ROOT/source-du-moteur"; mkdir -p "$srcdir"; printf '99.0.0\n' > "$srcdir/VERSION"
+  shaval="$(tr -d '\r' < "$d/harness/loop.sh" | sha256 | cut -d' ' -f1)"
+  printf '# source  : %s\n# version : 0.0.0\n%s  loop.sh\n' "$srcdir" "$shaval" > "$d/harness/ENGINE.manifest"
+  ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh --check >"$d.out" 2>&1 )
+  x=""
+  grep -q 'la source est en 99\.0\.0' "$d.out" || x="$x retard-non-annonce"
+  d="$(setup "preflight-source-injoignable")"
+  shaval="$(tr -d '\r' < "$d/harness/loop.sh" | sha256 | cut -d' ' -f1)"
+  printf '# source  : %s\n# version : 0.0.0\n%s  loop.sh\n' "$ROOT/source-qui-nexiste-pas" "$shaval" > "$d/harness/ENGINE.manifest"
+  ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh --check >"$d.out" 2>&1 ); got=$?
+  [ "$got" -eq 0 ] || x="$x injoignable-bloque=$got"
+  grep -q 'la source est en' "$d.out" && x="$x crie-sur-source-injoignable"
+  [ -z "$x" ] && ok "preflight-version-en-retard (retard sur la source annoncé, muet si injoignable)" \
+              || ko "preflight-version-en-retard :$x"
 
   # Manifeste rendu en CRLF par un checkout Windows du dépôt d'ACCUEIL : le \r
   # collait aux chemins et TOUT le moteur passait pour « (supprimé) » — faux
@@ -1163,17 +1238,82 @@ if [ "$FILTER" = "" ]; then
       ok "init-scaffolde-un-depot-neuf (pile node, gabarits substitués, commandes installées)"
     fi
   fi
+  # Les deux variables de TEXTE LIBRE invitent à écrire une phrase à l'intérieur.
+  # Livrées en « ${VAR:-…} », une apostrophe SEULE y cassait le parseur de bash,
+  # et l'erreur pointait la fin du fichier — un nombre PAIR passe, donc le piège
+  # ne se déclenche qu'en réécrivant le texte, après une campagne entière sans
+  # rien. On les livre en affectation intérieure, où l'apostrophe est libre.
+  if [ -f "$d/harness/project.sh" ]; then
+    x=""; q="$(printf '\047')"
+    for v in PROJECT_NOTES FINISH_HINT; do
+      grep -q "^$v=\"\${$v:-" "$d/harness/project.sh" && x="$x $v-encore-en-piege"
+    done
+    awk -v q="$q" '{ if ($0 == "  FINISH_HINT=\"\"") print "  FINISH_HINT=\"Juger a l" q "oeil que ca marche\""; else print }' \
+      "$d/harness/project.sh" > "$d/harness/project.sh.part" \
+      && mv "$d/harness/project.sh.part" "$d/harness/project.sh" || x="$x injection-impossible"
+    grep -q "l${q}oeil" "$d/harness/project.sh" || x="$x texte-non-injecte"
+    bash -n "$d/harness/project.sh" 2>/dev/null || x="$x apostrophe-casse-le-parseur"
+    [ -z "$x" ] && ok "init-texte-libre-apostrophe (PROJECT_NOTES/FINISH_HINT acceptent une apostrophe seule)" \
+                || ko "init-texte-libre-apostrophe :$x"
+  fi
 
   # Copie du dossier ENTIER depuis un autre projet : init.sh doit REFUSER
   # plutôt que de laisser hériter la campagne du projet précédent.
   d="$ROOT/init-heritage"; mkdir -p "$d"
   cp -r "$ROOT/init/harness" "$d/harness" 2>/dev/null
   ( cd "$d" && git init -q . && bash harness/init.sh >"$d.out" 2>&1 )
-  if [ $? -ne 0 ] && grep -q "AUTRE projet" "$d.out"; then
-    ok "init-refuse-la-campagne-d-un-autre-projet"
+  if [ $? -ne 0 ] && grep -q "AUTRE projet" "$d.out" && grep -q -- '--commands-only' "$d.out"; then
+    ok "init-refuse-la-campagne-d-un-autre-projet (et propose une issue non destructrice)"
   else
     ko "init-refuse-la-campagne-d-un-autre-projet"; tail -3 "$d.out" | sed 's/^/      /'
   fi
+
+  # ⚠ Le LIBELLÉ n'est pas une identité. `PROJECT_NAME` est le nom affiché dans
+  # la bannière : on le renomme pour nommer sa campagne, et dans un `git
+  # worktree` — la topologie que ce harness recommande — il diffère TOUJOURS du
+  # nom du dossier. Le confondre avec l'identité du projet faisait refuser
+  # init.sh sur une campagne parfaitement saine, en ne proposant que des issues
+  # destructrices : celui qui venait réinstaller une commande y perdait sa
+  # campagne. C'est arrivé.
+  d="$ROOT/init-libelle-renomme"
+  cp -r "$ROOT/init" "$d" 2>/dev/null
+  rm -f "$d.out"
+  # Le marqueur dit le dossier d'accueil — l'installation est légitime ICI ;
+  # seul le LIBELLÉ a été renommé, comme on le fait pour nommer sa campagne.
+  printf '%s\n' "$(basename "$d")" > "$d/harness/.project-id"
+  ( cd "$d" && sed -i.bak 's|^PROJECT_NAME=.*|PROJECT_NAME="${PROJECT_NAME:-un libellé sans rapport — lot 1}"|' harness/project.sh \
+      && rm -f harness/project.sh.bak \
+      && rm -f .claude/commands/start-harness-loop.md \
+      && bash harness/init.sh >"$d.out" 2>&1 )
+  got=$?
+  if [ "$got" -ne 0 ]; then
+    ko "init-libelle-renomme-nest-pas-un-autre-projet : refus (code $got)"; tail -3 "$d.out" | sed 's/^/      /'
+  elif [ ! -f "$d/.claude/commands/start-harness-loop.md" ]; then
+    ko "init-libelle-renomme-nest-pas-un-autre-projet : commande manquante non réinstallée"
+  elif ! grep -q 'un libellé sans rapport' "$d/harness/project.sh"; then
+    ko "init-libelle-renomme-nest-pas-un-autre-projet : project.sh écrasé"
+  else
+    ok "init-libelle-renomme-nest-pas-un-autre-projet (worktree : libellé ≠ dossier)"
+  fi
+
+  # `--commands-only` : régénère TOUTES les commandes, ne touche à aucun fichier
+  # de campagne, et n'exige même pas un dépôt git. C'est le besoin réel derrière
+  # « rafraîchir une commande » — et la seule issue non destructrice d'un refus.
+  d="$ROOT/init-commands-only"
+  cp -r "$ROOT/init" "$d" 2>/dev/null
+  rm -rf "$d/.git"; rm -f "$d.out"
+  printf 'campagne intouchable\n' > "$d/harness/TODO.md"
+  printf 'perimee\n' > "$d/.claude/commands/harness-status.md"
+  rm -f "$d/.claude/commands/start-harness-loop.md"
+  ( cd "$d" && bash harness/init.sh --commands-only >"$d.out" 2>&1 ); got=$?
+  x=""
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  [ -f "$d/.claude/commands/start-harness-loop.md" ] || x="$x manquante-non-installee"
+  grep -q perimee "$d/.claude/commands/harness-status.md" && x="$x existante-non-rafraichie"
+  grep -q '@@HARNESS@@' "$d/.claude/commands/harness-status.md" && x="$x gabarit-non-substitue"
+  grep -q 'campagne intouchable' "$d/harness/TODO.md" || x="$x campagne-touchee"
+  [ -z "$x" ] && ok "init-commands-only (rafraîchit tout, ne touche pas la campagne, sans git)" \
+                || ko "init-commands-only :$x"
 
   # ⚠ Le project.sh généré met les valeurs entre GUILLEMETS DOUBLES : un
   # guillemet double dans un motif ou une commande casse la chaîne SANS erreur,
@@ -1556,6 +1696,18 @@ if [ "$FILTER" = "" ] || case "lint" in *"$FILTER"*) true ;; *) false ;; esac; t
   # l'absorber : le jeton injecté contient le nom du dossier du cas en
   # sous-chaîne, borné par des tirets, et lint DOIT rester vert.
   lint_case "harness-pro"           0 "echo '# voisin du cas lint-harness-propre du banc' >> harness/loop.sh"
+  # La RÉGION NEUTRALISÉE vaut aussi hors des scripts. Sans elle, le moteur ne
+  # pourrait pas écrire l'adresse de remontée de la règle 4 : ce dépôt-là porte
+  # forcément un nom de projet, et la règle 1 le refuserait. L'exception reste
+  # explicite dans le fichier — et tout ce qui est HORS région reste vérifié,
+  # sinon elle deviendrait une porte ouverte.
+# lint-ignore-begin : ces lignes INJECTENT le motif interdit pour vérifier que
+# la région neutralisée le couvre, et qu'elle ne couvre QUE lui.
+  lint_case "lint-region-neutralisee-md" 0 \
+    "printf '<!-- # lint-ignore-begin : adresse de remontee -->\nOuvrir une issue sur ZorglubTresUnique.\n<!-- # lint-ignore-end -->\n' >> harness/templates/prompt.md"
+  lint_case "lint-hors-region-md"        1 \
+    "printf '<!-- # lint-ignore-begin : raison -->\nrien\n<!-- # lint-ignore-end -->\nAdapte pour ZorglubTresUnique.\n' >> harness/templates/prompt.md"
+# lint-ignore-end
 fi
 
 # ── `--archive-done` ── chaque tour repaie la lecture de TODO.md : les lots
@@ -1602,7 +1754,7 @@ fi
 # un agent de clôture a lu un « /open-pr » dans un fichier du projet et a
 # PUBLIÉ. Le moteur ne peut pas l'empêcher (la denylist est la seule barrière
 # mécanique) : la consigne, elle, doit au moins l'interdire en toutes lettres.
-if [ "$FILTER" = "" ]; then
+if [ "$FILTER" = "" ] || case "gabarit-consigne" in *"$FILTER"*) true ;; *) false ;; esac; then
   if grep -q 'ouvres JAMAIS de PR' "$HERE/templates/prompt.md" \
      && grep -q 'git push' "$HERE/templates/prompt.md"; then
     ok "gabarit-interdit-la-publication (push/PR interdits, même suggérés par un fichier du projet)"
