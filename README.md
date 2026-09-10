@@ -431,6 +431,16 @@ session, commité si le fichier était propre. Une valeur mesurée par la machin
 n'a plus à être recopiée par un humain ; un lancement normal ne touche pas
 l'arbre et se contente de signaler le placeholder.
 
+Le repère doit tenir sur **une seule ligne** : `grep` et `sed` sont orientés
+ligne, donc « à mesurer » d'un côté et « (`… --check`) » de l'autre ne se
+reconnaissent plus. Jusqu'à la 2.2.0 la fonction sortait alors **en silence** —
+`--check` répondait « ✔ préflight ok » et la campagne partait avec son critère
+d'acceptation n° 2 resté à l'état de gabarit, donc sans plancher au garde-fou
+« le compte de tests ne baisse jamais » (vécu deux fois). Le repli est
+désormais annoncé, avec la marche à suivre ; sceller à travers un repli
+demanderait de réécrire la mise en forme d'un objectif GELÉ, ce que le moteur
+ne fait pas dans le dos de son auteur.
+
 > Note : le code 9 n'est atteignable que si le garde-fou de comptage est
 > désactivé (`COLLECT_CMD` vide). Partout ailleurs, le code 3 ou le code 11
 > arrive avant — c'est vérifié par le banc, pas supposé.
@@ -868,6 +878,7 @@ modifiée sur la machine, rien qui survive au processus.
 | `PROVIDER_PREFLIGHT=auto` | Vérifie l'authentification si le CLI expose la commande ; `strict` refuse aussi un CLI qui ne permet pas ce contrôle ; `off` le désactive explicitement. |
 | `AGENT_PREFLIGHT_CMD`, `REVIEW_PREFLIGHT_CMD` | Commandes propres au projet pour vérifier la disponibilité sans génération ; un code non nul refuse le lancement. |
 | `CODEX_GIT_SAFE_DIRECTORY=on` | Rend git visible à l'agent Codex quand son bac à sable l'exécute sous un autre compte que le propriétaire des fichiers. `off` le désactive ; un `shell_environment_policy` explicite dans `CODEX_EXTRA_ARGS` reste prioritaire. |
+| `CLAUDE_STRICT_MCP=auto` | Refuser l'USAGE d'un serveur MCP ne l'empêche pas d'être CHARGÉ : mesuré, dix serveurs montés et maintenus pendant les 780 s d'un tour, tous refusés nommément par `DISALLOWED`, dont un exposant près de 90 outils — payés en contexte à chaque tour **et** à chaque examen. `auto` ajoute `--strict-mcp-config` à l'invocation Claude dès que `DISALLOWED` refuse un outil `mcp__*` : le projet a déjà dit qu'il n'en voulait pas. `on` / `off` tranchent à la main, et `off` est annoncé au préflight. C'est la seule prise côté Claude — le CLI n'a pas d'équivalent par serveur du `-c mcp_servers.X.enabled=false` de Codex. |
 
 Le contrôle d'authentification utilise `codex login status` ou `claude auth status`,
 sans imprimer les données du compte. Il ne garantit **pas** un solde de jetons,

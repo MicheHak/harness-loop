@@ -474,6 +474,30 @@ if [ "$FILTER" = "" ] || case "argv-denylist" in *"$FILTER"*) true ;; *) false ;
   else
     ko "argv-denylist-pleine : la denylist n'atteint pas le CLI"
   fi
+  # Refuser l'USAGE d'un MCP ne l'empêche pas d'être CHARGÉ : mesuré, dix
+  # serveurs montés et maintenus pendant les 780 s d'un tour, tous refusés
+  # nommément. `--strict-mcp-config` est la seule prise côté Claude. En `auto`
+  # (le défaut) le moteur suit ce que le projet a déjà déclaré ; il ne se pose
+  # PAS quand le projet ne refuse aucun mcp__*, sinon on couperait les MCP de
+  # quelqu'un qui les veut.
+  d="$(setup "argv-strict-mcp")"
+  ( cd "$d" && FAKE_SCENARIOS=nothing AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \
+      DISALLOWED="WebFetch mcp__pixellab" bash ./harness/loop.sh >"$d.out" 2>&1 )
+  x=""
+  grep -qxF -- '--strict-mcp-config' "$d/harness/logs/.fake-argv" 2>/dev/null || x="$x absent-alors-que-mcp-refuse"
+  grep -q 'MCP non chargés\|serveurs MCP non chargés' "$d.out" || x="$x preflight-muet"
+  d="$(setup "argv-strict-mcp-sans-mcp")"
+  ( cd "$d" && FAKE_SCENARIOS=nothing AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \
+      DISALLOWED="WebFetch" bash ./harness/loop.sh >"$d.out" 2>&1 )
+  grep -qxF -- '--strict-mcp-config' "$d/harness/logs/.fake-argv" 2>/dev/null && x="$x pose-sans-raison"
+  d="$(setup "argv-strict-mcp-off")"
+  ( cd "$d" && FAKE_SCENARIOS=nothing AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \
+      DISALLOWED="mcp__pixellab" CLAUDE_STRICT_MCP=off bash ./harness/loop.sh >"$d.out" 2>&1 )
+  grep -qxF -- '--strict-mcp-config' "$d/harness/logs/.fake-argv" 2>/dev/null && x="$x off-ignore"
+  grep -q 'le chargement est payé' "$d.out" || x="$x off-sans-avertissement"
+  [ -z "$x" ] && ok "argv-strict-mcp (posé si DISALLOWED refuse un mcp__*, jamais sinon, off annoncé)" \
+              || ko "argv-strict-mcp :$x"
+
   # Les motifs À ESPACES (Bash(git push:*)…) : impossibles dans DISALLOWED
   # (découpé sur les espaces), ils passent par DISALLOWED_PATTERNS séparés par
   # « | » et doivent arriver au CLI en UN argument chacun, intacts.
@@ -1078,6 +1102,21 @@ if [ "$FILTER" = "" ] || case "demarrage" in *"$FILTER"*) true ;; *) false ;; es
   [ -z "$(git -C "$d" status --porcelain)" ] || x="$x arbre-sale"
   [ -z "$x" ] && ok "check-scelle-le-compte (« à mesurer » remplacé par la mesure, commité)" \
               || { ko "check-scelle-le-compte :$x"; grep -i 'scell\|mesurer' "$d.out" | sed 's/^/      /'; }
+  # Le même repère, PLIÉ sur deux lignes : ni grep ni sed ne le voient. La
+  # fonction sortait en silence et `--check` répondait « ✔ préflight ok » — la
+  # campagne partait avec son critère n° 2 à l'état de gabarit (vécu deux fois).
+  # Elle doit désormais CRIER, et le scellement reste à la main.
+  d="$(setup "check-repere-replie")"
+  printf 'Objectif gel\xc3\xa9 du banc.\nTests au d\xc3\xa9part : \xc3\xa0 mesurer\n(`./harness/loop.sh --check`).\n' > "$d/harness/SPEC.md"
+  ( cd "$d" && git add -A >/dev/null 2>&1 && git commit -q -m "banc : SPEC repere replie" >/dev/null 2>&1 )
+  ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh --check >"$d.out" 2>&1 ); got=$?
+  x=""
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  grep -q 'coupé sur deux lignes' "$d.out" || x="$x avertissement-muet"
+  grep -q 'à mesurer' "$d/harness/SPEC.md" || x="$x spec-touchee"
+  [ -z "$(git -C "$d" status --porcelain)" ] || x="$x arbre-sale"
+  [ -z "$x" ] && ok "check-repere-replie (repli annoncé, SPEC.md jamais réécrite)" \
+              || { ko "check-repere-replie :$x"; grep -i 'scell\|mesurer\|coupé' "$d.out" | sed 's/^/      /'; }
   d="$(setup "lancement-ne-scelle-pas")"
   printf 'Objectif gelé du banc.\nTests au départ : à mesurer (`./harness/loop.sh --check`).\n' > "$d/harness/SPEC.md"
   ( cd "$d" && git add -A >/dev/null 2>&1 && git commit -q -m "banc : SPEC à mesurer" >/dev/null 2>&1 )
@@ -1162,6 +1201,24 @@ if [ "$FILTER" = "" ] || case "demarrage" in *"$FILTER"*) true ;; *) false ;; es
     else
       ok "init-scaffolde-un-depot-neuf (pile node, gabarits substitués, commandes installées)"
     fi
+  fi
+  # Les deux variables de TEXTE LIBRE invitent à écrire une phrase à l'intérieur.
+  # Livrées en « ${VAR:-…} », une apostrophe SEULE y cassait le parseur de bash,
+  # et l'erreur pointait la fin du fichier — un nombre PAIR passe, donc le piège
+  # ne se déclenche qu'en réécrivant le texte, après une campagne entière sans
+  # rien. On les livre en affectation intérieure, où l'apostrophe est libre.
+  if [ -f "$d/harness/project.sh" ]; then
+    x=""; q="$(printf '\047')"
+    for v in PROJECT_NOTES FINISH_HINT; do
+      grep -q "^$v=\"\${$v:-" "$d/harness/project.sh" && x="$x $v-encore-en-piege"
+    done
+    awk -v q="$q" '{ if ($0 == "  FINISH_HINT=\"\"") print "  FINISH_HINT=\"Juger a l" q "oeil que ca marche\""; else print }' \
+      "$d/harness/project.sh" > "$d/harness/project.sh.part" \
+      && mv "$d/harness/project.sh.part" "$d/harness/project.sh" || x="$x injection-impossible"
+    grep -q "l${q}oeil" "$d/harness/project.sh" || x="$x texte-non-injecte"
+    bash -n "$d/harness/project.sh" 2>/dev/null || x="$x apostrophe-casse-le-parseur"
+    [ -z "$x" ] && ok "init-texte-libre-apostrophe (PROJECT_NOTES/FINISH_HINT acceptent une apostrophe seule)" \
+                || ko "init-texte-libre-apostrophe :$x"
   fi
 
   # Copie du dossier ENTIER depuis un autre projet : init.sh doit REFUSER

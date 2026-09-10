@@ -784,7 +784,14 @@ CODE_PATHS_RE="\${CODE_PATHS_RE:-$T_CODEPATHS}"
 
 # Texte libre ajouté à la consigne de CHAQUE tour : les contraintes que l'agent
 # doit connaître sans avoir à les découvrir. Court — c'est payé à chaque tour.
-PROJECT_NOTES="\${PROJECT_NOTES:-}"
+# ⚠ Écrire le texte dans l'affectation INTÉRIEURE, jamais dans un \${VAR:-…} :
+# une apostrophe SEULE y casse le parseur de bash (« unexpected EOF while
+# looking for matching \`'\` »), et l'erreur pointe la fin du fichier, pas la
+# ligne fautive. Un nombre PAIR d'apostrophes passe — d'où un piège qui ne se
+# déclenche qu'en réécrivant le texte. Ici, les apostrophes sont libres.
+if [ -z "\${PROJECT_NOTES:-}" ]; then
+  PROJECT_NOTES=""
+fi
 
 # L'objectif GELÉ : réécrit par l'agent ⇒ arrêt immédiat (code 2). Ajouter ici
 # le document de référence de la campagne (plan, audit, ticket) s'il y en a un.
@@ -797,7 +804,11 @@ PROTECTED_FILES="\${PROTECTED_FILES:-$H/SPEC.md}"
 BOM_REQUIRED_FILES="\${BOM_REQUIRED_FILES:-}"
 
 # Rappel affiché quand la campagne se termine.
-FINISH_HINT="\${FINISH_HINT:-}"
+# ⚠ Même règle que PROJECT_NOTES ci-dessus : le texte va dans l'affectation
+# intérieure, où une apostrophe seule ne casse rien.
+if [ -z "\${FINISH_HINT:-}" ]; then
+  FINISH_HINT=""
+fi
 
 # Vérifications de préflight propres au projet — appelée par loop.sh si elle
 # existe. \`die "message"\` refuse le démarrage. Facultative.

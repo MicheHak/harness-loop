@@ -141,6 +141,19 @@ fi
 if ! bash -n "$H/project.sh" 2>/dev/null; then
   echo "❌ $H/project.sh a une erreur de syntaxe — corrige-la avant tout lancement :" >&2
   bash -n "$H/project.sh" 2>&1 | sed 's/^/   /' >&2
+  # Le message de bash désigne la FIN du fichier, jamais la ligne fautive : sur
+  # un guillemet resté ouvert, il n'a plus rien à quoi se raccrocher. La cause
+  # de loin la plus fréquente ici est une apostrophe SEULE dans un texte libre
+  # écrit à l'intérieur d'un « ${VAR:-…} », où bash la prend pour une ouverture
+  # de citation. Un nombre PAIR d'apostrophes passe, d'où un piège qui ne se
+  # déclenche qu'en réécrivant le texte — après une campagne entière sans rien.
+  if bash -n "$H/project.sh" 2>&1 | grep -q "EOF\|matching"; then
+    echo "   piste : une apostrophe SEULE dans un « \${VAR:-…} » suffit à produire cette erreur." >&2
+    echo "   écrire les textes libres (PROJECT_NOTES, FINISH_HINT) dans une affectation simple :" >&2
+    echo "     if [ -z \"\${FINISH_HINT:-}\" ]; then" >&2
+    echo "       FINISH_HINT=\"… l'apostrophe y est libre …\"" >&2
+    echo "     fi" >&2
+  fi
   exit 1
 fi
 # shellcheck disable=SC1090
@@ -204,6 +217,9 @@ RESCUE_LOG_MODE="${RESCUE_LOG_MODE:-commits}" # commits | single
 ALLOW_UNLIMITED="${ALLOW_UNLIMITED:-0}"
 CONTEXT_POLICY="${CONTEXT_POLICY:-warn}"
 PROVIDER_PREFLIGHT="${PROVIDER_PREFLIGHT:-auto}" # auto | strict | off
+# Charger un serveur MCP coûte, même si son usage est refusé (cf. provider_args).
+# auto : refuser de les charger dès que DISALLOWED refuse un outil `mcp__*`.
+CLAUDE_STRICT_MCP="${CLAUDE_STRICT_MCP:-auto}" # auto | on | off
 FAIL_MAX="${FAIL_MAX:-2}"            # plantages non transitoires d'affilée avant abandon
 RETRY_WAIT="${RETRY_WAIT:-10}"       # pause après un plantage non transitoire
 API_RETRY_MAX="${API_RETRY_MAX:-3}"  # tentatives SUPPLÉMENTAIRES d'un même tour (erreur transitoire)
@@ -491,6 +507,35 @@ provider_args() { # fournisseur rôle ; résultat dans PROVIDER_ARGS
     fi
   elif [ "$2" = audit ]; then PROVIDER_ARGS=(${CLAUDE_REVIEW_EXTRA_ARGS[@]+"${CLAUDE_REVIEW_EXTRA_ARGS[@]}"})
   else PROVIDER_ARGS=(${CLAUDE_EXTRA_ARGS[@]+"${CLAUDE_EXTRA_ARGS[@]}"}); fi
+  # Refuser l'USAGE d'un serveur MCP n'empêche pas de le CHARGER. Mesuré sur un
+  # tour de 780 s : dix serveurs montés et maintenus d'un bout à l'autre, tous
+  # refusés nommément dans DISALLOWED, dont un qui expose près de 90 outils —
+  # payés en contexte à chaque tour ET à chaque examen. Le moteur appliquait la
+  # moitié de sa propre règle : il bloquait l'usage, il payait le chargement.
+  # `--strict-mcp-config` est la seule prise côté Claude ; le CLI n'a pas
+  # d'équivalent par serveur du `-c mcp_servers.X.enabled=false` de Codex.
+  if [ "$1" != codex ] && claude_strict_mcp; then
+    own=0
+    for server in ${PROVIDER_ARGS[@]+"${PROVIDER_ARGS[@]}"}; do
+      case "$server" in --strict-mcp-config) own=1 ;; esac
+    done
+    [ "$own" -eq 1 ] || PROVIDER_ARGS+=( --strict-mcp-config )
+  fi
+}
+# Vrai si l'invocation Claude doit refuser de charger les serveurs MCP.
+# `auto` (le défaut) suit ce que le projet a déjà déclaré : s'il refuse le
+# moindre outil `mcp__*`, il ne veut pas de MCP — les charger quand même ne
+# fait que payer. `on` / `off` tranchent à la main. Définie ICI, entre
+# `provider_args` et `stop_bounded`, parce que le banc extrait cette tranche du
+# fichier et la source seule : hors de sa tranche, elle serait introuvable.
+# Formes `${VAR:-...}` pour la même raison — `set -u` sinon.
+claude_strict_mcp() {
+  case "${CLAUDE_STRICT_MCP:-auto}" in
+    on)  return 0 ;;
+    off) return 1 ;;
+    auto) case "${DISALLOWED:-} ${DISALLOWED_PATTERNS:-}" in *mcp__*) return 0 ;; *) return 1 ;; esac ;;
+    *) return 1 ;;
+  esac
 }
 
 agent_run_raw() { # rôle prompt jsonl stderr debug modèle session fournisseur binaire
@@ -1238,7 +1283,23 @@ seal_check() {
 # ne commite jamais un fichier que l'humain avait en chantier.
 seal_ntests() {   # $1 = compte mesuré
   local ph='à mesurer ([^)]*--check[^)]*)' st
-  [ -f "$H/SPEC.md" ] && grep -q "$ph" "$H/SPEC.md" 2>/dev/null || return 0
+  [ -f "$H/SPEC.md" ] || return 0
+  # Le repère PLIÉ sur deux lignes est le cas qui coûte cher : `grep` et `sed`
+  # sont tous deux orientés ligne, donc « à mesurer » d'un côté et
+  # « (… --check) » de l'autre ne correspondent plus. Avant, la fonction sortait
+  # alors en silence : `--check` répondait « ✔ préflight ok » sans un mot, et la
+  # campagne partait avec son critère n° 2 resté à l'état de gabarit — plus
+  # aucun plancher au garde-fou « le compte de tests ne baisse jamais ». Vécu
+  # deux fois. On ne sait pas sceller à travers un repli sans réécrire la mise
+  # en forme de l'objectif GELÉ, ce qu'on refuse de faire dans le dos de
+  # l'auteur : on CRIE, et on dit quoi faire.
+  if ! grep -q "$ph" "$H/SPEC.md" 2>/dev/null; then
+    grep -q 'à mesurer' "$H/SPEC.md" 2>/dev/null || return 0
+    say "⚠ $H/SPEC.md porte « à mesurer » mais le repère est coupé sur deux lignes — il ne peut pas être scellé automatiquement ($1 test(s) mesurés)"
+    say "  le remettre sur UNE ligne sous la forme « à mesurer (\`./$H/loop.sh --check\`) » puis rejouer « ./$H/loop.sh --check », ou y écrire $1 à la main"
+    say "  sans ça, le critère « le compte de tests ne baisse jamais » n'a plus de plancher"
+    return 0
+  fi
   if [ "${CHECK_ONLY:-0}" -ne 1 ] || [ -s "$H/logs/gel.sha" ]; then
     say "⚠ $H/SPEC.md porte encore « à mesurer » pour le compte de tests de départ ($1 mesurés) — « ./$H/loop.sh --check » le scelle avant la première session$( [ -s "$H/logs/gel.sha" ] && printf ' ; ici, objectif déjà scellé : à la main')"
     return 0
@@ -1746,6 +1807,7 @@ preflight() {
   say "  fournisseur : $PROVIDER · CLI : $AGENT_BIN"
   case "$PROVIDER_PREFLIGHT" in auto|strict|off) ;; *) die "PROVIDER_PREFLIGHT invalide" ;; esac
   case "$CONTEXT_POLICY" in warn|fail) ;; *) die "CONTEXT_POLICY invalide (warn | fail)" ;; esac
+  case "$CLAUDE_STRICT_MCP" in auto|on|off) ;; *) die "CLAUDE_STRICT_MCP invalide (auto | on | off)" ;; esac
   provider_args "$PROVIDER" execution || die "arguments fournisseur invalides"
     if [ "$PROVIDER" = codex ]; then
     bounded_run "$PREFLIGHT_TIMEOUT" "$AGENT_BIN" exec --help >/dev/null 2>&1 || die "$AGENT_BIN ne fournit pas « exec » ou délai dépassé : CLI Codex incompatible"
@@ -1780,6 +1842,17 @@ preflight() {
   # MACHINE autant que du projet : les serveurs MCP branchés sur un poste ne
   # sont pas ceux d'un autre. À revoir (`claude mcp list`) à chaque portage.
   [ -n "$DISALLOWED$DISALLOWED_PATTERNS" ] || say "⚠⚠ DISALLOWED vide : l'agent tourne SANS aucun refus d'outil (réseau et MCP compris) — cf. $H/project.sh"
+  # Un garde-fou INACTIF s'annonce : refuser l'usage d'un MCP ne l'empêche pas
+  # d'être monté et maintenu pendant tout le tour, et facturé en contexte.
+  if [ "$PROVIDER" = claude ] || [ "$REVIEW_PROVIDER_RESOLVED" = claude ]; then
+    if claude_strict_mcp; then
+      say "ℹ serveurs MCP non chargés pour Claude (--strict-mcp-config)$( [ "$CLAUDE_STRICT_MCP" = auto ] && printf ' — déduit de DISALLOWED ; CLAUDE_STRICT_MCP=off pour les rendre')"
+    else
+      case "$DISALLOWED $DISALLOWED_PATTERNS" in
+        *mcp__*) say "⚠ DISALLOWED refuse des outils mcp__* mais CLAUDE_STRICT_MCP=off : les serveurs seront montés et maintenus pendant chaque tour ET chaque examen — l'usage est bloqué, le chargement est payé" ;;
+      esac
+    fi
+  fi
   # Le SPEC de la campagne PRÉCÉDENTE est le piège des campagnes enchaînées :
   # vécu, une campagne entière jouée avec l'objectif gelé de la précédente,
   # arbitré au doigt mouillé par l'agent de clôture. Le titre du TODO nomme la
