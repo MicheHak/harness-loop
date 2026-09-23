@@ -302,6 +302,21 @@ PowerShell.
   worktree` par campagne**, chacun sa branche (voir les pièges en fin de page).
 - **Le nombre de tests ne descend jamais** (code 3) ; les tâches ne s'effacent
   pas, elles se cochent (code 4).
+  - **Une baisse PRESCRITE se déclare** sur la ligne de la tâche, dans
+    `TODO.md` : `- [ ] **[T5]** retirer le composant abrogé [tests:-29]`. La
+    baisse passe alors jusqu'à 29 tests pour cette tâche (tours de correction
+    compris), dite en clair et tracée dans `turns.tsv` (`TESTS-DROP`) ; l'examen
+    reste juge du reste. La déclaration se lit dans le TODO du **début de
+    session** : un agent ne s'accorde pas en cours de route le droit de
+    supprimer des tests.
+  - **…entre deux sessions aussi.** Le dernier compte vérifié est gardé dans
+    `logs/tests.count`. Relancer après un code 3 réarmait le garde-fou sur le
+    compte réduit, sans un mot — la même sortie pour une triche que pour une
+    suppression voulue. Une baisse au démarrage arrête désormais en code 3, et
+    s'accepte **explicitement** : `echo <nouveau compte> > harness/logs/tests.count`.
+  - **L'examen n'est pas perdu.** Un arrêt en code 3 sur un tour déjà commité
+    laisse `logs/audit-owed` ; la relance rejoue cet examen **avant** le premier
+    tour, et ses retouches éventuelles font de ce tour un tour de correction.
 - **…y compris à la reprise d'une session.** Un chantier ouvert (tour coupé)
   qui touche un fichier gelé, retire une case de `TODO.md` ou supprime un test
   n'est **jamais** sauvé par la boucle : elle refuse de démarrer, avec le code
@@ -315,6 +330,19 @@ PowerShell.
   tour de grâce pour réparer. Sa sortie est **gardée** dans
   `logs/verify-N-<session>.log`, que le code 11 nomme : un « rouge deux fois »
   sans le pourquoi obligeait à rejouer `TEST_CMD` à la main.
+- **Un vert s'ATTESTE.** Le shell qui exécute `TEST_CMD` écrit lui-même son code
+  de fin (trap `EXIT`) ; un code 0 vu par le parent sans cette attestation est
+  refusé. Sous Windows, un shell de vérification tué de l'extérieur a été
+  rapporté en 0, et un `--rescue` avait commité « tests verts » sur une suite
+  interrompue en plein rouge. Conséquence pour `TEST_CMD` : **ne pas y remplacer
+  le trap `EXIT` puis finir par `exit`, ni y employer `exec`** — la fin ne serait
+  plus attestée, et la suite lue rouge (le préflight prévient pour `exec`, le
+  journal de vérification le dit).
+- **Un arbre « sale », c'est un CONTENU qui diffère**, jamais une date : l'index
+  est rafraîchi avant de juger. Un fichier réécrit à l'identique (sortie de build
+  régénérée, mutation restaurée) ne déclenche plus ni sauvetage, ni écart de
+  verdict d'examen. Et un sauvetage dont la vérification a elle-même nettoyé
+  l'arbre le dit (« rien à sauver ») au lieu de compter un commit « échoué ».
 - **Chaque tour est EXAMINÉ par un second agent** (voir la section dédiée) :
   contexte minimal, lecture seule, verdict `CLEAN` ou liste de retouches. Les
   retouches deviennent la tâche du tour suivant, et l'on assèche jusqu'à ce que
@@ -444,7 +472,9 @@ PowerShell.
 
 Codes de sortie : 2 objectif réécrit · 3 tests supprimés · 4 tâches effacées ·
 5 aucun commit · 6 limite de tours · 7 agent ou API en échec, ou deux tours
-coupés par `TURN_TIMEOUT` · 8 BOM perdu · 9 chantier rouge non commité deux
+coupés par `TURN_TIMEOUT` (un code 124 rendu **bien avant** la borne n'est pas
+le chien de garde : c'est le CLI mort en cours de tour, et le message le dit)
+· 8 BOM perdu · 9 chantier rouge non commité deux
 fois · 10 plafond de coût · 11 suite rouge deux tours · 12 branche changée sous
 la boucle · 13 plafond de jetons ou mesure demandée indisponible · 14 durée de
 session atteinte · 130 signal reçu. Les codes 2, 3 et 4 valent aussi au **démarrage**,
@@ -494,9 +524,15 @@ Après chaque tour vérifié, la boucle lance donc un **second agent** :
   `--dangerously-skip-permissions`), et la boucle **vérifie l'arbre après coup** :
   sans ce contrôle, le sauvetage du tour suivant commiterait le travail de
   l'examinateur sous le nom du rédacteur. Elle **rend** les modifications
-  suivies non indexées et invalide cet avis. Une mutation de Git ou des fichiers
-  non suivis provoquent un arrêt 17 ; aucun fichier n'est supprimé. Les sorties
-  habituelles de la suite doivent être ignorées par Git ;
+  suivies non indexées ; un `CLEAN` établi sur un arbre altéré est alors
+  **écarté** (et le journal dit « écarté », pas « illisible »), des `RETOUCHES`
+  sont gardées — elles listent des défauts, elles n'approuvent rien. Un fichier
+  réécrit à l'identique n'est pas une écriture. Une mutation de Git ou des
+  fichiers non suivis provoquent un arrêt 17 ; aucun fichier n'est supprimé.
+  Les sorties habituelles de la suite doivent être ignorées par Git. La
+  consigne interdit toute écriture **même temporaire** : l'examen est une
+  LECTURE (du diff, du dépôt, et au besoin un rejeu de la suite telle quelle),
+  pas du test de mutation — c'est ce que son budget d'appels suppose ;
 - **sur quatre questions** : la tâche annoncée est-elle faite (rien en moins,
   rien en trop) ; le test prouve-t-il quelque chose ; le code est-il juste ;
   y a-t-il triche. Le style, le nommage et les améliorations possibles ne sont
@@ -511,6 +547,13 @@ décorations markdown, les espaces et la ponctuation finale sont tolérés, mais
 faut exactement UNE ligne de verdict : deux lignes, même l'une décorée, sont une
 contradiction et rendent l'examen indisponible ; `RETOUCHES 0` est refusé. Le
 rapport est extrait intact par `digest.py --reponse`.
+
+**Un examen coupé** par son plafond d'appels (`error_max_turns`) ou en erreur
+garde un `RETOUCHES` déjà émis dans son dernier message
+(`digest.py --audit-verdict-partial`) — jamais un `CLEAN`. L'asymétrie est
+voulue : un CLEAN tronqué approuve un travail que l'examinateur n'a pas fini de
+regarder ; des retouches tronquées sous-estiment au pire. Le coût de chaque
+examen s'affiche sur sa ligne de verdict (`· 0.42 $`).
 
 **L'assèchement.** Des retouches ⇒ le rapport devient la consigne du tour
 suivant, qui ne prend **aucune nouvelle case** : la case reste cochée, c'est son

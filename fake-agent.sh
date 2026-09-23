@@ -362,6 +362,29 @@ case "$scenario" in
     tool Edit src/app.sh
     echo "# ligne écrite par l-examinateur" >> src/app.sh
     audit_out "AUDIT_VERDICT: CLEAN" "" ;;
+  audit-mute-restaure)   # mute un fichier suivi puis le rend OCTET POUR OCTET :
+    # aucun contenu n'a changé, le verdict doit compter (issue #20)
+    tool Bash "mutation puis restauration"
+    cp src/app.sh .mutation.bak
+    echo "# mutation temporaire" >> src/app.sh
+    cp .mutation.bak src/app.sh && rm -f .mutation.bak
+    audit_out "AUDIT_VERDICT: CLEAN" "" ;;
+  audit-ecrit-retouches)   # écrit malgré l'interdit, MAIS liste des retouches :
+    # elles n'approuvent rien, elles se gardent
+    tool Edit src/app.sh
+    echo "# ligne écrite par l-examinateur" >> src/app.sh
+    audit_out "AUDIT_VERDICT: RETOUCHES 1" "\\n1. src/app.sh:1 — cas vide non traité — ajouter le cas et son test." ;;
+  audit-coupe-retouches|audit-coupe-clean)   # plafond d'outils épuisé APRÈS avoir
+    # émis un verdict : le RETOUCHES se garde (issue #8), le CLEAN jamais
+    tool Read src/app.sh
+    if [ "$scenario" = audit-coupe-retouches ]; then
+      text "AUDIT_VERDICT: RETOUCHES 1\\n1. src/app.sh:1 — le test passerait aussi sans le code — le rendre discriminant."
+    else
+      text "AUDIT_VERDICT: CLEAN"
+    fi
+    tool Bash "une vérification de trop"
+    emit "{\"type\":\"result\",\"subtype\":\"error_max_turns\",\"is_error\":true,\"num_turns\":31,\"duration_ms\":4200,\"total_cost_usd\":0.09,\"session_id\":\"$SID\",\"usage\":{\"input_tokens\":$((FAKE_TOKEN_USAGE - 100)),\"output_tokens\":100}}"
+    exit 1 ;;
   audit-ecrit-neuf)   # fichier NON SUIVI : la boucle le signale sans le détruire
     tool Bash "sortie de test"
     echo "sortie laissée par un run de tests" > rapport-de-test.txt
@@ -394,6 +417,18 @@ case "$scenario" in
   crash)
     echo "boom" >&2
     exit 3 ;;
+  exit-124)   # le CLI meurt de LUI-MÊME en code 124, bien avant TURN_TIMEOUT :
+    # ce n'est pas le chien de garde (issue #17)
+    tool Read src/app.sh
+    exit 124 ;;
+  commit-test-salit)   # tâche commitée, puis un fichier SUIVI réécrit (sortie de
+    # build relancée à la main) — la vérification suivante le régénère (issue #19)
+    echo "FEATURE_$n=1" >> src/app.sh
+    printf '#!/usr/bin/env bash\ngrep -q "^FEATURE_%s=1$" src/app.sh\n' "$n" > "tests/test_feature$n.sh"
+    tick_one; progress "T$n"
+    git add -A >/dev/null 2>&1 && git commit -q -m "faux agent : tâche $n [T$n]" >/dev/null 2>&1
+    printf 'compilé autrement\n' > build/out.txt
+    result success false 0.30 ;;
   timeout-probe)   # dépasse TURN_TIMEOUT (réglé bas par le cas) : coupé sans événement terminal
     sleep 8
     exit 3 ;;

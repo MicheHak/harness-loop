@@ -50,6 +50,9 @@ STOP_APP="${STOP_APP:-true}"
 # tour, autorise un sauvetage et tranche une revendication de fin de campagne.
 # Vide (pile inconnue) ⇒ le préflight REFUSE de démarrer, et c'est voulu : une
 # commande qui réussit toujours validerait chaque tour sans rien vérifier.
+# Le shell qui l'exécute ATTESTE sa fin par un trap EXIT : n'y remplacez pas
+# ce trap pour finir par `exit` ni employer `exec` : la fin ne serait plus
+# attestée, et la suite lue rouge.
 TEST_CMD="${TEST_CMD:-}"
 
 # Compilation seule, facultative : uniquement citée dans la consigne de l'agent.
