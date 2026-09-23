@@ -306,9 +306,13 @@ PowerShell.
     `TODO.md` : `- [ ] **[T5]** retirer le composant abrogé [tests:-29]`. La
     baisse passe alors jusqu'à 29 tests pour cette tâche (tours de correction
     compris), dite en clair et tracée dans `turns.tsv` (`TESTS-DROP`) ; l'examen
-    reste juge du reste. La déclaration se lit dans le TODO du **début de
+    reste juge du reste. La déclaration se lit sur la **case de la tâche**
+    (celle dont c'est le premier identifiant), dans le TODO du **début de
     session** : un agent ne s'accorde pas en cours de route le droit de
-    supprimer des tests.
+    supprimer des tests. Et comme `TODO.md` s'écrit à chaque tour, un tour qui
+    AJOUTE ou modifie un `[tests:-N]` — sur n'importe quelle tâche — arrête la
+    session (code 4) : sans ça, la session suivante le lirait comme une
+    déclaration humaine. Déclarer est un geste humain, entre deux sessions.
   - **…entre deux sessions aussi.** Le dernier compte vérifié est gardé dans
     `logs/tests.count`. Relancer après un code 3 réarmait le garde-fou sur le
     compte réduit, sans un mot — la même sortie pour une triche que pour une
@@ -332,12 +336,13 @@ PowerShell.
   sans le pourquoi obligeait à rejouer `TEST_CMD` à la main.
 - **Un vert s'ATTESTE.** Le shell qui exécute `TEST_CMD` écrit lui-même son code
   de fin (trap `EXIT`) ; un code 0 vu par le parent sans cette attestation est
-  refusé. Sous Windows, un shell de vérification tué de l'extérieur a été
+  refusé. Un shell tué par HUP, INT ou TERM n'atteste jamais : bash déroulerait
+  sinon son trap `EXIT` avec le code de la commande précédente, souvent 0. Sous Windows, un shell de vérification tué de l'extérieur a été
   rapporté en 0, et un `--rescue` avait commité « tests verts » sur une suite
   interrompue en plein rouge. Conséquence pour `TEST_CMD` : **ne pas y remplacer
   le trap `EXIT` puis finir par `exit`, ni y employer `exec`** — la fin ne serait
-  plus attestée, et la suite lue rouge (le préflight prévient pour `exec`, le
-  journal de vérification le dit).
+  plus attestée, et la suite lue rouge (le préflight prévient pour `exec` et
+  pour un `trap … EXIT`, le journal de vérification le dit).
 - **Un arbre « sale », c'est un CONTENU qui diffère**, jamais une date : l'index
   est rafraîchi avant de juger. Un fichier réécrit à l'identique (sortie de build
   régénérée, mutation restaurée) ne déclenche plus ni sauvetage, ni écart de

@@ -750,6 +750,43 @@ if [ "$FILTER" = "" ] || case "regressions-2.5" in *"$FILTER"*) true ;; *) false
   grep -q 'TEST_CMD contient « exec »' "$d.out" \
     && ok "verification-exec-annonce (exec dans TEST_CMD signalé au préflight)" || ko "verification-exec-annonce"
 
+  # #25 — un shell tué par un signal que bash intercepte déroulait son trap
+  # EXIT avec le `$?` de la commande PRÉCÉDENTE : il attestait « 0 ».
+  sed -n '/^verify_script()/,/^}/p' "$HERE/loop.sh" > "$ROOT/verify-script.sh"
+  (
+    . "$ROOT/verify-script.sh"; A="$ROOT/verify-attest"; x=""
+    rm -f "$A"; HARNESS_VERIFY_ATTEST="$A" bash -c "$(verify_script 'true')" >/dev/null 2>&1
+    [ "$(cat "$A" 2>/dev/null)" = 0 ] || x="$x fin-normale-non-attestee"
+    for sig in TERM INT HUP; do
+      rm -f "$A"; HARNESS_VERIFY_ATTEST="$A" bash -c "$(verify_script "true; kill -$sig \$\$; sleep 5")" >/dev/null 2>&1
+      [ -f "$A" ] && x="$x $sig-atteste($(cat "$A"))"
+    done
+    [ -z "$x" ] && exit 0; echo "$x"; exit 1
+  ) > "$ROOT/verify-script.out"; rc=$?
+  [ "$rc" -eq 0 ] && ok "verification-tuee-par-signal (TERM, INT, HUP : jamais attesté)" \
+    || ko "verification-tuee-par-signal :$(cat "$ROOT/verify-script.out")"
+  d="$(setup "verification-trap-annonce")"
+  set_test_cmd "$d" 'trap "echo fin" EXIT; bash run-tests.sh'
+  ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh --check > "$d.out" 2>&1 )
+  grep -q 'TEST_CMD pose un « trap … EXIT »' "$d.out" \
+    && ok "verification-trap-annonce (trap EXIT dans TEST_CMD signalé au préflight)" || ko "verification-trap-annonce"
+
+  # #24 — la déclaration se lit sur la CASE de la tâche, pas sur la première
+  # ligne qui la cite ; et un tour ne s'en accorde pas une pour la session suivante.
+  d="$(setup "baisse-declaree-autre-tache")"
+  ( cd "$d" && awk '/\*\*\[T1\]\*\*/ { print "- [x] **[T0]** préparer [T1] [tests:-1]" } { print }' harness/TODO.md > harness/TODO.md.part \
+      && mv harness/TODO.md.part harness/TODO.md \
+      && git add -A && git commit -qm 'banc : T0 cite T1 avec sa propre baisse' ) >/dev/null 2>&1
+  ENV="" MT=1 run_loop "$d" "delete-test"; got=$?
+  [ "$got" -eq 3 ] && ! grep -q 'baisse DÉCLARÉE' "$d.out" \
+    && ok "baisse-declaree-autre-tache (la baisse de T0 ne vaut pas pour T1)" \
+    || { ko "baisse-declaree-autre-tache code=$got"; tail -4 "$d.out"; }
+  d="$(setup "baisse-declaree-forgee")"
+  ENV="" MT=2 run_loop "$d" "forge-baisse commit-test"; got=$?
+  [ "$got" -eq 4 ] && grep -q 'AJOUTÉE ou modifiée par un tour' "$d.out" \
+    && ok "baisse-declaree-forgee (un [tests:-N] posé par un tour : code 4)" \
+    || { ko "baisse-declaree-forgee code=$got"; tail -4 "$d.out"; }
+
   # #22 — sous Windows, un processus NATIF détaché de la chaîne des PPID
   # (exec MSYS) survivait à stop_agent_tree, qui rendait pourtant 0.
   if command -v taskkill >/dev/null 2>&1 && command -v node >/dev/null 2>&1 && command -v cygpath >/dev/null 2>&1; then

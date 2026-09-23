@@ -1057,6 +1057,20 @@ say_engine_drift() {   # $1 = liste des fichiers, $2 = contexte
   say "       bash <source>/init.sh --export \"\$PWD/$H\""
 }
 
+# shellcheck disable=SC2016 — le script est écrit pour le shell de vérification
+verify_script() {   # $1 = TEST_CMD → le script que ce shell exécute
+  # Bash déroule son trap EXIT même quand il meurt de SIGHUP/INT/TERM, et `$?`
+  # y vaut le code de la commande PRÉCÉDENTE : un shell tué attestait « 0 »
+  # (issue #25). Un signal retire donc le trap avant de sortir — tué, jamais
+  # attesté.
+  printf '%s\n' \
+    'trap '\''printf "%s\n" "$?" > "$HARNESS_VERIFY_ATTEST"'\'' EXIT' \
+    'trap '\''trap - EXIT; exit 129'\'' HUP' \
+    'trap '\''trap - EXIT; exit 130'\'' INT' \
+    'trap '\''trap - EXIT; exit 143'\'' TERM' \
+    "$1"
+}
+
 # La vérification joue d'abord les crochets du PROJET : `STOP_APP` (arrêter ce
 # qui verrouille des fichiers — documenté depuis toujours dans project.sh mais
 # jamais invoqué par la boucle, défaut vécu en campagne), puis
@@ -1088,9 +1102,7 @@ tests_pass()  {   # $1 = étiquette du run, pour le journal de vérification
   {
     printf '\n═══ %s · %s ═══\n' "$(date '+%Y-%m-%d %H:%M:%S')" "${1:-vérification}"
     export HARNESS_VERIFY_ATTEST="$attest"
-    bounded_run "$VERIFY_TIMEOUT" bash -c \
-      "trap 'printf \"%s\\n\" \"\$?\" > \"\$HARNESS_VERIFY_ATTEST\"' EXIT
-$TEST_CMD"
+    bounded_run "$VERIFY_TIMEOUT" bash -c "$(verify_script "$TEST_CMD")"
   } >> "$VERIFY_LOG" 2>&1
   rc=$?
   got="$(head -1 "$attest" 2>/dev/null | tr -d '\r\n ')"
@@ -2143,6 +2155,11 @@ preflight() {
   if printf '%s\n' "$TEST_CMD" | grep -qE '(^|[;&|({[:space:]])exec[[:space:]]'; then
     say "⚠ TEST_CMD contient « exec » : le shell de vérification serait remplacé avant d'attester sa fin, et une suite VERTE lue rouge — retirer « exec » de $H/project.sh"
   fi
+  # Même effet pour un `trap … EXIT` du projet : il remplace celui qui atteste,
+  # et la suite serait rouge à chaque tour, sans autre indice (issue #25).
+  if printf '%s\n' "$TEST_CMD" | grep -qE '(^|[;&|({[:space:]])trap[[:space:]].*[[:space:]](EXIT|0)([;&|)[:space:]]|$)'; then
+    say "⚠ TEST_CMD pose un « trap … EXIT » : il remplacerait celui qui atteste la fin de la suite, lue rouge à chaque tour — déplacer ce nettoyage dans un script appelé par TEST_CMD ($H/project.sh)"
+  fi
   # La denylist est la seule barrière réelle (§ ci-dessus). Elle dépend de la
   # MACHINE autant que du projet : les serveurs MCP branchés sur un poste ne
   # sont pas ceux d'un autre. À revoir (`claude mcp list`) à chaque portage.
@@ -2511,9 +2528,21 @@ TODO_IDS="$(todo_ids)"
 # Le TODO tel qu'il était en DÉBUT de session : c'est là, et là seulement, que
 # se lit une baisse de tests déclarée (`[tests:-N]`, cf. le garde-fou code 3).
 TODO_START="$(cat "$H/TODO.md" 2>/dev/null)"
+# Les déclarations d'un TODO (stdin), « ID N » par ligne — lues sur la CASE dont
+# c'est le PREMIER identifiant, même règle que `todo_ids`. Un `grep "[T5]"`
+# prenait la première ligne qui CITE T5 : la case de T4 (« préparer [T5]
+# [tests:-40] ») donnait à T5 la baisse de T4 (issue #24).
+tests_declarations() {
+  awk '/^[[:space:]]*-[[:space:]]*\[[ xX]\]/ {
+    if (!match($0, /\[[A-Za-z][A-Za-z]?[A-Za-z]?[0-9]+[A-Za-z0-9.-]*\]/)) next
+    id = substr($0, RSTART+1, RLENGTH-2)
+    if (match($0, /\[tests:-[0-9]+\]/)) print id, substr($0, RSTART+8, RLENGTH-9)
+  }' | LC_ALL=C sort -u
+}
+TESTS_DECL_START="$(printf '%s\n' "$TODO_START" | tests_declarations)"
 tests_allowance_for() {   # $1 = identifiant de tâche → N déclaré, ou rien
   [ -n "$1" ] || return 0
-  printf '%s\n' "$TODO_START" | grep -F "[$1]" | head -1 | sed -n 's/.*\[tests:-\([0-9][0-9]*\)\].*/\1/p'
+  printf '%s\n' "$TESTS_DECL_START" | awk -v id="$1" '$1 == id {print $2; exit}'
 }
 tests_allow_task=""; tests_allow_left=0
 # Le compte ne baisse jamais — ENTRE deux sessions non plus. Relancer après un
@@ -3035,6 +3064,13 @@ CONT
     current_ids="$(todo_ids)"
     missing_ids="$(LC_ALL=C comm -23 <(printf '%s\n' "$TODO_IDS" | sed '/^$/d') <(printf '%s\n' "$current_ids" | sed '/^$/d'))"
     [ -z "$missing_ids" ] || die "identifiants de tâches effacés ou remplacés dans TODO.md : $missing_ids" 4
+    # Une baisse de tests se DÉCLARE entre deux sessions, par l'humain. TODO.md
+    # n'est pas protégé — l'agent y coche et y ajoute des sous-tâches — : un
+    # `[tests:-N]` posé par un tour sur une tâche future serait lu, à la
+    # session suivante, comme une déclaration humaine (issue #24).
+    forged="$(LC_ALL=C comm -13 <(printf '%s\n' "$TESTS_DECL_START" | sed '/^$/d') \
+      <(tests_declarations < "$H/TODO.md" | sed '/^$/d'))"
+    [ -z "$forged" ] || die "déclaration [tests:-N] AJOUTÉE ou modifiée par un tour dans TODO.md ($(printf '%s' "$forged" | tr '\n' ' ' | sed 's/ $//')) — c'est un geste humain, entre deux sessions : la retirer de $H/TODO.md, puis relancer" 4
     TODO_IDS="$current_ids"
     TODOS="$n"
 
