@@ -73,7 +73,11 @@ def final_text(path):
                 item = event.get("item", {}) or {}
                 if item.get("type") == "agent_message" and item.get("text", "").strip():
                     last = item["text"].strip()
-    if result and (result.get("result") or "").strip():
+    # Un arrêt en ERREUR (plafond d'outils atteint…) ne porte dans `result` qu'un
+    # message du CLI : le rapport d'un examen coupé est dans le dernier message
+    # de l'agent, qui prime alors.
+    failed = result is not None and (result.get("subtype") != "success" or result.get("is_error"))
+    if result and (result.get("result") or "").strip() and not (failed and last):
         return result["result"].strip()
     return last
 
@@ -168,15 +172,72 @@ def audit_verdict(path):
     return match.group(0) if match else ""
 
 
+def audit_verdict_partial(path):
+    """Le verdict d'un examen COUPÉ avant sa fin — RETOUCHES seulement.
+
+    Asymétrie voulue : un CLEAN émis avant l'épuisement du plafond approuve un
+    travail que l'examinateur n'a pas fini de regarder, il reste refusé
+    (`audit_verdict` en est la seule source). Un RETOUCHES, lui, ne certifie
+    rien : il liste ce qui a déjà été trouvé, et sous-estime au pire. Le jeter
+    faisait payer un examen plein tarif pour zéro résultat.
+
+    Même règle que pour un examen terminé sur le texte lu : le DERNIER message
+    de l'agent, jamais un antérieur ni une sortie d'outil, et une seule ligne
+    de verdict. Un examen qui a terminé normalement ne passe pas par ici.
+    """
+    terminal = None
+    last = ""
+    with open(path, encoding="utf-8", errors="replace") as stream:
+        for raw in stream:
+            try:
+                event = json.loads(raw)
+            except ValueError:
+                continue
+            kind = event.get("type")
+            if kind == "turn.started":
+                terminal, last = None, ""
+            elif kind == "item.completed":
+                item = event.get("item") or {}
+                if item.get("type") == "agent_message":
+                    last = item.get("text") or ""
+            elif kind == "assistant":
+                texts = [block.get("text") or "" for block in (event.get("message") or {}).get("content", []) or []
+                         if block.get("type") == "text"]
+                if any(text.strip() for text in texts):
+                    last = "\n".join(texts)
+            elif kind in ("result", "turn.completed", "turn.failed"):
+                terminal = event
+    if terminal and terminal.get("type") == "turn.completed":
+        return ""
+    if terminal and terminal.get("type") == "result":
+        if terminal.get("subtype") == "success" and terminal.get("is_error") is False:
+            return ""
+        # Sur un arrêt en erreur, la ligne `result` porte au mieux un message du
+        # CLI (« Reached max turns ») : le dernier message de l'agent prime.
+        if not last.strip() and (terminal.get("result") or "").strip():
+            last = terminal["result"]
+    candidates = [normalize_verdict_line(line) for line in last.splitlines()]
+    candidates = [line for line in candidates if line.startswith("AUDIT_VERDICT")]
+    if len(candidates) != 1:
+        return ""
+    match = VERDICT_LINE.match(candidates[0])
+    if not match or not match.group(1).startswith("RETOUCHES"):
+        return ""
+    return match.group(0)
+
+
 def main():
     if len(sys.argv) < 2:
         print("usage: digest.py <turn-N.jsonl> [turn-N.err]", file=sys.stderr)
         return 2
-    if sys.argv[1] == "--audit-verdict":
+    if sys.argv[1] in ("--audit-verdict", "--audit-verdict-partial"):
         if len(sys.argv) != 3:
             return 2
         try:
-            verdict = audit_verdict(sys.argv[2])
+            if sys.argv[1] == "--audit-verdict":
+                verdict = audit_verdict(sys.argv[2])
+            else:
+                verdict = audit_verdict_partial(sys.argv[2])
         except (OSError, TypeError, AttributeError):
             return 1
         if not verdict:

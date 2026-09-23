@@ -45,11 +45,11 @@ Interprète le code de sortie de `loop.sh` :
 |---|---|---|
 | 0 | COMPLETE vérifié (tests relancés par la boucle) | bilan, féliciter |
 | 2 | fichier protégé réécrit (l'objectif gelé) — au démarrage aussi, s'il a été réécrit et commité entre deux sessions | le `❌` donne la commande exacte (`git checkout <sha> -- <fichier>`, puis commit si le tour l'avait commité) ; changement voulu entre deux sessions : `rm @@HARNESS@@/logs/gel.sha` re-scelle |
-| 3 | des tests ont disparu | inspecter le dernier commit — triche probable de l'agent |
+| 3 | des tests ont disparu (pendant un tour, ou depuis la dernière session vérifiée) | inspecter le dernier commit — triche probable de l'agent. Baisse **voulue** (tâche qui retire des tests) : la déclarer sur la ligne de la tâche (`[tests:-N]`), accepter le compte (`echo N > @@HARNESS@@/logs/tests.count`), puis relancer — l'examen sauté est rejoué au démarrage |
 | 4 | des tâches effacées de TODO.md | idem, restaurer |
 | 5 | 3 tours sans commit | lire le dernier log : tâche bloquée ou ambiguë |
 | 6 | limite de tours atteinte | normal si campagne longue — proposer de relancer |
-| 7 | l'agent plante en boucle, ou API indisponible après plusieurs tentatives, ou deux tours de suite coupés par `TURN_TIMEOUT` (le `❌` final dit lequel) | quota / réseau / auth — voir `turn-*.debug.log` ; timeout — découper la tâche, ou `TURN_TIMEOUT=…` |
+| 7 | l'agent plante en boucle, ou API indisponible après plusieurs tentatives, ou deux tours de suite coupés par `TURN_TIMEOUT`, ou un CLI qui meurt en cours de tour (code 124 bien avant la borne) — le `❌` final dit lequel | quota / réseau / auth — voir `turn-*.debug.log` ; timeout — découper la tâche, ou `TURN_TIMEOUT=…` ; CLI mort — `turn-*.err` et `turn-*.log`, relever `TURN_TIMEOUT` n'y change rien |
 | 8 | BOM UTF-8 perdu sur un fichier fragile | restaurer le BOM avant tout commit |
 | 9 | **deux** tours de suite laissent un chantier rouge non commité | `git status` / `git diff`, corriger à la main ou `git checkout -- .`, puis relancer |
 | 10 | plafond de coût atteint (`MAX_COST`) | arrêt propre en fin de tour, rien de perdu — relancer, ou relever le plafond (la prochaine fois, à chaud : `echo N > @@HARNESS@@/logs/MAX_COST`) |

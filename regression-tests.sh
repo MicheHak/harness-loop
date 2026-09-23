@@ -534,6 +534,10 @@ if [ "$FILTER" = "" ] || case "regressions-2.0" in *"$FILTER"*) true ;; *) false
       [ -z "$x" ] && ok "controle-stop-differe (l'agent finit, 130 sans vérification, travail sauvé par --rescue)" \
         || { ko "controle-stop-differe :$x"; tail -4 "$d.out"; }
     else
+      # On laisse à l'agent le temps de finir son `sleep 4` : vérifié à
+      # l'instant du retour de la boucle, un agent SURVIVANT passait pour
+      # interrompu — c'est ainsi que le défaut de #22 traversait ce cas.
+      sleep 5
       [ -f "$d/harness/logs/agent-finished" ] && x="$x agent-non-interrompu"
       [ -z "$x" ] && ok "controle-signal-immediat (TERM : agent interrompu avant sa fin, 130)" \
         || { ko "controle-signal-immediat :$x"; tail -4 "$d.out"; }
@@ -591,4 +595,226 @@ if [ "$FILTER" = "" ] || case "regressions-2.0" in *"$FILTER"*) true ;; *) false
   ( cd "$d" && bash harness/loop.sh --help > "$d.help" ); got=$?
   [ "$got" -eq 0 ] && grep -q -- '--confirm-stopped' "$d.help" && grep -q -- '--stop-now' "$d.help" && grep -q -- '--pause' "$d.help" \
     && ok "aide-controles (pause, stop, stop-now, confirm-stopped)" || ko "aide-controles"
+fi
+
+if [ "$FILTER" = "" ] || case "regressions-2.5" in *"$FILTER"*) true ;; *) false ;; esac; then
+  echo "── Régressions 2.5.0 : version nue, code 124, arbre nettoyé, verdict écarté, examen coupé, baisse de tests déclarée, attestation de fin, arrêt natif ──"
+
+  # TEST_CMD à espaces : par project.sh, commité — `ENV` se découpe sur les blancs.
+  set_test_cmd() {   # $1 = dépôt, $2 = commande
+    printf 'TEST_CMD=%s
+' "$(printf '%q' "$2")" >> "$1/harness/project.sh"
+    ( cd "$1" && git add -A && git commit -qm 'banc : TEST_CMD du cas' ) >/dev/null 2>&1
+  }
+
+  # #15/#16/#18 — une copie fraîchement exportée porte `+g<sha>`, sa source
+  # non : les deux se comparent NUES. Un vrai retard, lui, crie toujours.
+  d="$(setup "version-nue-copie-a-jour")"
+  srcdir="$ROOT/source-a-jour"; mkdir -p "$srcdir"; printf '2.4.1\n' > "$srcdir/VERSION"
+  printf '2.4.1+gb27d80d\n' > "$d/harness/VERSION"
+  shaval="$(tr -d '\r' < "$d/harness/loop.sh" | sha256 | cut -d' ' -f1)"
+  printf '# source  : %s\n# version : 2.4.1+gb27d80d\n%s  loop.sh\n' "$srcdir" "$shaval" > "$d/harness/ENGINE.manifest"
+  ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh --check >"$d.out" 2>&1 )
+  x=""
+  grep -q 'la source est en' "$d.out" && x="$x crie-sur-copie-a-jour"
+  printf '2.5.0\n' > "$srcdir/VERSION"
+  ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh --check >"$d.out" 2>&1 )
+  grep -q 'la source est en 2\.5\.0' "$d.out" || x="$x retard-reel-muet"
+  [ -z "$x" ] && ok "version-nue (copie estampillée +g… muette, vrai retard annoncé)" || ko "version-nue :$x"
+
+  # #17 — un CLI mort en 124 bien avant TURN_TIMEOUT n'est pas le chien de
+  # garde : ni le diagnostic, ni le remède d'arrêt ne doivent le prétendre.
+  d="$(setup "code-124-sans-chien-de-garde")"
+  ENV="" MT=3 run_loop "$d" "exit-124 exit-124"; got=$?
+  x=""
+  [ "$got" -eq 7 ] || x="$x code=$got"
+  grep -q "ce n'est PAS le chien de garde" "$d.out" || x="$x diagnostic-absent"
+  grep -q 'tour interrompu par TURN_TIMEOUT\|tour coupé par TURN_TIMEOUT' "$d.out" && x="$x accuse-TURN_TIMEOUT"
+  grep -q 'meurt en cours de tour' "$d.out" || x="$x remede-d-arret-faux"
+  [ -z "$x" ] && ok "code-124-sans-chien-de-garde (CLI mort nommé, TURN_TIMEOUT hors de cause)" \
+    || { ko "code-124-sans-chien-de-garde :$x"; tail -5 "$d.out"; }
+
+  # #19 — une sortie de build SUIVIE, réécrite par l'agent puis régénérée à
+  # l'identique par la vérification du sauvetage : rien à sauver, et surtout
+  # pas « commit de sauvetage échoué » ni un compteur dirty_red armé. Le
+  # premier run de la suite ne régénère pas (build incrémental), le second si.
+  d="$(setup "sauvetage-arbre-nettoye")"
+  (
+    cd "$d" && mkdir -p build && printf 'compilé\n' > build/out.txt && printf '.regen\n' > .gitignore
+    printf '#!/usr/bin/env bash\nbash run-tests.sh || exit 1\n[ ! -f .regen ] || printf "compilé\\n" > build/out.txt\ntouch .regen\n' > build.sh
+    git add -A && git commit -qm 'banc : sortie de build suivie'
+  ) >/dev/null 2>&1
+  set_test_cmd "$d" 'bash build.sh'; ENV="" MT=1 run_loop "$d" "commit-test-salit"; got=$?
+  x=""
+  [ "$got" -eq 6 ] || x="$x code=$got"
+  grep -q "l'arbre s'est nettoyé pendant la vérification" "$d.out" || x="$x nettoyage-non-dit"
+  grep -q 'commit de sauvetage a' "$d.out" && x="$x faux-echec-de-commit"
+  grep -q 'chantier rouge' "$d.out" && x="$x dirty_red-arme"
+  [ -z "$(git -C "$d" status --porcelain)" ] || x="$x arbre-sale"
+  [ -z "$x" ] && ok "sauvetage-arbre-nettoye (sortie de build régénérée : rien à sauver, rien d'armé)" \
+    || { ko "sauvetage-arbre-nettoye :$x"; tail -8 "$d.out"; }
+
+  # #20 — un verdict n'est plus « illisible » quand il est ÉCARTÉ ; une
+  # mutation rendue octet pour octet n'est pas une écriture ; des retouches
+  # restent des retouches même si l'examinateur a écrit.
+  run_examen25() {
+    local nom="$1" scen="$2" aud="$3" mt="$4" dd; shift 4
+    dd="$(setup "$nom")" || return 1
+    ( cd "$dd" && env FAKE_SCENARIOS="$scen" FAKE_AUDIT_SCENARIOS="$aud" \
+        AGENT_BIN=./harness/fake-agent.sh AUDIT=1 MAX_TURNS="$mt" \
+        RETRY_WAIT=0 API_RETRY_WAIT=1 TURN_TIMEOUT=120 "$@" \
+        bash ./harness/loop.sh > "$dd.out" 2>&1 )
+    EXAMEN_RC=$?; EXAMEN_DIR="$dd"
+  }
+  run_examen25 "examen-mutation-restauree" "commit-test" "audit-mute-restaure" 1
+  x=""
+  grep -q 'EXAMEN.*CLEAN' "$EXAMEN_DIR.out" || x="$x verdict-perdu"
+  grep -q "arbre est sale APRÈS l'examen" "$EXAMEN_DIR.out" && x="$x faux-positif-d-ecriture"
+  [ -z "$x" ] && ok "examen-mutation-restauree (contenu identique : le CLEAN compte)" || ko "examen-mutation-restauree :$x"
+  run_examen25 "examen-clean-ecarte-dit-pourquoi" "commit-test" "audit-ecrit" 1
+  x=""
+  grep -q 'verdict CLEAN lu mais ÉCARTÉ' "$EXAMEN_DIR.out" || x="$x motif-absent"
+  grep -q 'sans verdict lisible' "$EXAMEN_DIR.out" && x="$x dit-illisible"
+  grep -q 'verdict=indisponible' "$EXAMEN_DIR/harness/logs/audit.tsv" 2>/dev/null || x="$x clean-accepte"
+  [ -z "$x" ] && ok "examen-clean-ecarte-dit-pourquoi (intégrité violée ≠ verdict illisible)" || ko "examen-clean-ecarte-dit-pourquoi :$x"
+  run_examen25 "examen-retouches-malgre-ecriture" "commit-test" "audit-ecrit-retouches" 1
+  grep -q 'verdict=retouches' "$EXAMEN_DIR/harness/logs/audit.tsv" 2>/dev/null \
+    && [ -z "$(git -C "$EXAMEN_DIR" status --porcelain)" ] \
+    && ok "examen-retouches-malgre-ecriture (retouches gardées, arbre rendu)" || ko "examen-retouches-malgre-ecriture"
+
+  # #8 — examen coupé par son plafond : un RETOUCHES déjà émis se garde, un
+  # CLEAN jamais ; la consigne interdit l'écriture même temporaire ; le coût
+  # de chaque examen se lit dans le journal.
+  run_examen25 "examen-coupe-retouches" "commit-test" "audit-coupe-retouches" 1
+  x=""
+  grep -q 'verdict=retouches' "$EXAMEN_DIR/harness/logs/audit.tsv" 2>/dev/null || x="$x retouches-jetees"
+  grep -q 'examen coupé avant sa fin' "$EXAMEN_DIR.out" || x="$x coupure-non-dite"
+  grep -q 'le rendre discriminant' "$EXAMEN_DIR"/harness/logs/audit-1-*.rapport.md 2>/dev/null || x="$x rapport-perdu"
+  grep -q 'retouche(s).*· 0.09 \$' "$EXAMEN_DIR.out" || x="$x cout-invisible"
+  ap="$(ls "$EXAMEN_DIR"/harness/logs/audit-1-*.prompt.md 2>/dev/null | head -1)"
+  grep -q 'MÊME TEMPORAIRE' "$ap" 2>/dev/null || x="$x consigne-autorise-la-mutation"
+  [ -z "$x" ] && ok "examen-coupe-retouches (verdict partiel gardé, rapport transmis, coût affiché, examen léger)" || ko "examen-coupe-retouches :$x"
+  run_examen25 "examen-coupe-clean" "commit-test" "audit-coupe-clean" 1
+  grep -q 'verdict=indisponible' "$EXAMEN_DIR/harness/logs/audit.tsv" 2>/dev/null \
+    && ! grep -q 'verdict=clean' "$EXAMEN_DIR/harness/logs/audit.tsv" 2>/dev/null \
+    && ok "examen-coupe-clean (un CLEAN tronqué ne certifie rien)" || ko "examen-coupe-clean"
+
+  # #21 — une baisse de tests PRESCRITE se déclare sur la ligne de la tâche ;
+  # non déclarée, l'arrêt code 3 garde l'examen dû, et la relance ne réarme
+  # pas le garde-fou en silence.
+  d="$(setup "baisse-de-tests-declaree")"
+  ( cd "$d" && sed -i.bak 's/\*\*\[T1\]\*\* première/**[T1]** première [tests:-1]/' harness/TODO.md && rm -f harness/TODO.md.bak \
+      && git add -A && git commit -qm 'banc : T1 déclare une baisse' ) >/dev/null 2>&1
+  ENV="" MT=1 run_loop "$d" "delete-test"; got=$?
+  [ "$got" -eq 6 ] && grep -q 'baisse DÉCLARÉE' "$d.out" && grep -q 'TESTS-DROP' "$d/harness/logs/turns.tsv" \
+    && ok "baisse-de-tests-declaree ([tests:-1] : la suppression prescrite passe, tracée)" \
+    || { ko "baisse-de-tests-declaree code=$got"; tail -4 "$d.out"; }
+  d="$(setup "baisse-de-tests-non-declaree")"
+  x=""
+  ENV="AUDIT=1" MT=1 run_loop "$d" "delete-test"; got=$?
+  [ "$got" -eq 3 ] || x="$x code=$got"
+  [ -f "$d/harness/logs/audit-owed" ] || x="$x examen-du-oublie"
+  grep -q 'la déclarer sur la ligne de la tâche' "$d.out" || x="$x procedure-muette"
+  ENV="AUDIT=1" MT=1 run_loop "$d" "nothing"; got=$?
+  { [ "$got" -eq 3 ] && grep -q 'BAISSÉ depuis la dernière session' "$d.out"; } || x="$x relance-rearme-en-silence($got)"
+  ( cd "$d" && ls tests | grep -c '^test_.*\.sh$' > harness/logs/tests.count )
+  ENV="AUDIT=1" MT=1 run_loop "$d" "nothing"; got=$?
+  grep -q 'examen DÛ' "$d.out" || x="$x examen-du-non-rejoue"
+  grep -q 'EXAMEN.*CLEAN' "$d.out" || x="$x examen-du-sans-verdict"
+  [ -f "$d/harness/logs/audit-owed" ] && x="$x marqueur-garde"
+  [ -z "$x" ] && ok "baisse-de-tests-non-declaree (code 3, relance refusée jusqu'à acceptation, examen dû rejoué)" \
+    || { ko "baisse-de-tests-non-declaree :$x"; tail -5 "$d.out"; }
+
+  # #23 — un shell de vérification qui rend 0 sans dérouler sa fin ne
+  # certifie rien ; un `exit` explicite, lui, atteste normalement.
+  d="$(setup "verification-sans-attestation")"
+  set_test_cmd "$d" 'trap - EXIT; exit 0'; ENV="" MT=2 run_loop "$d" "commit-test commit-test"; got=$?
+  [ "$got" -eq 11 ] && grep -q 'SANS attestation de fin' "$d.out" \
+    && ok "verification-sans-attestation (0 sans fin attestée : vert refusé)" \
+    || { ko "verification-sans-attestation code=$got"; tail -4 "$d.out"; }
+  d="$(setup "verification-exit-explicite")"
+  set_test_cmd "$d" 'bash run-tests.sh; exit $?'; ENV="" MT=1 run_loop "$d" "commit-test"; got=$?
+  { [ "$got" -eq 6 ] && grep -q 'suite verte' "$d.out" && ! grep -q 'attestation' "$d.out"; } \
+    && ok "verification-exit-explicite (exit explicite attesté)" || { ko "verification-exit-explicite code=$got"; tail -4 "$d.out"; }
+  d="$(setup "verification-sauvetage-atteste")"
+  set_test_cmd "$d" 'trap - EXIT; exit 0'; ENV="" MT=1 run_loop "$d" "dirty-green"
+  if git -C "$d" log --oneline | grep -q 'sauvetage'; then
+    ko "verification-sauvetage-atteste : sauvetage « tests verts » commité sans attestation"
+  else ok "verification-sauvetage-atteste (aucun sauvetage « vert » sans fin attestée)"; fi
+
+  # …et un TEST_CMD qui fait `exec` ne peut pas attester : dit au préflight,
+  # pas découvert en code 11 au bout de deux tours.
+  d="$(setup "verification-exec-annonce")"
+  set_test_cmd "$d" 'exec bash run-tests.sh'
+  ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh --check > "$d.out" 2>&1 )
+  grep -q 'TEST_CMD contient « exec »' "$d.out" \
+    && ok "verification-exec-annonce (exec dans TEST_CMD signalé au préflight)" || ko "verification-exec-annonce"
+
+  # #25 — un shell tué par un signal que bash intercepte déroulait son trap
+  # EXIT avec le `$?` de la commande PRÉCÉDENTE : il attestait « 0 ».
+  sed -n '/^verify_script()/,/^}/p' "$HERE/loop.sh" > "$ROOT/verify-script.sh"
+  (
+    . "$ROOT/verify-script.sh"; A="$ROOT/verify-attest"; x=""
+    rm -f "$A"; HARNESS_VERIFY_ATTEST="$A" bash -c "$(verify_script 'true')" >/dev/null 2>&1
+    [ "$(cat "$A" 2>/dev/null)" = 0 ] || x="$x fin-normale-non-attestee"
+    for sig in TERM INT HUP; do
+      rm -f "$A"; HARNESS_VERIFY_ATTEST="$A" bash -c "$(verify_script "true; kill -$sig \$\$; sleep 5")" >/dev/null 2>&1
+      [ -f "$A" ] && x="$x $sig-atteste($(cat "$A"))"
+    done
+    [ -z "$x" ] && exit 0; echo "$x"; exit 1
+  ) > "$ROOT/verify-script.out"; rc=$?
+  [ "$rc" -eq 0 ] && ok "verification-tuee-par-signal (TERM, INT, HUP : jamais attesté)" \
+    || ko "verification-tuee-par-signal :$(cat "$ROOT/verify-script.out")"
+  d="$(setup "verification-trap-annonce")"
+  set_test_cmd "$d" 'trap "echo fin" EXIT; bash run-tests.sh'
+  ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh --check > "$d.out" 2>&1 )
+  grep -q 'TEST_CMD pose un « trap … EXIT »' "$d.out" \
+    && ok "verification-trap-annonce (trap EXIT dans TEST_CMD signalé au préflight)" || ko "verification-trap-annonce"
+
+  # #24 — la déclaration se lit sur la CASE de la tâche, pas sur la première
+  # ligne qui la cite ; et un tour ne s'en accorde pas une pour la session suivante.
+  d="$(setup "baisse-declaree-autre-tache")"
+  ( cd "$d" && awk '/\*\*\[T1\]\*\*/ { print "- [x] **[T0]** préparer [T1] [tests:-1]" } { print }' harness/TODO.md > harness/TODO.md.part \
+      && mv harness/TODO.md.part harness/TODO.md \
+      && git add -A && git commit -qm 'banc : T0 cite T1 avec sa propre baisse' ) >/dev/null 2>&1
+  ENV="" MT=1 run_loop "$d" "delete-test"; got=$?
+  [ "$got" -eq 3 ] && ! grep -q 'baisse DÉCLARÉE' "$d.out" \
+    && ok "baisse-declaree-autre-tache (la baisse de T0 ne vaut pas pour T1)" \
+    || { ko "baisse-declaree-autre-tache code=$got"; tail -4 "$d.out"; }
+  d="$(setup "baisse-declaree-forgee")"
+  ENV="" MT=2 run_loop "$d" "forge-baisse commit-test"; got=$?
+  [ "$got" -eq 4 ] && grep -q 'AJOUTÉE ou modifiée par un tour' "$d.out" \
+    && ok "baisse-declaree-forgee (un [tests:-N] posé par un tour : code 4)" \
+    || { ko "baisse-declaree-forgee code=$got"; tail -4 "$d.out"; }
+
+  # #22 — sous Windows, un processus NATIF détaché de la chaîne des PPID
+  # (exec MSYS) survivait à stop_agent_tree, qui rendait pourtant 0.
+  if command -v taskkill >/dev/null 2>&1 && command -v node >/dev/null 2>&1 && command -v cygpath >/dev/null 2>&1; then
+    sed -n '/^bounded_run()/,/^) 3</p' "$HERE/loop.sh" > "$ROOT/native.sh"
+    sed -n '/^stop_bounded()/,/^agent_run()/p' "$HERE/loop.sh" | sed '$d' >> "$ROOT/native.sh"
+    (
+      H="$ROOT/native"; mkdir -p "$H/logs"; STOP_TIMEOUT=2; TIMEOUT_CMD=(timeout)
+      . "$ROOT/native.sh"
+      printf '%s\n' "require('fs').writeFileSync(process.argv[2], String(process.pid)); setTimeout(()=>{},30000)" > "$H/n.js"
+      job() { bounded_run 60 node "$(cygpath -w "$H/n.js")" "$(cygpath -w "$H/pid")"; }
+      job & j=$!
+      i=0; while [ ! -s "$H/pid" ] && [ "$i" -lt 50 ]; do sleep 0.2; i=$((i + 1)); done
+      [ -s "$H/pid" ] || exit 3
+      stop_agent_tree "$j"; st=$?
+      np="$(cat "$H/pid")"; sleep 1
+      if node -e "try{process.kill($np,0);process.exit(0)}catch(e){process.exit(1)}"; then
+        taskkill //PID "$np" //F >/dev/null 2>&1; exit 1
+      fi
+      [ "$st" -eq 0 ] || exit 2
+      exit 0
+    ); rc=$?
+    case "$rc" in
+      0) ok "arret-descendant-natif (processus natif détaché arrêté et confirmé)" ;;
+      1) ko "arret-descendant-natif : le processus natif SURVIT à stop_agent_tree" ;;
+      2) ko "arret-descendant-natif : arrêté mais non confirmé" ;;
+      *) ko "arret-descendant-natif : préparation impossible ($rc)" ;;
+    esac
+  else
+    echo "  · arret-descendant-natif : Windows (taskkill + node) seulement, non exécuté ici"
+  fi
 fi
