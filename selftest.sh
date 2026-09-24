@@ -32,7 +32,13 @@ fi
 # produit, une campagne de trois tâches. Tout est en shell : instantané.
 setup() {   # $1 = nom du cas → dépôt dans $ROOT/$1
   local d="$ROOT/$1"
-  mkdir -p "$d/src" "$d/tests" "$d/harness" || return 1
+  # En échec, JAMAIS une chaîne vide : « cd "" » est un no-op, et les cas
+  # exécuteraient alors leurs git add/commit dans le dépôt APPELANT — vécu le
+  # 24/09/2026, disque plein : un commit parasite « banc : agent lent » a
+  # atterri dans le coffre (issue #28). Un chemin-poison INEXISTANT fait
+  # échouer chaque cd bruyamment, et le && court-circuite tout.
+  setup_fail() { echo "$ROOT/__setup-echoue__/$1"; return 1; }
+  mkdir -p "$d/src" "$d/tests" "$d/harness" || { setup_fail "$1"; return 1; }
   (
     cd "$d" || exit 1
     git init -q .
@@ -89,7 +95,7 @@ EOF
 
     git add -A >/dev/null 2>&1
     git commit -q -m "banc : état initial" >/dev/null 2>&1
-  ) || return 1
+  ) || { setup_fail "$1"; return 1; }
   echo "$d"
 }
 
@@ -1593,7 +1599,9 @@ fi
 # DEUX sorties — le compte doit être leur SOMME. Le dernier cas montre le
 # défaut lui-même, pour qu'on sache à quoi il ressemble.
 setup_poly() {   # $1 = nom du cas ; $2 = 1 pour composer TEST_CMD, 0 sinon
-  local d t; d="$(setup "$1")" || return 1
+  # En échec, RELAYER le chemin-poison de setup() au lieu de rendre une chaîne
+  # vide — sinon le trou de l'issue #28 se rouvre exactement ici (revue Codex).
+  local d t; d="$(setup "$1")" || { echo "$d"; return 1; }
   mkdir -p "$d/sub/spec"
   for t in a b c; do printf '#!/usr/bin/env bash\ntrue\n' > "$d/sub/spec/spec_$t.sh"; done
   printf '#!/usr/bin/env bash\nrc=0\nfor t in spec/spec_*.sh; do bash "$t" || rc=1; done\nexit $rc\n' > "$d/sub/run.sh"
