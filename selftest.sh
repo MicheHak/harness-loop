@@ -48,6 +48,9 @@ setup() {   # $1 = nom du cas → dépôt dans $ROOT/$1
     printf '\xef\xbb\xbfcontenu fragile\n' > fragile.txt
 
     cp "$HERE/loop.sh" "$HERE/digest.py" "$HERE/fake-agent.sh" harness/
+    # parallel.sh extrait ses primitives de loop.sh à l'exécution : le banc du
+    # chantier parallèle a besoin des deux côte à côte.
+    [ -f "$HERE/parallel.sh" ] && cp "$HERE/parallel.sh" harness/ && chmod +x harness/parallel.sh
     # VERSION fait partie du moteur : sans elle, le préflight annoncerait une
     # version « inconnue » et le cas qui le vérifie ne prouverait rien.
     [ -f "$HERE/VERSION" ] && cp "$HERE/VERSION" harness/

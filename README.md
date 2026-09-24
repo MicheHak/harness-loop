@@ -602,6 +602,56 @@ tickets qui n'y sont pas passés du premier coup.
 Une panne de l'examinateur (aucun verdict lisible) n'arrête rien : c'est un
 garde-fou de qualité, pas une dépendance. La boucle le dit et continue.
 
+## Le chantier parallèle — plusieurs tâches de front (`parallel.sh`)
+
+`./harness/parallel.sh N` mène jusqu'à N tâches en même temps SANS toucher aux
+garanties de la boucle (issue #27). Le principe : **le parallélisme vit dans la
+topologie git, pas dans le moteur.**
+
+```
+TODO.md (campagne, branche d'intégration)
+   │  tâches [P] contiguës = un lot
+   ▼
+ouvrier 1 : worktree ../projet-par-t3, branche par/t3, loop.sh NORMAL ─┐
+ouvrier 2 : worktree ../projet-par-t4, branche par/t4, loop.sh NORMAL ─┤─▶ intégration
+                                                                       │   SÉQUENTIELLE
+                merge --no-ff, suite COMPLÈTE rejouée, commit ◀────────┘
+                conflit ou rouge → la tâche est REFAITE sur la base à jour
+```
+
+- **`[P]` dans `TODO.md`** dit ce qui est parallélisable, et se pose au
+  planning (`/prepare-plan-to-harness-loop`) : c'est celui qui découpe qui sait
+  ce qui est indépendant. Un groupe CONTIGU de cases `[P]` part de front ; une
+  case sans `[P]` est une barrière (lot de 1). L'ordre reste contractuel.
+- **Chaque ouvrier est un `loop.sh` ordinaire** dans son worktree, sur une
+  campagne réduite à UNE tâche : examen, sauvetage, quota, arrêt propre — tout
+  ce que la boucle sait faire vaut pour lui. Sa seule fin heureuse est un
+  COMPLETE vérifié (un `rc=0` seul ne suffit pas : une pause en produit un).
+- **L'intégration est la seule file critique, et elle reste séquentielle** :
+  merge d'une branche à la fois, fichiers de campagne tenus par le chef (c'est
+  lui qui coche la case et récolte les entrées de `PROGRESS.md`), suite
+  complète rejouée AVANT chaque commit, plancher du compte de tests respecté
+  (`[tests:-N]` compris). La garantie « un seul acteur entre deux mesures »
+  est intacte.
+- **Jamais de résolution de conflit automatique** : conflit hors campagne ou
+  suite rouge → merge abandonné, la tâche retourne en file et est REFAITE sur
+  la base à jour, le diff du premier essai en indice
+  (`harness/logs/replay.diff`). Un rejeu (`PAR_REPLAY_MAX=1`) ; ensuite code
+  20, chantier conservé pour inspection.
+- **Arrêt et reprise** : `--stop` (ou Ctrl-C) laisse chaque ouvrier finir son
+  tour, n'intègre rien de plus, sort en 130 ; l'état (un fichier par tâche
+  dans `logs/parallel/tasks/`) fait tout reprendre au prochain lancement — un
+  ouvrier arrêté REPART DANS SON WORKTREE, sans toucher au budget de rejeu.
+  `--status` montre le chantier, `--clean` le nettoie quand plus rien ne vit.
+
+Ce que ça coûte, dit franchement : le quota est multiplié par N ; la
+vérification d'intégration reste séquentielle (si la suite dure 10 minutes, le
+gain plafonne — Amdahl) ; et la suite du projet doit supporter N exécutions
+SIMULTANÉES (une par worktree) — un port fixe, une base partagée ou un
+`STOP_APP` qui tue au nom du processus l'interdisent. Réglages :
+`PARALLEL_MAX` (plafond machine), `WORKER_MAX_TURNS`, `PAR_REPLAY_MAX`,
+`PAR_POLL` — dans `project.sh` ou l'environnement.
+
 ## Le banc — valider le moteur sans dépenser un centime
 
 ```bash
@@ -772,6 +822,7 @@ Le sélecteur permet de consulter tout l'historique conservé dans
 |---|---|
 | `/prepare-plan-to-harness-loop <doc>` | convertit un plan en lot de tâches compatibles (décisions tranchées d'abord, étapes humaines dans `BUGS.md`) |
 | `/start-harness-loop` | état des lieux, avertissements, préflight, lancement en arrière-plan, bilan |
+| `/harness-parallel N` | chantier parallèle : N tâches `[P]` de front en worktrees, intégration séquentielle vérifiée |
 | `/harness-status` | tableau de bord en lecture seule + diagnostic d'arrêt |
 | `/stop-harness-loop` | arrêt propre (processus + verrou) |
 | `/finish-harness-campaign` | clôture : vérification du fini, relecture des commits, reste-à-faire humain |
@@ -799,6 +850,15 @@ Le sélecteur permet de consulter tout l'historique conservé dans
   version glob rendait le comptage muet au lieu de le déclencher.
 
 ## Historique des versions
+
+### 2.6.0 — le chantier parallèle
+
+`parallel.sh` (issue #27, revue croisée Claude/Codex du 24 septembre 2026) :
+plusieurs tâches `[P]` menées de front dans des worktrees, intégration
+séquentielle vérifiée, replay au lieu de résolution de conflit, état
+reprenable. `loop.sh` inchangé — le parallélisme vit dans la topologie git.
+Marqueur `[P]` documenté dans les gabarits, commande `/harness-parallel`,
+réglages `PARALLEL_MAX` et `WORKER_MAX_TURNS` dans `project.sh`.
 
 ### Migration vers 2.0.0
 

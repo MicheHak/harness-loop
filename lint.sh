@@ -62,7 +62,7 @@ scan() {   # $@ = arguments de grep ; rend les lignes trouvées, échoue si grep
 # et PORTAGE.md est précisément la page qu'on est tenté d'illustrer avec le
 # dépôt qu'on a sous les yeux. Elles ne sont PAS dans sh_files() : les
 # contrôles de portabilité ne portent que sur les `.sh`.
-STRICT="loop.sh digest.py"
+STRICT="loop.sh digest.py parallel.sh"
 MULTI="init.sh selftest.sh fake-agent.sh lint.sh monitor-test.js harness-monitor.html README.md PORTAGE.md"
 
 exists() { [ -f "$H/$1" ]; }

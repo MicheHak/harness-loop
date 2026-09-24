@@ -818,3 +818,138 @@ if [ "$FILTER" = "" ] || case "regressions-2.5" in *"$FILTER"*) true ;; *) false
     echo "  · arret-descendant-natif : Windows (taskkill + node) seulement, non exécuté ici"
   fi
 fi
+
+# ══ Le chantier parallèle : parallel.sh ═════════════════════════════════════
+# Chaque cas joue le VRAI parallel.sh avec le faux agent dans un dépôt jetable.
+# Les scénarios par tâche (commit-task*) travaillent par IDENTIFIANT : chaque
+# ouvrier a son propre compteur de tours (worktree oblige).
+if [ "$FILTER" = "" ] || case "parallele" in *"$FILTER"*) true ;; *) false ;; esac; then
+  echo "── Le chantier parallèle : lot vert, replay, échec définitif, barrière, stop ──"
+  # ENV est une variable GLOBALE du banc : certaines sections l'affectent sans
+  # préfixe (« ENV="CONTEXT_BUDGET=1 CONTEXT_POLICY=fail" » plus haut) et elle
+  # persiste. Réinjectée telle quelle aux ouvriers, elle les tuait en code 16 —
+  # vu au premier run complet. Même hygiène que le cas sauvetage-arbre-nettoye.
+  ENV=""
+
+  # Le TODO du cas : cases passées en arguments, une par ligne, commitées.
+  par_todo() {   # $1 = dépôt ; $2… = lignes de cases
+    local d="$1"; shift
+    { printf '# TODO du banc parallèle\n\n'; printf '%s\n' "$@"; } > "$d/harness/TODO.md"
+    ( cd "$d" && git add harness/TODO.md && git commit -qm 'banc : TODO parallèle' ) >/dev/null 2>&1
+  }
+  run_par() {   # $1 = dépôt, $2 = N, $3 = scénarios des ouvriers ; code en retour
+    # ENV reste pour les réglages SANS espace (comme run_loop) ; un TEST_CMD à
+    # espaces passe par PAR_TEST_CMD, cité correctement — ${ENV} éclaté sur les
+    # espaces le mettrait en morceaux.
+    (
+      cd "$1" || exit 99
+      # shellcheck disable=SC2086
+      env FAKE_SCENARIOS="$3" AGENT_BIN=./harness/fake-agent.sh \
+          WORKER_MAX_TURNS="${WMT:-4}" PAR_POLL=1 RETRY_WAIT=0 API_RETRY_WAIT=1 \
+          TURN_TIMEOUT=120 ${PAR_TEST_CMD:+TEST_CMD="$PAR_TEST_CMD"} ${ENV:-} \
+          bash ./harness/parallel.sh "$2" > "$1.par.out" 2>&1
+    )
+    return $?
+  }
+  wt_count() { git -C "$1" worktree list 2>/dev/null | grep -c . || true; }
+
+  # ── Lot vert : trois tâches [P] indépendantes, trois ouvriers ──
+  d="$(setup par-lot-vert)"
+  par_todo "$d" '- [ ] **[T1]** [P] première' '- [ ] **[T2]** [P] deuxième' '- [ ] **[T3]** [P] troisième'
+  run_par "$d" 3 'commit-task complete'; got=$?
+  x=""
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  [ "$(grep -cE '^\- \[x\]' "$d/harness/TODO.md")" -eq 3 ] || x="$x cases"
+  [ "$(tr -d '[:space:]' < "$d/harness/status.txt")" = COMPLETE ] || x="$x status"
+  [ "$(git -C "$d" log --oneline --first-parent | grep -c 'intègre \[T')" -eq 3 ] || x="$x merges"
+  [ "$(wt_count "$d")" -eq 1 ] || x="$x worktrees-restants"
+  git -C "$d" branch --list 'par/*' | grep -q . && x="$x branches-restantes"
+  [ "$(grep -c 'faux agent' "$d/harness/PROGRESS.md")" -eq 3 ] || x="$x progress"
+  [ "$(head -1 "$d/harness/logs/tests.count" 2>/dev/null)" = 5 ] || x="$x tests-count"
+  [ -n "$(git -C "$d" status --porcelain)" ] && x="$x arbre-sale"
+  [ -z "$x" ] && ok "par-lot-vert (3 ouvriers, 3 merges vérifiés, COMPLETE, ménage fait)" \
+              || { ko "par-lot-vert :$x"; tail -12 "$d.par.out"; }
+
+  # ── Rejouer un lot déjà COMPLETE ne recommite rien ──
+  if [ "$got" -eq 0 ]; then
+    before="$(git -C "$d" rev-list --count HEAD)"
+    run_par "$d" 1 'commit-task complete'; got=$?
+    if [ "$got" -eq 0 ] && [ "$(git -C "$d" rev-list --count HEAD)" = "$before" ] \
+       && grep -q 'certification finale' "$d/harness/logs/parallel/verify.log"; then
+      ok "par-rerun-complete (revérifié, zéro commit ajouté)"
+    else ko "par-rerun-complete code=$got"; tail -6 "$d.par.out"; fi
+  fi
+
+  # ── Conflit sur un fichier partagé : la 2e tâche est REJOUÉE, puis passe ──
+  d="$(setup par-replay)"
+  par_todo "$d" '- [ ] **[T1]** [P] première' '- [ ] **[T2]** [P] deuxième'
+  run_par "$d" 2 'commit-task-append complete'; got=$?
+  x=""
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  grep -q 'retourne en file (rejeu' "$d/harness/logs/parallel/parallel.log" || x="$x aucun-rejeu"
+  [ "$(grep -c '^ligne de ' "$d/src/partage.txt" 2>/dev/null)" -eq 2 ] || x="$x contributions-perdues"
+  [ "$(tr -d '[:space:]' < "$d/harness/status.txt")" = COMPLETE ] || x="$x status"
+  [ "$(wt_count "$d")" -eq 1 ] || x="$x worktrees-restants"
+  [ -z "$x" ] && ok "par-replay (conflit → tâche refaite sur base à jour, les deux contributions présentes)" \
+              || { ko "par-replay :$x"; tail -12 "$d.par.out"; }
+
+  # ── Conflit REJOUABLE ZÉRO fois : échec définitif, chantier conservé ──
+  d="$(setup par-echec)"
+  par_todo "$d" '- [ ] **[T1]** [P] première' '- [ ] **[T2]** [P] deuxième'
+  ENV="PAR_REPLAY_MAX=0" run_par "$d" 2 'commit-task-clash complete'; got=$?
+  x=""
+  [ "$got" -eq 20 ] || x="$x code=$got"
+  grep -q 'status=failed' "$d"/harness/logs/parallel/tasks/* 2>/dev/null || x="$x aucun-failed"
+  [ "$(wt_count "$d")" -eq 2 ] || x="$x chantier-non-conservé"
+  if [ -z "$x" ]; then
+    ( cd "$d" && bash ./harness/parallel.sh --clean > "$d.clean.out" 2>&1 ); rc2=$?
+    { [ "$rc2" -eq 0 ] && [ "$(wt_count "$d")" -eq 1 ]; } || x="$x clean-rc=$rc2"
+  fi
+  [ -z "$x" ] && ok "par-echec-definitif (code 20, worktree conservé puis --clean)" \
+              || { ko "par-echec-definitif :$x"; tail -12 "$d.par.out"; }
+
+  # ── La barrière : une case sans [P] s'intègre AVANT que le lot parte ──
+  d="$(setup par-barriere)"
+  par_todo "$d" '- [ ] **[T1]** seule (barrière)' '- [ ] **[T2]** [P] deuxième' '- [ ] **[T3]** [P] troisième'
+  run_par "$d" 3 'commit-task complete'; got=$?
+  x=""
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  l_int1="$(grep -n 'intégré' "$d/harness/logs/parallel/parallel.log" | head -1 | cut -d: -f1)"
+  l_dep2="$(grep -n '\[T2\] parti' "$d/harness/logs/parallel/parallel.log" | head -1 | cut -d: -f1)"
+  { [ -n "$l_int1" ] && [ -n "$l_dep2" ] && [ "$l_int1" -lt "$l_dep2" ]; } || x="$x barriere-violee"
+  [ "$(tr -d '[:space:]' < "$d/harness/status.txt")" = COMPLETE ] || x="$x status"
+  [ -z "$x" ] && ok "par-barriere (T1 intégrée avant le départ du lot T2/T3)" \
+              || { ko "par-barriere :$x"; tail -12 "$d.par.out"; }
+
+  # ── Stop pendant le chantier : arrêt propre, reprise, certification ──
+  d="$(setup par-stop)"
+  par_todo "$d" '- [ ] **[T1]** [P] première' '- [ ] **[T2]** [P] deuxième'
+  # Le TEST_CMD plante un stop À CHAQUE vérification du CHEF (les ouvriers
+  # n'ont pas de logs/parallel — la condition y est fausse chez eux).
+  PAR_TEST_CMD='[ -d harness/logs/parallel ] && touch harness/logs/parallel/stop; bash run-tests.sh' \
+    run_par "$d" 1 'commit-task complete'; got1=$?
+  n1="$(grep -cE '^\- \[x\]' "$d/harness/TODO.md")"
+  PAR_TEST_CMD='[ -d harness/logs/parallel ] && touch harness/logs/parallel/stop; bash run-tests.sh' \
+    run_par "$d" 1 'commit-task complete'; got2=$?
+  run_par "$d" 1 'commit-task complete'; got3=$?
+  x=""
+  [ "$got1" -eq 130 ] || x="$x run1=$got1"
+  [ "$n1" -eq 1 ] || x="$x cases-run1=$n1"
+  [ "$got2" -eq 130 ] || x="$x run2=$got2"
+  [ "$got3" -eq 0 ] || x="$x run3=$got3"
+  [ "$(tr -d '[:space:]' < "$d/harness/status.txt")" = COMPLETE ] || x="$x status"
+  [ "$(wt_count "$d")" -eq 1 ] || x="$x worktrees-restants"
+  [ -z "$x" ] && ok "par-stop-reprise (130 après T1, 130 après T2, certification au 3e lancement)" \
+              || { ko "par-stop-reprise :$x"; tail -12 "$d.par.out"; }
+
+  # ── Refus : une case sans identifiant, ou un arbre sale ──
+  d="$(setup par-refus)"
+  par_todo "$d" '- [ ] **[T1]** [P] première' '- [ ] sans identifiant'
+  run_par "$d" 1 'commit-task complete'; got=$?
+  { [ "$got" -eq 1 ] && grep -q 'identifiant' "$d.par.out"; } \
+    && ok "par-sans-id (TODO refusé bruyamment)" || ko "par-sans-id code=$got"
+  echo sale > "$d/chantier.txt"
+  ( cd "$d" && bash ./harness/parallel.sh 1 --check > "$d.check.out" 2>&1 ); got=$?
+  { [ "$got" -ne 0 ] && grep -q 'sale' "$d.check.out"; } \
+    && ok "par-arbre-sale (préflight refuse)" || ko "par-arbre-sale code=$got"
+fi

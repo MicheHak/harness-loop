@@ -17,6 +17,13 @@
 > Un tour qui commite une suite rouge est traité comme une régression — le tour
 > suivant doit la réparer avant de prendre une nouvelle case, et deux tours
 > rouges d'affilée arrêtent la campagne.
+>
+> **`[P]`** sur une case = parallélisable : un groupe CONTIGU de cases `[P]`
+> peut être mené de front par `./harness/parallel.sh N` (un `git worktree` par
+> tâche, intégration séquentielle vérifiée). Ne marquer `[P]` que des tâches
+> réellement INDÉPENDANTES — ni le même fichier, ni l'une qui suppose l'autre :
+> deux tâches `[P]` qui se touchent partent en conflit et sont repayées. Une
+> case sans `[P]` reste une barrière : tout ce qui la précède s'intègre avant.
 
 - [ ] **[T1]** <!-- verbe à l'infinitif, fichier(s) visé(s), preuve attendue -->
 - [ ] **[T2]**

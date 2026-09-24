@@ -137,7 +137,7 @@ write_manifest() {   # $1 = destination, $2 = version exportée
 # plutôt qu'une exclusion : une exclusion oublie le fichier qu'on vient
 # d'ajouter et laisse fuir une campagne ; une inclusion ne livre au pire qu'un
 # kit incomplet, et `loop.sh` le dit à la première seconde.
-ENGINE_FILES="loop.sh digest.py init.sh lint.sh fake-agent.sh selftest.sh regression-tests.sh monitor-test.js monitor-server.py monitor-server-test.py harness-monitor.html README.md PORTAGE.md VERSION .gitattributes"
+ENGINE_FILES="loop.sh parallel.sh digest.py init.sh lint.sh fake-agent.sh selftest.sh regression-tests.sh monitor-test.js monitor-server.py monitor-server-test.py harness-monitor.html README.md PORTAGE.md VERSION .gitattributes"
 ENGINE_DIRS="templates ci assets"
 # Jamais exportés : ils appartiennent à la CAMPAGNE du projet d'origine. Un kit
 # qui les embarque fait échouer le préflight du projet d'accueil sur un fichier
@@ -738,6 +738,18 @@ AUDIT_MODEL="\${AUDIT_MODEL:-}"
 # toujours une virgule, et trois tours payés sur une tâche coûtent plus que la
 # retouche ne rapporte.
 AUDIT_MAX_ROUNDS="\${AUDIT_MAX_ROUNDS:-3}"
+
+# ── LE CHANTIER PARALLÈLE ── \`./$H/parallel.sh N\` mène plusieurs tâches de
+# front : un \`git worktree\` par tâche marquée \`[P]\` dans TODO.md, un loop.sh
+# normal dans chacun, et une intégration SÉQUENTIELLE vérifiée par la suite
+# complète. PARALLEL_MAX borne N quelle que soit la demande : c'est une
+# protection de la machine (N suites de tests simultanées) et du quota
+# (N agents à la fois). ⚠ La suite doit supporter plusieurs exécutions
+# SIMULTANÉES (une par worktree, plus l'intégration) : un port fixe, une base
+# partagée ou un STOP_APP qui tue large l'interdisent — à régler ici.
+PARALLEL_MAX="\${PARALLEL_MAX:-4}"
+# Tours au plus par ouvrier : large pour UNE tâche et son examen.
+WORKER_MAX_TURNS="\${WORKER_MAX_TURNS:-12}"
 
 # Préfixe des messages de commit que la BOUCLE écrit elle-même (sauvetages) :
 # le message composé est « <préfixe>: <texte> ». ⚠ Il doit rester compatible

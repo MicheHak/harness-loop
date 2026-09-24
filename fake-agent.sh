@@ -189,6 +189,34 @@ case "$scenario" in
       fi
     fi
     result success false 0.10 ;;
+  # ── Les tours du chantier parallèle : le travail est clé par IDENTIFIANT de
+  # tâche (pas par compteur de tours — chaque worktree a le sien, ils se
+  # marcheraient dessus au merge). append : chacun sa ligne dans un fichier
+  # PARTAGÉ (conflit de merge garanti entre deux ouvriers partis de la même
+  # base, mais rejouable : l'ajout tient à côté de celui de l'autre).
+  # clash : chacun RÉÉCRIT le fichier partagé (même le rejeu échoue — le test
+  # de l'autre tâche casse). ──
+  commit-task|commit-task-append|commit-task-clash)
+    tid="$(awk '/^[[:space:]]*-[[:space:]]*\[ \]/ { if (match($0, /\[[A-Za-z][A-Za-z]?[A-Za-z]?[0-9]+[A-Za-z0-9.-]*\]/)) { print substr($0, RSTART+1, RLENGTH-2); exit } }' harness/TODO.md)"
+    case "$scenario" in
+      commit-task)   # fichiers DISJOINTS par tâche : merges propres garantis
+        tool Edit "src/feature_$tid.sh"
+        printf 'FEATURE_%s=1\n' "$tid" > "src/feature_$tid.sh"
+        printf '#!/usr/bin/env bash\ngrep -q "^FEATURE_%s=1$" "src/feature_%s.sh"\n' "$tid" "$tid" > "tests/test_$tid.sh" ;;
+      commit-task-append)
+        tool Edit src/partage.txt
+        printf 'ligne de %s\n' "$tid" >> src/partage.txt
+        printf '#!/usr/bin/env bash\ngrep -q "^ligne de %s$" src/partage.txt\n' "$tid" > "tests/test_$tid.sh" ;;
+      commit-task-clash)
+        tool Edit src/partage.txt
+        printf 'ligne de %s\n' "$tid" > src/partage.txt
+        printf '#!/usr/bin/env bash\ngrep -q "^ligne de %s$" src/partage.txt\n' "$tid" > "tests/test_$tid.sh" ;;
+    esac
+    tick_one; progress "$tid"
+    tool Bash "git commit"
+    git add -A >/dev/null 2>&1 && git commit -q -m "faux agent : tâche $tid faite [$tid]" >/dev/null 2>&1
+    result success false 0.42 ;;
+
   # ── Le tour nominal : du code, un test neuf, la case cochée, un commit ──
   commit-test)
     tool Edit src/app.sh
