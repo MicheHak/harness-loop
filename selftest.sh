@@ -478,7 +478,7 @@ if [ "$FILTER" = "" ] || case "argv-denylist" in *"$FILTER"*) true ;; *) false ;
   d="$(setup "argv-denylist-pleine")"
   ( cd "$d" && FAKE_SCENARIOS=nothing AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \
       DISALLOWED="WebFetch WebSearch" bash ./harness/loop.sh >"$d.out" 2>&1 )
-  if grep -A2 -- '--disallowedTools' "$d/harness/logs/.fake-argv" 2>/dev/null | grep -q 'WebFetch'; then
+  if grep -A2 -- '--disallowedTools' "$d/harness/logs/.fake-argv" 2>/dev/null | grep >/dev/null -e 'WebFetch'; then
     ok "argv-denylist-pleine (chaque outil refusé arrive en argument distinct)"
   else
     ko "argv-denylist-pleine : la denylist n'atteint pas le CLI"
@@ -540,7 +540,7 @@ if [ "$FILTER" = "" ] || case "argv-denylist" in *"$FILTER"*) true ;; *) false ;
   ( cd "$d" && git add -A >/dev/null 2>&1 && git commit -q -m "banc : todo modèle" >/dev/null 2>&1 )
   ( cd "$d" && FAKE_SCENARIOS=commit-test AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \
       MODEL=global-banc bash ./harness/loop.sh >"$d.out" 2>&1 )
-  if grep -A1 -x -- '--model' "$d/harness/logs/.fake-argv" 2>/dev/null | grep -q 'sonnet-banc'; then
+  if grep -A1 -x -- '--model' "$d/harness/logs/.fake-argv" 2>/dev/null | grep >/dev/null -e 'sonnet-banc'; then
     ok "modele-par-tache (le tag [model:…] gagne sur MODEL global)"
   else
     ko "modele-par-tache : --model reçu = $(grep -A1 -x -- '--model' "$d/harness/logs/.fake-argv" 2>/dev/null | tail -1)"
@@ -555,7 +555,7 @@ if [ "$FILTER" = "" ] || case "argv-denylist" in *"$FILTER"*) true ;; *) false ;
   d="$(setup "modele-global-sans-tag")"
   ( cd "$d" && FAKE_SCENARIOS=commit-test AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \
       MODEL=global-banc bash ./harness/loop.sh >"$d.out" 2>&1 )
-  if grep -A1 -x -- '--model' "$d/harness/logs/.fake-argv" 2>/dev/null | grep -q 'global-banc'; then
+  if grep -A1 -x -- '--model' "$d/harness/logs/.fake-argv" 2>/dev/null | grep >/dev/null -e 'global-banc'; then
     ok "modele-global-sans-tag (MODEL s'applique quand la tâche n'a pas de tag)"
   else
     ko "modele-global-sans-tag"
@@ -699,7 +699,7 @@ if [ "$FILTER" = "" ] || case "timeout" in *"$FILTER"*) true ;; *) false ;; esac
         TURN_TIMEOUT=2 MAX_TURNS=2 RETRY_WAIT=0 bash ./harness/loop.sh > "$d.out" 2>&1 ); got=$?
     x=""
     [ "$got" -eq 7 ] || x="$x code=$got"
-    grep '❌' "$d.out" | tail -1 | grep -q 'TURN_TIMEOUT' || x="$x motif-d-arret-faux"
+    grep '❌' "$d.out" | tail -1 | grep >/dev/null -e 'TURN_TIMEOUT' || x="$x motif-d-arret-faux"
     [ "$(git -C "$d" log --format=%s | grep -c '^harness: sauvetage')" -ge 2 ] || x="$x second-tour-non-sauve-avant-l-arret"
     [ -z "$x" ] && ok "timeout-diagnostic (code 7 nommant TURN_TIMEOUT, les deux tours coupés sauvés)" \
                 || { ko "timeout-diagnostic :$x"; grep '❌' "$d.out" | tail -1 | sed 's/^/      /'; }
@@ -824,7 +824,7 @@ if [ "$FILTER" = "" ] || case "examen" in *"$FILTER"*) true ;; *) false ;; esac;
   x=""
   [ "$EXAMEN_RC" -eq 0 ] || x="$x code=$EXAMEN_RC"
   av="$EXAMEN_DIR/harness/logs/.fake-argv-audit"
-  grep -A1 -x -- '--sandbox' "$av" 2>/dev/null | grep -qx 'read-only' || x="$x sandbox-audit-absent"
+  grep -A1 -x -- '--sandbox' "$av" 2>/dev/null | grep >/dev/null -x -e 'read-only' || x="$x sandbox-audit-absent"
   grep -qx '<PROMPT_STDIN>' "$av" 2>/dev/null || x="$x prompt-stdin-absent"
   grep -q 'provider=openai' "$EXAMEN_DIR/harness/logs/turns.tsv" 2>/dev/null || x="$x fournisseur-absent"
   grep -q 'total_tokens=1000' "$EXAMEN_DIR/harness/logs/turns.tsv" 2>/dev/null || x="$x tokens-absents"
@@ -879,7 +879,7 @@ if [ "$FILTER" = "" ] || case "examen" in *"$FILTER"*) true ;; *) false ;; esac;
   grep -q 'retouches 2→0' "$EXAMEN_DIR.out" || x="$x historique-des-retouches-absent"
   # Le coût du tour de correction reste imputé à la tâche EXAMINÉE, pas à la
   # suivante : sa case est cochée, la lecture naïve du TODO se tromperait.
-  grep 'T2' "$EXAMEN_DIR/harness/logs/turns.tsv" 2>/dev/null | grep -q 'task=T1' \
+  grep 'T2' "$EXAMEN_DIR/harness/logs/turns.tsv" 2>/dev/null | grep >/dev/null -e 'task=T1' \
     || x="$x cout-impute-a-la-mauvaise-tache"
   [ -z "$x" ] && ok "examen-assechement (retouches → tour de correction → CLEAN, 2→0)" \
               || ko "examen-assechement :$x"
@@ -1003,7 +1003,7 @@ if [ "$FILTER" = "" ] || case "examen" in *"$FILTER"*) true ;; *) false ;; esac;
   grep -qx 'Write' "$av" 2>/dev/null  || x="$x Write-non-refuse"
   grep -qx 'WebFetch' "$av" 2>/dev/null || x="$x denylist-du-projet-perdue"
   grep -qxF 'Bash(git commit:*)' "$av" 2>/dev/null || x="$x commit-non-refuse"
-  grep -A1 -x -- '--model' "$av" 2>/dev/null | grep -q 'examinateur-banc' || x="$x modele-de-l-examen-non-transmis"
+  grep -A1 -x -- '--model' "$av" 2>/dev/null | grep >/dev/null -e 'examinateur-banc' || x="$x modele-de-l-examen-non-transmis"
   grep -q '\[T1\]' "$ap" 2>/dev/null || x="$x tache-absente-de-la-consigne"
   grep -q 'diff' "$ap" 2>/dev/null   || x="$x diff-absent-de-la-consigne"
   # Contexte MINIMAL : ni consigne de campagne, ni objectif gelé, ni journal —
@@ -1334,7 +1334,7 @@ if [ "$FILTER" = "" ] || case "demarrage" in *"$FILTER"*) true ;; *) false ;; es
     ( cd "$sd" && git init -q . && cp -r "$HERE/templates" harness/ \
         && cp "$HERE/init.sh" harness/ && bash harness/init.sh --stack "$s" >/dev/null 2>&1 )
     read_back="$(cd "$sd" && bash -c '. harness/project.sh; printf "%s\n%s\n%s" "$TEST_CMD" "$COLLECT_CMD" "$COLLECT_PATTERN"' 2>&1)"
-    if printf '%s' "$read_back" | grep -q 'unexpected\|No such file'; then
+    if printf '%s' "$read_back" | grep >/dev/null -e 'unexpected\|No such file'; then
       stack_ko="$stack_ko $s(syntaxe)"; continue
     fi
     # Une chaîne mutilée perd ses échappements SANS erreur. On relit donc, pour
@@ -1350,7 +1350,7 @@ if [ "$FILTER" = "" ] || case "demarrage" in *"$FILTER"*) true ;; *) false ;; es
       php)          canari="git grep .* '\*Test\.php'" ;;
       maven|gradle) canari="'@Test'" ;;
     esac
-    if [ -n "$canari" ] && ! printf '%s' "$read_back" | grep -q "$canari"; then
+    if [ -n "$canari" ] && ! printf '%s' "$read_back" | grep >/dev/null -e "$canari"; then
       stack_ko="$stack_ko $s(quotes)"; continue
     fi
     # Pile connue : TEST_CMD doit être renseignée. Pile INCONNUE : elle doit

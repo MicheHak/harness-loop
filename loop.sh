@@ -147,7 +147,7 @@ if ! bash -n "$H/project.sh" 2>/dev/null; then
   # écrit à l'intérieur d'un « ${VAR:-…} », où bash la prend pour une ouverture
   # de citation. Un nombre PAIR d'apostrophes passe, d'où un piège qui ne se
   # déclenche qu'en réécrivant le texte — après une campagne entière sans rien.
-  if bash -n "$H/project.sh" 2>&1 | grep -q "EOF\|matching"; then
+  if bash -n "$H/project.sh" 2>&1 | grep >/dev/null -e "EOF\|matching"; then
     echo "   piste : une apostrophe SEULE dans un « \${VAR:-…} » suffit à produire cette erreur." >&2
     echo "   écrire les textes libres (PROJECT_NOTES, FINISH_HINT) dans une affectation simple :" >&2
     echo "     if [ -z \"\${FINISH_HINT:-}\" ]; then" >&2
@@ -1282,7 +1282,7 @@ rescue() {   # $1 = étiquette pour le message de commit
   # (project.sh) — c'était `Tests/` en dur jusqu'au 30/07, donc un garde-fou
   # MUET sur tout projet dont les tests ne vivent pas dans un `Tests/` à la
   # racine avec une majuscule (soit à peu près tous, hors .NET).
-  if git status --porcelain | grep -E '^(D |.D)' | cut -c4- | grep -qE "$TEST_PATHS_RE"; then
+  if git status --porcelain | grep -E '^(D |.D)' | cut -c4- | grep >/dev/null -E -e "$TEST_PATHS_RE"; then
     say "❌ un fichier de test a été supprimé : pas de sauvetage automatique"
     return 1
   fi
@@ -1352,7 +1352,7 @@ git_write_preflight() {
 }
 
 commit_verified_turn() {
-  if git status --porcelain | grep -E '^(D |.D)' | cut -c4- | grep -qE "$TEST_PATHS_RE"; then
+  if git status --porcelain | grep -E '^(D |.D)' | cut -c4- | grep >/dev/null -E -e "$TEST_PATHS_RE"; then
     die "un fichier de test a été supprimé : pas de commit parent" 3
   fi
   git add -A && git commit -q -m "$COMMIT_PREFIX: tâche ${task_id:-sans-identifiant} vérifiée par le harness" || \
@@ -1388,14 +1388,14 @@ reprise_guard() {
   for f in ${PROTECTED[@]+"${PROTECTED[@]}"}; do
     # Statut autre que `??` : un fichier gelé pas encore commité (campagne toute
     # neuve, avant son premier commit) n'est pas une réécriture.
-    if git status --porcelain -- "$f" 2>/dev/null | grep -q '^[^?]'; then
+    if git status --porcelain -- "$f" 2>/dev/null | grep >/dev/null -e '^[^?]'; then
       die "chantier ouvert sur le fichier GELÉ $f (tour coupé ?) — il ne se sauve pas : « git checkout -- $f », ou commit délibéré, puis relancer" 2
     fi
   done
-  if git status --porcelain | grep -E '^(D |.D)' | cut -c4- | grep -qE "$TEST_PATHS_RE"; then
+  if git status --porcelain | grep -E '^(D |.D)' | cut -c4- | grep >/dev/null -E -e "$TEST_PATHS_RE"; then
     die "chantier ouvert avec un fichier de TEST supprimé — il ne se sauve pas et n'entre pas dans la base : « git checkout -- <fichier> », puis relancer" 3
   fi
-  if git status --porcelain -- "$H/TODO.md" 2>/dev/null | grep -q '^[^?]'; then
+  if git status --porcelain -- "$H/TODO.md" 2>/dev/null | grep >/dev/null -e '^[^?]'; then
     n0="$(git show "HEAD:$H/TODO.md" 2>/dev/null | grep -cE '^[[:space:]]*-[[:space:]]*\[[ xX]\]' || true)"
     [ "$(todo_count)" -lt "${n0:-0}" ] && die "chantier ouvert avec des tâches EFFACÉES de $H/TODO.md ($n0 → $(todo_count)) — « git checkout -- $H/TODO.md », puis relancer" 4
   fi
@@ -1431,7 +1431,7 @@ lock_alive() {
   kill -0 "$p" 2>/dev/null && return 0
   w="$(lock_info winpid)"
   if [ -n "$w" ] && command -v tasklist >/dev/null 2>&1; then
-    tasklist //FI "PID eq $w" //NH 2>/dev/null | grep -q "[[:space:]]$w[[:space:]]" && return 2
+    tasklist //FI "PID eq $w" //NH 2>/dev/null | grep >/dev/null -e "[[:space:]]$w[[:space:]]" && return 2
   fi
   return 1
 }
@@ -2036,7 +2036,7 @@ provider_preflight() { # fournisseur binaire rôle
   else help="$(bounded_run "$PREFLIGHT_TIMEOUT" "$bin" auth --help </dev/null 2>/dev/null)"; fi
   rc=$?
   [ "$rc" -ne 124 ] || die "préflight $role/$provider : délai dépassé"
-  if ! printf '%s' "$help" | grep -q 'status'; then
+  if ! printf '%s' "$help" | grep >/dev/null -e 'status'; then
     [ "$PROVIDER_PREFLIGHT" != strict ] || die "préflight auth $role/$provider non disponible ; configurer le crochet de préflight"
     say "⚠ authentification $role/$provider non vérifiable par ce CLI ; quota non mesuré"
     return 0
@@ -2152,12 +2152,12 @@ preflight() {
   # Un `exec` remplace le shell qui doit ATTESTER la fin de la suite (cf.
   # tests_pass) : il ne déroule plus son trap, et une suite verte serait lue
   # rouge. Dit au démarrage plutôt qu'en code 11 au bout de deux tours.
-  if printf '%s\n' "$TEST_CMD" | grep -qE '(^|[;&|({[:space:]])exec[[:space:]]'; then
+  if printf '%s\n' "$TEST_CMD" | grep >/dev/null -E -e '(^|[;&|({[:space:]])exec[[:space:]]'; then
     say "⚠ TEST_CMD contient « exec » : le shell de vérification serait remplacé avant d'attester sa fin, et une suite VERTE lue rouge — retirer « exec » de $H/project.sh"
   fi
   # Même effet pour un `trap … EXIT` du projet : il remplace celui qui atteste,
   # et la suite serait rouge à chaque tour, sans autre indice (issue #25).
-  if printf '%s\n' "$TEST_CMD" | grep -qE '(^|[;&|({[:space:]])trap[[:space:]].*[[:space:]](EXIT|0)([;&|)[:space:]]|$)'; then
+  if printf '%s\n' "$TEST_CMD" | grep >/dev/null -E -e '(^|[;&|({[:space:]])trap[[:space:]].*[[:space:]](EXIT|0)([;&|)[:space:]]|$)'; then
     say "⚠ TEST_CMD pose un « trap … EXIT » : il remplacerait celui qui atteste la fin de la suite, lue rouge à chaque tour — déplacer ce nettoyage dans un script appelé par TEST_CMD ($H/project.sh)"
   fi
   # La denylist est la seule barrière réelle (§ ci-dessus). Elle dépend de la
@@ -2304,7 +2304,7 @@ case "${1:-}" in
         pid=*) p="${line#pid=}"; case "$p" in ''|*[!0-9]*) ;; *) kill -0 "$p" 2>/dev/null && alive="$alive $p" ;; esac ;;
         winpid=*) w="${line#winpid=}"
           case "$w" in ''|*[!0-9]*) ;; *)
-            command -v tasklist >/dev/null 2>&1 && tasklist //FI "PID eq $w" //NH 2>/dev/null | grep -q "[[:space:]]$w[[:space:]]" && alive="$alive win:$w" ;;
+            command -v tasklist >/dev/null 2>&1 && tasklist //FI "PID eq $w" //NH 2>/dev/null | grep >/dev/null -e "[[:space:]]$w[[:space:]]" && alive="$alive win:$w" ;;
           esac ;;
       esac
     done < "$H/logs/stop-unconfirmed"
@@ -2985,7 +2985,7 @@ CONT
       suite_red=0
       # Le COMPTE, lui, ne peut bouger que par les chemins de `TEST_PATHS_RE` :
       # ailleurs, inutile de repayer une découverte complète.
-      if printf '%s\n' "$touched" | grep -qE "$TEST_PATHS_RE"; then
+      if printf '%s\n' "$touched" | grep >/dev/null -E -e "$TEST_PATHS_RE"; then
         if n="$(test_count)"; then
           # Un run de découverte peut se TRONQUER sous charge (vécu quatre fois
           # sur deux campagnes : suite verte, aucun test supprimé, mais 690
@@ -3041,7 +3041,7 @@ CONT
       # test touché suffit à se taire.
       notest=0
       if [ "$TESTS" -gt 0 ]; then [ "$TESTS" -eq "$TESTS_BEFORE" ] && notest=1
-      else printf '%s\n' "$touched" | grep -qE "$TEST_PATHS_RE" || notest=1; fi
+      else printf '%s\n' "$touched" | grep >/dev/null -E -e "$TEST_PATHS_RE" || notest=1; fi
       if [ -n "$prod" ] && [ "$notest" -eq 1 ]; then
         if [ "$(head_sha)" != "$before" ]; then note_sans_test
         # Mode commit parent : le commit n'existe pas encore, et `git log -1`
@@ -3081,7 +3081,7 @@ CONT
     # suite de tests qui écrit encore : rien ne se commite par-dessus.
     [ ! -f "$H/logs/stop-unconfirmed" ] || die "vérification interrompue sans confirmation d'arrêt : des processus peuvent encore écrire — inspecter $H/logs/stop-unconfirmed, puis « ./$H/loop.sh --confirm-stopped »" 18
     if [ "$COMMIT_MODE" = harness ] && [ "$suite_red" -eq 0 ] && [ "$rc" -eq 0 ] \
-       && printf '%s' "$res" | grep -q 'subtype=success' && dirty; then
+       && printf '%s' "$res" | grep >/dev/null -e 'subtype=success' && dirty; then
       commit_verified_turn
       productive_head="$(head_sha)"
       # Le signal « sans test » attendait ce commit pour citer le bon SHA.
