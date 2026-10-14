@@ -88,6 +88,21 @@ sh_files()     { local f; for f in $STRICT $MULTI; do
 # restent justes. Toute autre partie du fichier reste vérifiée.
 strip_ignored() { awk '/# lint-ignore-begin/{s=1} {print (s ? "" : $0)} /# lint-ignore-end/{s=0}' "$1"; }
 
+# Le manifeste d'une COPIE (règle 3, plus bas) sert aussi à la règle 1.
+MANIFEST="$H/ENGINE.manifest"
+if command -v sha256sum >/dev/null 2>&1;  then sha256() { sha256sum "$@"; }
+elif command -v shasum >/dev/null 2>&1;   then sha256() { shasum -a 256 "$@"; }
+else                                           sha256() { echo "indisponible  -"; }
+fi
+# Vrai si $1 (« $H/chemin ») est identique au manifeste (au CR près, comme la
+# règle 3). Sans manifeste, ou sans sha256, rien n'est intact : tout est vérifié.
+intact() {
+  local want
+  [ -f "$MANIFEST" ] || return 1
+  want="$(tr -d '\r' < "$MANIFEST" | awk -v r="${1#"$H"/}" '$1 !~ /^#/ && $2 == r { print $1; exit }')"
+  [ -n "$want" ] && [ "$(tr -d '\r' < "$1" | sha256 | cut -d' ' -f1)" = "$want" ]
+}
+
 # Cherche un motif dans le CODE des scripts : régions neutralisées retirées,
 # lignes de commentaire retirées (un motif cité dans un commentaire ne s'exécute
 # pas). Rend « fichier:ligne:contenu ».
@@ -111,6 +126,12 @@ if [ -f "$H/project.sh" ]; then
   pn="$(bash -c ". '$H/project.sh' 2>/dev/null; printf '%s' \"\${PROJECT_NAME:-}\"" 2>/dev/null)"
   names="$pn $(basename "$PWD")"
 fi
+# Dans une COPIE, un fichier identique au manifeste est celui de la source, qui
+# a déjà passé cette règle : y chercher le nom de l'hôte ne trouverait qu'un
+# homonyme : un identifiant JS du tableau de bord qui porte le nom de l'hôte (#26).
+# Seuls les fichiers qui ont DIVERGÉ peuvent avoir appris le nom du projet.
+name_files=""
+for f in $(all_files); do intact "$f" || name_files="$name_files $f"; done
 for n in $names; do
   # Trop court ou trop générique : un mot comme « test » matcherait partout.
   [ "${#n}" -ge 4 ] || continue
@@ -133,7 +154,7 @@ for n in $names; do
   # reste visible dans le fichier, à la ligne près, et tout le reste du fichier
   # continue d'être vérifié.
   found=""
-  for f in $(all_files); do
+  for f in $name_files; do
     h="$(strip_ignored "$f" | grep -E "(^|[^A-Za-z0-9-])$esc([^A-Za-z0-9-]|\$)")"; rc=$?
     if [ "$rc" -ge 2 ]; then
       bad "le contrôle n'a pas pu s'exécuter sur $f (grep code $rc) — il ne peut PAS être considéré comme vert"
@@ -245,13 +266,8 @@ done
 #
 # Pas de manifeste = c'est la source, il n'y a rien à faire respecter.
 r2=$fail
-MANIFEST="$H/ENGINE.manifest"
 if [ -f "$MANIFEST" ]; then
   say "── Règle 3 : le moteur ne se corrige qu'à sa source ──"
-  if command -v sha256sum >/dev/null 2>&1;  then sha256() { sha256sum "$@"; }
-  elif command -v shasum >/dev/null 2>&1;   then sha256() { shasum -a 256 "$@"; }
-  else                                           sha256() { echo "indisponible  -"; }
-  fi
   drift=""
   while read -r want rel; do
     # Manifeste possiblement en CRLF (checkout Windows) : sans ce strip, le `\r`
