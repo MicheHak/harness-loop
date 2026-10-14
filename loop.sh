@@ -1121,20 +1121,33 @@ tests_pass()  {   # $1 = étiquette du run, pour le journal de vérification
 # 1er run, vert au rejeu » est un signal de santé de la suite : dit en clair et
 # noté dans turns.tsv (tag FLAKE), jamais avalé — c'était un contournement
 # écrit à la main dans chaque TEST_CMD, et 3 arrêts injustifiés avant lui.
+# Le rejeu est INTÉGRAL (TEST_CMD est opaque, son code n'est connu qu'à la fin) :
+# sur une suite de 30 min qui échoue pour de vrai, c'est 30 min de plus avant le
+# verdict (issue #30). Le coût est donc annoncé — commande, durée, rejeux
+# restants — et le réglage qui l'évite rappelé. Rien n'est déduit du journal.
 verify_suite() {   # $1 = contexte (tour N, sauvetage, complete)
-  tests_pass "$1 · run 1" && return 0
-  local i=1
-  while [ "$i" -le "${VERIFY_RETRIES:-1}" ]; do
-    say "⚠ suite rouge (run $i) — rejeu $i/${VERIFY_RETRIES:-1} : un flake ne survit pas à deux runs"
-    if tests_pass "$1 · run $((i+1))"; then
-      say "⚠ FLAKE : suite rouge au run $i, verte au run $((i+1)) ($1) — santé de la suite à surveiller"
-      [ -d "$H/logs" ] && printf '%s\tT%s\tFLAKE\trouge au run %s, verte au run %s (%s)\n' \
-        "$(date '+%Y-%m-%d %H:%M:%S')" "${turn:-0}" "$i" "$((i+1))" "$1" >> "$H/logs/turns.tsv"
+  local n="${VERIFY_RETRIES:-1}" i=1 t0
+  # Non entier (`1+1`) : `[ -gt ]` échouait sans jamais sortir de la boucle. `????*`
+  # écarte aussi ce qui déborderait `10#` ; `10#` lit `08` en décimal, pas en octal.
+  case "$n" in ''|*[!0-9]*|????*) say "⚠ VERIFY_RETRIES=« $n » n'est pas un entier de 0 à 999 : aucun rejeu"; n=0 ;; esac
+  n=$((10#$n))
+  say "… vérification ($1) — rejeu(x) intégral(aux) si rouge : $n"
+  while :; do
+    t0="$(date +%s)"
+    if tests_pass "$1 · run $i"; then
+      if [ "$i" -gt 1 ]; then
+        say "⚠ FLAKE : suite rouge au run $((i-1)), verte au run $i ($1) — santé de la suite à surveiller"
+        [ -d "$H/logs" ] && printf '%s\tT%s\tFLAKE\trouge au run %s, verte au run %s (%s)\n' \
+          "$(date '+%Y-%m-%d %H:%M:%S')" "${turn:-0}" "$((i-1))" "$i" "$1" >> "$H/logs/turns.tsv"
+      fi
       return 0
     fi
+    [ "$i" -gt "$n" ] && break
+    say "⚠ suite rouge (run $i, $(( $(date +%s) - t0 )) s) — rejeux restants : $((n - i + 1)), rejeu $i/$n lancé : un flake ne survit pas à deux runs"
+    [ "$i" -eq 1 ] && say "   suite longue ou échec reproductible ? VERIFY_RETRIES=0 (project.sh) évite ce rejeu intégral — journal : $VERIFY_LOG"
     i=$((i + 1))
   done
-  say "   sortie de la suite : $VERIFY_LOG"
+  say "   sortie de la suite (run $i rouge en $(( $(date +%s) - t0 )) s, aucun rejeu restant) : $VERIFY_LOG"
   return 1
 }
 head_sha()    { git rev-parse HEAD 2>/dev/null || echo none; }
@@ -1286,7 +1299,7 @@ rescue() {   # $1 = étiquette pour le message de commit
     say "❌ un fichier de test a été supprimé : pas de sauvetage automatique"
     return 1
   fi
-  say "… tests avant sauvetage (une minute environ)"
+  say "… tests avant sauvetage (une passe complète de TEST_CMD, + VERIFY_RETRIES=${VERIFY_RETRIES:-1} rejeu(x) intégral(aux) si rouge)"
   if verify_suite "sauvetage"; then
     # La vérification a pu NETTOYER l'arbre : un TEST_CMD qui compile régénère
     # des sorties de build suivies par git, à l'identique du commit. Il n'y a
