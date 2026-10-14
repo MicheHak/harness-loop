@@ -1988,7 +1988,7 @@ build_prompt() {   # $1 = fichier de consigne à écrire
       echo "Rapport complet à lire : $H/logs/audit-en-cours.md (traiter aussi les retouches au-delà de cet extrait)."
       echo '```'
       echo
-      echo "  Corrige, prouve par un test ce qui est prouvable, joue la suite complète,"
+      echo "  Corrige, prouve par un test ce qui est prouvable, joue les tests pertinents pour ces retouches et leurs callers (la boucle rejoue la suite complète après ton tour),"
       echo "  puis commite en citant ${audit_task:-la tâche} et « retouches d'examen »."
       echo "  Une retouche que tu juges INFONDÉE ne se corrige pas : écris pourquoi"
       echo "  dans PROGRESS.md, l'examen suivant tranchera sur pièces."
