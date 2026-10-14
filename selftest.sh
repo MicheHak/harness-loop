@@ -248,14 +248,14 @@ if [ -n "${LAST_DIR:-}" ] && [ "$FILTER" = "" -o "${FILTER}" = "rescue" ]; then
   # La dette de relecture doit désigner un commit RÉEL (bug du 30/07 : l'amend
   # changeait le sha juste après l'avoir écrit dans BUGS.md).
   sha="$(grep -oE 'sauvetage `[0-9a-f]{7,}`' "$LAST_DIR/harness/BUGS.md" 2>/dev/null | grep -oE '[0-9a-f]{7,}' | head -1)"
-  if [ -n "$sha" ] && git -C "$LAST_DIR" log --format=%h | grep -q "^$sha"; then
+  if [ -n "$sha" ] && git -C "$LAST_DIR" log --format=%h | grep >/dev/null -e "^$sha"; then
     ok "rescue-dette-tracable (le sha de BUGS.md existe dans git log)"
   else
     ko "rescue-dette-tracable : sha « ${sha:-absent} » introuvable dans git log"
   fi
   # « prefix: texte », SANS espace avant les deux-points : un hook commit-msg
   # conventional-commits rejette « prefix : » — 3 sauvetages perdus le 01/08.
-  if git -C "$LAST_DIR" log --format=%s | grep -q '^harness: sauvetage'; then
+  if git -C "$LAST_DIR" log --format=%s | grep >/dev/null -e '^harness: sauvetage'; then
     ok "rescue-message-compatible-hooks (« prefix: », sans espace avant les deux-points)"
   else
     # Diagnostic COMPLET : un seul sujet filtré ne dit pas lequel manque ni
@@ -270,8 +270,8 @@ expect "rescue-refuse-test-supprime" 3 "delete-test-dirty" "des tests ont dispar
 MT=1 expect "rescue-decoche-la-case" 6 "dirty-green-ticked" "DÉCOCHÉE"
 if [ -n "${LAST_DIR:-}" ] && [ "$FILTER" = "" -o "${FILTER}" = "rescue" ]; then
   x=""
-  git -C "$LAST_DIR" show HEAD:harness/TODO.md | grep -q '^- \[ \] \*\*\[T1\]\*\*' || x="$x case-restee-cochee"
-  git -C "$LAST_DIR" show HEAD:src/app.sh | grep -q 'FEATURE_ORPHELIN' || x="$x travail-non-sauve"
+  git -C "$LAST_DIR" show HEAD:harness/TODO.md | grep >/dev/null -e '^- \[ \] \*\*\[T1\]\*\*' || x="$x case-restee-cochee"
+  git -C "$LAST_DIR" show HEAD:src/app.sh | grep >/dev/null -e 'FEATURE_ORPHELIN' || x="$x travail-non-sauve"
   grep -q 'DÉCOCHÉE' "$LAST_DIR/harness/BUGS.md" 2>/dev/null || x="$x dette-muette"
   [ -z "$x" ] && ok "rescue-decoche-la-case (travail commité, case rendue au tour suivant, dette nommée)" \
               || ko "rescue-decoche-la-case :$x"
@@ -293,7 +293,7 @@ if [ "$FILTER" = "" ] || case "reprise" in *"$FILTER"*) true ;; *) false ;; esac
   d="$(setup "reprise-refuse-objectif-reecrit")"
   echo "objectif réécrit par un tour coupé" >> "$d/harness/SPEC.md"
   run_loop "$d" "nothing"; got=$?
-  if [ "$got" -eq 2 ] && ! git -C "$d" show HEAD:harness/SPEC.md | grep -q 'réécrit'; then
+  if [ "$got" -eq 2 ] && ! git -C "$d" show HEAD:harness/SPEC.md | grep >/dev/null -e 'réécrit'; then
     ok "reprise-refuse-objectif-reecrit (code 2, SPEC.md jamais commité par la boucle)"
   else
     ko "reprise-refuse-objectif-reecrit : code $got attendu 2 — dernier commit : $(git -C "$d" log -1 --format=%s)"
@@ -301,7 +301,7 @@ if [ "$FILTER" = "" ] || case "reprise" in *"$FILTER"*) true ;; *) false ;; esac
   d="$(setup "reprise-refuse-test-supprime")"
   rm -f "$d/tests/test_version.sh"
   MT=1 run_loop "$d" "commit-test"; got=$?
-  if [ "$got" -eq 3 ] && git -C "$d" ls-files tests | grep -q test_version; then
+  if [ "$got" -eq 3 ] && git -C "$d" ls-files tests | grep >/dev/null -e test_version; then
     ok "reprise-refuse-test-supprime (code 3, la suppression n'entre pas dans la base)"
   else
     ko "reprise-refuse-test-supprime : code $got attendu 3 — tests dans HEAD : $(git -C "$d" ls-files tests | tr '\n' ' ')"
@@ -358,7 +358,7 @@ if [ "$FILTER" = "" ] || case "repertoire" in *"$FILTER"*) true ;; *) false ;; e
   x=""
   [ "$got" -eq 12 ] || x="$x code=$got"
   grep -q 'la branche a changé' "$d.out" || x="$x motif-absent"
-  git -C "$d" log --format=%s | grep -q 'sauvetage' && x="$x sauvetage-commite-sur-la-mauvaise-branche"
+  git -C "$d" log --format=%s | grep >/dev/null -e 'sauvetage' && x="$x sauvetage-commite-sur-la-mauvaise-branche"
   [ "$(git -C "$d" symbolic-ref -q --short HEAD)" = "branche-parasite" ] || x="$x branche-touchee-par-la-boucle"
   [ -z "$x" ] && ok "repertoire-branche-changee (code 12 au retour de l'agent, rien commité ailleurs)" \
               || { ko "repertoire-branche-changee :$x"; tail -3 "$d.out" | sed 's/^/      /'; }
@@ -944,7 +944,7 @@ if [ "$FILTER" = "" ] || case "examen" in *"$FILTER"*) true ;; *) false ;; esac;
   x=""
   grep -q "arbre est sale APRÈS l'examen" "$EXAMEN_DIR.out" || x="$x modification-non-vue"
   [ -n "$(git -C "$EXAMEN_DIR" status --porcelain)" ] && x="$x arbre-laisse-sale"
-  git -C "$EXAMEN_DIR" show --stat HEAD 2>/dev/null | grep -q 'examinateur' && x="$x modification-commitee"
+  git -C "$EXAMEN_DIR" show --stat HEAD 2>/dev/null | grep >/dev/null -e 'examinateur' && x="$x modification-commitee"
   [ -z "$x" ] && ok "examen-lecture-seule (écriture de l'examinateur détectée et rendue)" \
               || ko "examen-lecture-seule :$x"
 
@@ -1122,7 +1122,7 @@ if [ "$FILTER" = "" ] || case "demarrage" in *"$FILTER"*) true ;; *) false ;; es
   x=""
   [ "$got" -eq 0 ] || x="$x code=$got"
   grep -q 'Tests au départ : 2\.' "$d/harness/SPEC.md" || x="$x spec-non-scelle"
-  git -C "$d" log -1 --format=%s | grep -q 'scellé' || x="$x non-commite"
+  git -C "$d" log -1 --format=%s | grep >/dev/null -e 'scellé' || x="$x non-commite"
   [ -z "$(git -C "$d" status --porcelain)" ] || x="$x arbre-sale"
   [ -z "$x" ] && ok "check-scelle-le-compte (« à mesurer » remplacé par la mesure, commité)" \
               || { ko "check-scelle-le-compte :$x"; grep -i 'scell\|mesurer' "$d.out" | sed 's/^/      /'; }

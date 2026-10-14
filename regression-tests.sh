@@ -58,7 +58,7 @@ PY
       FAKE_SCENARIOS='commit-test commit-test' AGENT_BIN=./harness/fake-agent.sh \
       MAX_TURNS=2 RETRY_WAIT=0 bash harness/loop.sh > "$d.out" 2>&1 ); got=$?
   if [ "$got" -eq 6 ] && grep -q 'cas vide non traité' "$d/harness/BUGS.md" && \
-     git -C "$d" show HEAD:harness/BUGS.md | grep -q 'cas vide non traité'; then
+     git -C "$d" show HEAD:harness/BUGS.md | grep >/dev/null -e 'cas vide non traité'; then
     ok "dette-correction-panne (dernier rapport exploitable commité dans BUGS)"
   else ko "dette-correction-panne code=$got"; tail -8 "$d.out"; fi
 
@@ -738,7 +738,7 @@ if [ "$FILTER" = "" ] || case "regressions-2.5" in *"$FILTER"*) true ;; *) false
     && ok "verification-exit-explicite (exit explicite attesté)" || { ko "verification-exit-explicite code=$got"; tail -4 "$d.out"; }
   d="$(setup "verification-sauvetage-atteste")"
   set_test_cmd "$d" 'trap - EXIT; exit 0'; ENV="" MT=1 run_loop "$d" "dirty-green"
-  if git -C "$d" log --oneline | grep -q 'sauvetage'; then
+  if git -C "$d" log --oneline | grep >/dev/null -e 'sauvetage'; then
     ko "verification-sauvetage-atteste : sauvetage « tests verts » commité sans attestation"
   else ok "verification-sauvetage-atteste (aucun sauvetage « vert » sans fin attestée)"; fi
 
@@ -863,7 +863,7 @@ if [ "$FILTER" = "" ] || case "parallele" in *"$FILTER"*) true ;; *) false ;; es
   [ "$(tr -d '[:space:]' < "$d/harness/status.txt")" = COMPLETE ] || x="$x status"
   [ "$(git -C "$d" log --oneline --first-parent | grep -c 'intègre \[T')" -eq 3 ] || x="$x merges"
   [ "$(wt_count "$d")" -eq 1 ] || x="$x worktrees-restants"
-  git -C "$d" branch --list 'par/*' | grep -q . && x="$x branches-restantes"
+  git -C "$d" branch --list 'par/*' | grep >/dev/null -e . && x="$x branches-restantes"
   [ "$(grep -c 'faux agent' "$d/harness/PROGRESS.md")" -eq 3 ] || x="$x progress"
   [ "$(head -1 "$d/harness/logs/tests.count" 2>/dev/null)" = 5 ] || x="$x tests-count"
   [ -n "$(git -C "$d" status --porcelain)" ] && x="$x arbre-sale"
