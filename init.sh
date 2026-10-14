@@ -531,7 +531,7 @@ sig_stack() {   # $1 = chemin d'un fichier-signature → nom de pile
 has_tests_for() {   # $1 = dossier, $2 = pile → 0 si des fichiers de test y vivent
   local re; re="$(stack_defaults "$2"; printf '%s' "$T_TESTPATHS")"
   [ -n "$re" ] || return 1
-  git ls-files -- "$1" 2>/dev/null | grep -qE "$re"
+  git ls-files -- "$1" 2>/dev/null | grep >/dev/null -E -e "$re"
 }
 
 # TOUTES les piles secondaires, pas seulement la première : un dépôt en héberge

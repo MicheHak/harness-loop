@@ -1334,7 +1334,7 @@ if [ "$FILTER" = "" ] || case "demarrage" in *"$FILTER"*) true ;; *) false ;; es
     ( cd "$sd" && git init -q . && cp -r "$HERE/templates" harness/ \
         && cp "$HERE/init.sh" harness/ && bash harness/init.sh --stack "$s" >/dev/null 2>&1 )
     read_back="$(cd "$sd" && bash -c '. harness/project.sh; printf "%s\n%s\n%s" "$TEST_CMD" "$COLLECT_CMD" "$COLLECT_PATTERN"' 2>&1)"
-    if printf '%s' "$read_back" | grep -q 'unexpected\|No such file'; then
+    if printf '%s' "$read_back" | grep >/dev/null -e 'unexpected\|No such file'; then
       stack_ko="$stack_ko $s(syntaxe)"; continue
     fi
     # Une chaîne mutilée perd ses échappements SANS erreur. On relit donc, pour
@@ -1350,7 +1350,7 @@ if [ "$FILTER" = "" ] || case "demarrage" in *"$FILTER"*) true ;; *) false ;; es
       php)          canari="git grep .* '\*Test\.php'" ;;
       maven|gradle) canari="'@Test'" ;;
     esac
-    if [ -n "$canari" ] && ! printf '%s' "$read_back" | grep -q "$canari"; then
+    if [ -n "$canari" ] && ! printf '%s' "$read_back" | grep >/dev/null -e "$canari"; then
       stack_ko="$stack_ko $s(quotes)"; continue
     fi
     # Pile connue : TEST_CMD doit être renseignée. Pile INCONNUE : elle doit
