@@ -1552,6 +1552,25 @@ if [ "$FILTER" = "" ] || case "export" in *"$FILTER"*) true ;; *) false ;; esac;
     tail -4 "$r3c.out" | sed 's/^/      /'
   fi
 
+  # #26 — un projet nommé comme un identifiant du moteur (`const proj` du
+  # tableau de bord) : la copie INTACTE doit rester verte, car le nom n'est
+  # cherché que dans les fichiers qui ont divergé du manifeste. Et un fichier
+  # divergé qui apprend ce nom doit, lui, rougir la règle 1.
+  r26="$ROOT/homonyme/proj"; mkdir -p "$r26/harness"
+  cp -r "$kit/." "$r26/harness/"
+  printf 'PROJECT_NAME="proj"\n' > "$r26/harness/project.sh"
+  ( cd "$r26" && git init -q . && bash harness/lint.sh >"$r26.ok.out" 2>&1 ); rc_ok=$?
+  printf '\nproj=1\n' >> "$r26/harness/loop.sh"
+  ( cd "$r26" && bash harness/lint.sh >"$r26.ko.out" 2>&1 ); rc_ko=$?
+  if [ "$rc_ok" -ne 0 ]; then
+    ko "regle1-nom-homonyme-copie-intacte : lint rouge sur une copie intacte d'un projet « proj »"
+    tail -4 "$r26.ok.out" | sed 's/^/      /'
+  elif [ "$rc_ko" -eq 0 ] || ! grep -q 'le nom du projet « proj »' "$r26.ko.out"; then
+    ko "regle1-nom-homonyme-copie-intacte : le nom écrit dans un fichier divergé n'est plus vu"
+  else
+    ok "regle1-nom-homonyme-copie-intacte (copie intacte verte, fichier divergé rouge)"
+  fi
+
   # La SOURCE, elle, n'a pas de manifeste : aucune alerte ne doit s'y déclencher.
   rm -f "$r3/harness/ENGINE.manifest"
   ( cd "$r3" && bash harness/lint.sh >"$r3.src.out" 2>&1 )
