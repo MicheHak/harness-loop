@@ -430,7 +430,16 @@ PowerShell.
   0 = coupé) : un flake d'environnement (worker zombie, verrou résiduel) ne
   survit pas à deux runs, une vraie régression échoue les deux. Le « rouge
   puis vert » est signalé (tag `FLAKE`, supervision + `turns.tsv`) — c'est un
-  signal de santé de la suite. Avant chaque run : `STOP_APP` puis
+  signal de santé de la suite. Le rejeu est **intégral** : `TEST_CMD` est
+  opaque, la boucle n'en connaît le code qu'à la fin, et ne lit jamais son
+  journal pour deviner un échec définitif. Une suite longue (plusieurs minutes,
+  bout-en-bout) qui échoue pour de vrai coûte donc deux passes complètes avant
+  le verdict — la supervision l'annonce (commande, durée du run rouge, rejeux
+  restants). Pour une telle suite : `VERIFY_RETRIES=0` dans `project.sh`, et
+  configurer le **runner du projet en fail-fast** (arrêt au premier échec, et
+  ses propres rejeux par test s'il en faut) — c'est lui, pas le moteur, qui
+  peut couper une passe au premier test rouge. La vérification complète avant
+  commit et l'attestation de fin restent inchangées. Avant chaque run : `STOP_APP` puis
   `project_preverify()` de `project.sh`, les crochets d'assainissement du
   projet (best-effort).
 - **`--archive-done`** déplace les lots (`## `) intégralement cochés de

@@ -552,6 +552,13 @@ if [ "$FILTER" = "" ] || case "argv-denylist" in *"$FILTER"*) true ;; *) false ;
   else
     ko "turns-tsv-porte-la-tache : $(tail -1 "$d/harness/logs/turns.tsv" 2>/dev/null)"
   fi
+  # …et la durée de la vérification aussi (issue #33) : note VERIFY à 4 colonnes,
+  # durée sur la ligne du verdict vert de loop.log.
+  x=""
+  grep -qE '	T1	VERIFY	duree=[0-9]+s verdict=vert runs=1 contexte=tour-1$' "$d/harness/logs/turns.tsv" 2>/dev/null || x="$x note-VERIFY-absente"
+  grep -qE 'suite verte \(vérifiée par la boucle, pas par l.agent\) — [0-9]+ s$' "$d/harness/logs/loop.log" 2>/dev/null || x="$x duree-du-vert-absente"
+  [ -z "$x" ] && ok "duree-verification-tracee (note VERIFY, durée du vert dans loop.log)" \
+              || ko "duree-verification-tracee :$x"
   d="$(setup "modele-global-sans-tag")"
   ( cd "$d" && FAKE_SCENARIOS=commit-test AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \
       MODEL=global-banc bash ./harness/loop.sh >"$d.out" 2>&1 )
@@ -769,18 +776,48 @@ if [ "$FILTER" = "" ] || case "flake" in *"$FILTER"*) true ;; *) false ;; esac; 
     ko "flake-rejoue-et-signale : code $got attendu 0, ou tag FLAKE absent"
     tail -6 "$d.out" 2>/dev/null | sed 's/^/      /'
   fi
+  # Issue #30 : le rejeu est INTÉGRAL — son coût est annoncé (commande, durée du
+  # run rouge, rejeux restants) et le réglage qui l'évite, rappelé.
+  x=""
+  grep -q 'vérification (tour 1) — rejeu(x) intégral(aux) si rouge : 1' "$d.out" || x="$x politique-non-annoncee"
+  grep -qE 'suite rouge \(run 1, [0-9]+ s\) — rejeux restants : 1' "$d.out" || x="$x duree-ou-rejeux-restants-absents"
+  grep -q 'VERIFY_RETRIES=0 (project.sh) évite ce rejeu intégral' "$d.out" || x="$x rappel-VERIFY_RETRIES-absent"
+  [ -z "$x" ] && ok "rejeu-cout-annonce (politique annoncée, durée, rejeux restants, rappel VERIFY_RETRIES=0)" \
+              || ko "rejeu-cout-annonce :$x"
+
   # VERIFY_RETRIES=0 restaure l'ancien comportement : le flake compte rouge.
   d="$(setup "verif-flake-off")"
   printf '#!/usr/bin/env bash\nif [ -f ../verif-flake-off.marqueur ]; then exit 0; fi\ntouch ../verif-flake-off.marqueur\nexit 1\n' > "$d/flaky.sh"
   printf 'TEST_CMD="bash run-tests.sh && bash flaky.sh"\n' >> "$d/harness/project.sh"
   ( cd "$d" && git add -A >/dev/null 2>&1 && git commit -q -m "banc : suite flaky" >/dev/null 2>&1 )
   ENV="VERIFY_RETRIES=0" MT=1 run_loop "$d" "commit-test"
-  if grep -q 'suite ROUGE' "$d.out" && ! grep -q 'FLAKE' "$d.out"; then
+  if grep -q 'suite ROUGE' "$d.out" && ! grep -q 'FLAKE' "$d.out" \
+     && grep -q 'aucun rejeu restant' "$d.out" && ! grep -q 'évite ce rejeu intégral' "$d.out"; then
     ok "flake-desactivable (VERIFY_RETRIES=0 = ancien comportement, rouge au 1er run)"
   else
     ko "flake-desactivable : rejeu joué malgré VERIFY_RETRIES=0, ou rouge non signalé"
     tail -4 "$d.out" 2>/dev/null | sed 's/^/      /'
   fi
+  # VERIFY_RETRIES invalide : `1+1` bouclait sans fin (le `[ -gt ]` échoue, rien
+  # ne sort), `08` cassait `$(( ))` (octal invalide). Suite toujours rouge, runs comptés
+  # HORS du dépôt : `1+1` → aucun rejeu (1 run, averti), `08` → 8 rejeux (9 runs).
+  for vr in "1+1:1" "08:9"; do
+    v="${vr%%:*}"; want="${vr##*:}"; n="verif-retries-$want"
+    d="$(setup "$n")"
+    printf '#!/usr/bin/env bash\nprintf "x\\n" >> ../%s.runs\nexit 1\n' "$n" > "$d/rouge.sh"
+    printf 'TEST_CMD="bash rouge.sh"\n' >> "$d/harness/project.sh"
+    ( cd "$d" && git add -A >/dev/null 2>&1 && git commit -q -m "banc : suite rouge" >/dev/null 2>&1 )
+    ENV="VERIFY_RETRIES=$v" MT=1 run_loop "$d" "commit-test"
+    runs="$(wc -l < "$ROOT/$n.runs" 2>/dev/null | tr -d ' ')"
+    x=""
+    [ "${runs:-0}" = "$want" ] || x="$x runs=${runs:-0}-attendu-$want"
+    grep -q 'suite ROUGE' "$d.out" || x="$x rouge-non-signale"
+    if [ "$v" = "1+1" ]; then
+      grep -q "VERIFY_RETRIES=« 1+1 » n'est pas un entier" "$d.out" || x="$x avertissement-absent"
+    fi
+    [ -z "$x" ] && ok "verify-retries-invalide-$v (la boucle se termine, $want run(s) de TEST_CMD)" \
+                || { ko "verify-retries-invalide-$v :$x"; tail -4 "$d.out" 2>/dev/null | sed 's/^/      /'; }
+  done
 fi
 
 # ── L'EXAMEN ── un second agent relit le tour, ses retouches deviennent la tâche
@@ -813,7 +850,9 @@ if [ "$FILTER" = "" ] || case "examen" in *"$FILTER"*) true ;; *) false ;; esac;
   grep -q 'verdict=clean' "$EXAMEN_DIR/harness/logs/audit.tsv" 2>/dev/null || x="$x audit.tsv-muet"
   grep -q 'examen=1/' "$EXAMEN_DIR/harness/logs/audit.tsv" 2>/dev/null || x="$x compteur-de-tours-absent"
   grep -q 'AUDIT' "$EXAMEN_DIR/harness/logs/turns.tsv" 2>/dev/null || x="$x turns.tsv-sans-tag-AUDIT"
-  [ -z "$x" ] && ok "examen-clean-laisse-passer (verdict CLEAN, indicateur écrit)" \
+  grep -qE 'AUDIT	task=.* duree=[0-9]+s$' "$EXAMEN_DIR/harness/logs/turns.tsv" 2>/dev/null || x="$x AUDIT-sans-duree"
+  grep -qE 'EXAMEN.*CLEAN.* · [0-9]+ s$' "$EXAMEN_DIR.out" || x="$x duree-examen-absente-de-la-supervision"
+  [ -z "$x" ] && ok "examen-clean-laisse-passer (verdict CLEAN, indicateur écrit, durée comprise)" \
               || ko "examen-clean-laisse-passer :$x"
 
   # Le même contrat doit couvrir l'examinateur Codex : prompt sur stdin,
