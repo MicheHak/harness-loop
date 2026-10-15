@@ -860,6 +860,17 @@ Le sélecteur permet de consulter tout l'historique conservé dans
 
 ## Historique des versions
 
+### 2.7.1 — arrêts fiables sous charge
+
+- **#36** : un signal reçu entre la prise du verrou et la pose des traps laissait
+  un `.lock` orphelin, parfois sans `pid`. Un trap minimal le rend désormais dès
+  la création du verrou.
+- **#35** : au banc, l'arrêt d'une boucle s'attend par sondage, avec une borne
+  large (120 s) au lieu de 25 s fixes. Le signal part une fois les traps posés.
+  Sous charge, deux cas d'arrêt ne rougissent plus à tort.
+- **#34** : `parallel.sh` valide `VERIFY_RETRIES` et annonce le coût du rejeu,
+  comme `loop.sh`.
+
 ### 2.7.0 — vérification lisible, garde-fous fiables
 
 Retour de la campagne Arène F2-1 et revue croisée Claude/Codex/Jev du
