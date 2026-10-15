@@ -552,6 +552,13 @@ if [ "$FILTER" = "" ] || case "argv-denylist" in *"$FILTER"*) true ;; *) false ;
   else
     ko "turns-tsv-porte-la-tache : $(tail -1 "$d/harness/logs/turns.tsv" 2>/dev/null)"
   fi
+  # …et la durée de la vérification aussi (issue #33) : note VERIFY à 4 colonnes,
+  # durée sur la ligne du verdict vert de loop.log.
+  x=""
+  grep -qE '	T1	VERIFY	duree=[0-9]+s verdict=vert runs=1 contexte=tour-1$' "$d/harness/logs/turns.tsv" 2>/dev/null || x="$x note-VERIFY-absente"
+  grep -qE 'suite verte \(vérifiée par la boucle, pas par l.agent\) — [0-9]+ s$' "$d/harness/logs/loop.log" 2>/dev/null || x="$x duree-du-vert-absente"
+  [ -z "$x" ] && ok "duree-verification-tracee (note VERIFY, durée du vert dans loop.log)" \
+              || ko "duree-verification-tracee :$x"
   d="$(setup "modele-global-sans-tag")"
   ( cd "$d" && FAKE_SCENARIOS=commit-test AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \
       MODEL=global-banc bash ./harness/loop.sh >"$d.out" 2>&1 )
@@ -843,7 +850,9 @@ if [ "$FILTER" = "" ] || case "examen" in *"$FILTER"*) true ;; *) false ;; esac;
   grep -q 'verdict=clean' "$EXAMEN_DIR/harness/logs/audit.tsv" 2>/dev/null || x="$x audit.tsv-muet"
   grep -q 'examen=1/' "$EXAMEN_DIR/harness/logs/audit.tsv" 2>/dev/null || x="$x compteur-de-tours-absent"
   grep -q 'AUDIT' "$EXAMEN_DIR/harness/logs/turns.tsv" 2>/dev/null || x="$x turns.tsv-sans-tag-AUDIT"
-  [ -z "$x" ] && ok "examen-clean-laisse-passer (verdict CLEAN, indicateur écrit)" \
+  grep -qE 'AUDIT	task=.* duree=[0-9]+s$' "$EXAMEN_DIR/harness/logs/turns.tsv" 2>/dev/null || x="$x AUDIT-sans-duree"
+  grep -qE 'EXAMEN.*CLEAN.* · [0-9]+ s$' "$EXAMEN_DIR.out" || x="$x duree-examen-absente-de-la-supervision"
+  [ -z "$x" ] && ok "examen-clean-laisse-passer (verdict CLEAN, indicateur écrit, durée comprise)" \
               || ko "examen-clean-laisse-passer :$x"
 
   # Le même contrat doit couvrir l'examinateur Codex : prompt sur stdin,

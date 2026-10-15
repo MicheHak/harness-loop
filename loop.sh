@@ -1123,31 +1123,42 @@ tests_pass()  {   # $1 = étiquette du run, pour le journal de vérification
 # écrit à la main dans chaque TEST_CMD, et 3 arrêts injustifiés avant lui.
 # Le rejeu est INTÉGRAL (TEST_CMD est opaque, son code n'est connu qu'à la fin) :
 # sur une suite de 30 min qui échoue pour de vrai, c'est 30 min de plus avant le
-# verdict (issue #30). Le coût est donc annoncé — commande, durée, rejeux
-# restants — et le réglage qui l'évite rappelé. Rien n'est déduit du journal.
+# verdict (issue #30). Le coût est donc annoncé — politique de rejeu, durée,
+# rejeux restants — et le réglage qui l'évite rappelé. Rien n'est déduit du journal.
+# Chaque appel laisse une note VERIFY dans turns.tsv (durée totale, verdict,
+# runs) et VERIFY_DUR pour la ligne du verdict vert (issue #33).
+VERIFY_DUR=""
 verify_suite() {   # $1 = contexte (tour N, sauvetage, complete)
-  local n="${VERIFY_RETRIES:-1}" i=1 t0
+  local n="${VERIFY_RETRIES:-1}" i=1 t0 t_all verdict=rouge
   # Non entier (`1+1`) : `[ -gt ]` échouait sans jamais sortir de la boucle. `????*`
   # écarte aussi ce qui déborderait `10#` ; `10#` lit `08` en décimal, pas en octal.
   case "$n" in ''|*[!0-9]*|????*) say "⚠ VERIFY_RETRIES=« $n » n'est pas un entier de 0 à 999 : aucun rejeu"; n=0 ;; esac
   n=$((10#$n))
   say "… vérification ($1) — rejeu(x) intégral(aux) si rouge : $n"
+  t_all="$(date +%s)"
   while :; do
     t0="$(date +%s)"
     if tests_pass "$1 · run $i"; then
+      verdict=vert
       if [ "$i" -gt 1 ]; then
+        verdict=flake
         say "⚠ FLAKE : suite rouge au run $((i-1)), verte au run $i ($1) — santé de la suite à surveiller"
         [ -d "$H/logs" ] && printf '%s\tT%s\tFLAKE\trouge au run %s, verte au run %s (%s)\n' \
           "$(date '+%Y-%m-%d %H:%M:%S')" "${turn:-0}" "$((i-1))" "$i" "$1" >> "$H/logs/turns.tsv"
       fi
-      return 0
+      break
     fi
     [ "$i" -gt "$n" ] && break
     say "⚠ suite rouge (run $i, $(( $(date +%s) - t0 )) s) — rejeux restants : $((n - i + 1)), rejeu $i/$n lancé : un flake ne survit pas à deux runs"
     [ "$i" -eq 1 ] && say "   suite longue ou échec reproductible ? VERIFY_RETRIES=0 (project.sh) évite ce rejeu intégral — journal : $VERIFY_LOG"
     i=$((i + 1))
   done
-  say "   sortie de la suite (run $i rouge en $(( $(date +%s) - t0 )) s, aucun rejeu restant) : $VERIFY_LOG"
+  t0=$(( $(date +%s) - t0 )); t_all=$(( $(date +%s) - t_all ))
+  VERIFY_DUR="$t0 s"; [ "$i" -gt 1 ] && VERIFY_DUR="$VERIFY_DUR, $t_all s en $i runs"
+  [ -d "$H/logs" ] && printf '%s\tT%s\tVERIFY\tduree=%ss verdict=%s runs=%s contexte=%s\n' \
+    "$(date '+%Y-%m-%d %H:%M:%S')" "${turn:-0}" "$t_all" "$verdict" "$i" "$(printf '%s' "$1" | tr ' ' '-')" >> "$H/logs/turns.tsv"
+  [ "$verdict" = rouge ] || return 0
+  say "   sortie de la suite (run $i rouge en $t0 s, aucun rejeu restant) : $VERIFY_LOG"
   return 1
 }
 head_sha()    { git rev-parse HEAD 2>/dev/null || echo none; }
@@ -1829,6 +1840,7 @@ run_audit_one() { # sha fournisseur binaire suffixe
 
 run_audit() { # $1 = sha d'avant le PREMIER tour de la tâche
   local first_state first_n first_cost first_base second_state second_n second_cost second_base combined
+  audit_t0="$(date +%s)"   # lu par audit_conclude, qui suit chaque run_audit (issue #33)
   run_audit_one "$1" "$REVIEW_PROVIDER_RESOLVED" "$REVIEW_AGENT_BIN_RESOLVED" "$REVIEW_PROVIDER_RESOLVED"
   first_state="$audit_state"; first_n="$audit_n"; first_cost="$audit_cost"; first_base="$audit_base"
   [ "$COLLAB_MODE" = dual-review ] || return 0
@@ -1891,12 +1903,13 @@ audit_flush() {   # $1 = motif
 # deux appelants : le tour qui vient de commiter, et le DÉMARRAGE d'une
 # session qui rejoue un examen dû (cf. logs/audit-owed, issue #21).
 audit_conclude() {
+  local audit_s=$(( $(date +%s) - ${audit_t0:-$(date +%s)} ))
   audit_reviewers="$REVIEW_PROVIDER_RESOLVED"
   [ "$COLLAB_MODE" = dual-review ] && audit_reviewers="$REVIEW_PROVIDER_RESOLVED+$PROVIDER"
   if [ "$audit_state" = indisponible ]; then
     # Jamais bloquant : une panne de l'examinateur ne doit pas arrêter une
     # campagne, ni consommer le budget d'assèchement de la tâche.
-    say "⚠ examen indisponible pour ce tour ($audit_cost \$) — non bloquant, la campagne continue"
+    say "⚠ examen indisponible pour ce tour ($audit_cost \$, $audit_s s) — non bloquant, la campagne continue"
     printf '%s\tT%s\t%s\texamen=—\tretouches=—\tverdict=indisponible\treviewers=%s\tcost_usd=%s\n' \
       "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "${audit_task:-?}" "$audit_reviewers" "$audit_cost" >> "$H/logs/audit.tsv"
     if [ "$audit_pending" -eq 1 ]; then
@@ -1914,11 +1927,11 @@ audit_conclude() {
     printf '%s\tT%s\t%s\texamen=%s/%s\tretouches=%s\tverdict=%s\treviewers=%s\tcost_usd=%s\n' \
       "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "${audit_task:-?}" "$audit_round" \
       "$AUDIT_MAX_ROUNDS" "$audit_n" "$audit_state" "$audit_reviewers" "$audit_cost" >> "$H/logs/audit.tsv"
-    printf '%s\tT%s\tAUDIT\ttask=%s examen=%s/%s retouches=%s verdict=%s reviewers=%s\n' \
+    printf '%s\tT%s\tAUDIT\ttask=%s examen=%s/%s retouches=%s verdict=%s reviewers=%s duree=%ss\n' \
       "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "${audit_task:-?}" "$audit_round" \
-      "$AUDIT_MAX_ROUNDS" "$audit_n" "$audit_state" "$audit_reviewers" >> "$H/logs/turns.tsv"
+      "$AUDIT_MAX_ROUNDS" "$audit_n" "$audit_state" "$audit_reviewers" "$audit_s" >> "$H/logs/turns.tsv"
     if [ "$audit_state" = clean ]; then
-      say "✔ EXAMEN de ${audit_task:-la tâche} : CLEAN — $audit_round examen(s), retouches $audit_hist · $audit_cost \$"
+      say "✔ EXAMEN de ${audit_task:-la tâche} : CLEAN — $audit_round examen(s), retouches $audit_hist · $audit_cost \$ · $audit_s s"
       audit_pending=0; audit_round=0; audit_hist=""; audit_complete_refused=0
       rm -f "$H/logs/audit-en-cours.md"
     elif [ "$audit_round" -ge "$AUDIT_MAX_ROUNDS" ]; then
@@ -1926,7 +1939,7 @@ audit_conclude() {
       # toujours quelque chose, et trois tours payés sur une même tâche
       # coûtent plus que la retouche ne rapporte. Le reste devient une
       # dette NOMMÉE, dans le fichier que l'humain lit en fin de campagne.
-      say "⚠ EXAMEN de ${audit_task:-la tâche} ABANDONNÉ après $audit_round examens — retouches $audit_hist · $audit_cost \$ ; le reste part dans BUGS.md, la campagne avance"
+      say "⚠ EXAMEN de ${audit_task:-la tâche} ABANDONNÉ après $audit_round examens — retouches $audit_hist · $audit_cost \$ · $audit_s s ; le reste part dans BUGS.md, la campagne avance"
       # Le dernier rapport contient les retouches restantes, pas celui
       # transmis avant cette correction.
       cp "$audit_base.rapport.md" "$H/logs/audit-en-cours.md" || die "copie du rapport d'examen refusée" 15
@@ -1937,7 +1950,7 @@ audit_conclude() {
       # déclencherait un sauvetage à chaque examen.
       cp "$audit_base.rapport.md" "$H/logs/audit-en-cours.md" || die "copie du rapport d'examen refusée" 15
       audit_pending=1
-      say "⚠ EXAMEN de ${audit_task:-la tâche} : $audit_n retouche(s) — examen $audit_round/$AUDIT_MAX_ROUNDS, retouches $audit_hist · $audit_cost \$ ; le tour suivant les corrige (aucune nouvelle tâche)"
+      say "⚠ EXAMEN de ${audit_task:-la tâche} : $audit_n retouche(s) — examen $audit_round/$AUDIT_MAX_ROUNDS, retouches $audit_hist · $audit_cost \$ · $audit_s s ; le tour suivant les corrige (aucune nouvelle tâche)"
     fi
   fi
 }
@@ -2994,7 +3007,7 @@ CONT
       # tableau de bord ne peut pas distinguer « suite verte » de « la boucle
       # n'a pas encore vérifié ». C'est la seule trace d'une exécution que la
       # BOUCLE a réellement lancée, par opposition à ce que l'agent raconte.
-      say "✔ suite verte (vérifiée par la boucle, pas par l'agent)"
+      say "✔ suite verte (vérifiée par la boucle, pas par l'agent) — $VERIFY_DUR"
       suite_red=0
       # Le COMPTE, lui, ne peut bouger que par les chemins de `TEST_PATHS_RE` :
       # ailleurs, inutile de repayer une découverte complète.

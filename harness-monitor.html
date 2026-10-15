@@ -1952,7 +1952,7 @@ function render(){
     || '<span class="pmeta">Aucun appel d\'outil lu.</span>';
   $('tools-meta').textContent = L.tools.reduce((s,t)=>s+t.c,0) + ' appels';
 
-  $('src-info').textContent = `turns.tsv ${turns.length} tours · ${notes.length} commits · ${S.base||'—'}.jsonl ${(S.offset/1024).toFixed(0)} Ko lus · poll ${CONFIG.pollMs/1000}s`;
+  $('src-info').textContent = `turns.tsv ${turns.length} tours · ${notes.length} notes · ${S.base||'—'}.jsonl ${(S.offset/1024).toFixed(0)} Ko lus · poll ${CONFIG.pollMs/1000}s`;
 
   /* --- voile de fin ------------------------------------------------------- */
   /* Une session qui se termine ne se VOIT pas : les KPI se figent, le flux
