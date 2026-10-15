@@ -120,6 +120,20 @@ run_loop() {   # $1 = dépôt, $2 = scénarios ; rend le code de sortie
 ok()   { PASS=$((PASS+1)); printf '  \033[32m✔\033[0m %s\n' "$1"; }
 ko()   { FAIL=$((FAIL+1)); FAILED_CASES="$FAILED_CASES\n    - $1"; printf '  \033[31m✘\033[0m %s\n' "$1"; }
 
+# wait_until <borne en s> <commande…> : 0 dès que la commande réussit, 1 à la borne.
+# Une boucle en arrière-plan s'attend par SONDAGE, borne LARGE (WAIT_BOUND) : sous
+# charge, Git Bash lance ses processus lentement et un délai court tuait une boucle
+# saine (#35, code 137, verrou laissé). Un vrai défaut d'arrêt reste rouge, à la borne.
+WAIT_BOUND=120
+wait_until() {
+  _wb="$1"; shift; _wi=0
+  until "$@" 2>/dev/null; do
+    [ "$_wi" -ge "$_wb" ] && return 1
+    sleep 1; _wi=$((_wi + 1))
+  done
+}
+gone() { ! kill -0 "$1" 2>/dev/null; }
+
 # expect <nom> <code attendu> <scénarios> [motif attendu dans la sortie]
 expect() {
   local name="$1" want="$2" scen="$3" pat="${4:-}"
@@ -371,7 +385,8 @@ if [ "$FILTER" = "" ] || case "repertoire" in *"$FILTER"*) true ;; *) false ;; e
   ( cd "$d" && exec env AGENT_BIN=./harness/slow.sh FAKE_SCENARIOS="commit-test commit-test commit-test" \
       MAX_TURNS=3 RETRY_WAIT=0 bash ./harness/loop.sh > "$d.out" 2>&1 ) &
   bg_pid=$!
-  i=0; while [ ! -s "$d/harness/.lock/info" ] && [ "$i" -lt 10 ]; do sleep 1; i=$((i + 1)); done
+  # `session=` s'écrit dans .lock/info APRÈS la pose des traps : verrou complet.
+  wait_until "$WAIT_BOUND" grep -q '^session=' "$d/harness/.lock/info"
   sleep 1
   x=""
   grep -q '^pid=[0-9]' "$d/harness/.lock/info" 2>/dev/null || x="$x pid-absent"
@@ -380,8 +395,7 @@ if [ "$FILTER" = "" ] || case "repertoire" in *"$FILTER"*) true ;; *) false ;; e
   ( cd "$d" && bash ./harness/loop.sh --stop > "$d.stop" 2>&1 ) || x="$x stop-code=$?"
   grep -q 'arrêt demandé' "$d.stop" || x="$x stop-muet"
   grep -q 'vérification de la suite' "$d.out" && x="$x tour-verifie-malgre-stop"
-  i=0; while kill -0 "$bg_pid" 2>/dev/null && [ "$i" -lt 25 ]; do sleep 1; i=$((i + 1)); done
-  if kill -0 "$bg_pid" 2>/dev/null; then kill -9 "$bg_pid" 2>/dev/null; x="$x boucle-survivante"; fi
+  wait_until "$WAIT_BOUND" gone "$bg_pid" || { kill -9 "$bg_pid" 2>/dev/null; x="$x boucle-survivante-${WAIT_BOUND}s"; }
   wait "$bg_pid" 2>/dev/null; got=$?
   [ "$got" -eq 130 ] || x="$x code=$got"
   grep -q 'TOUR 2' "$d.out" && x="$x tour-2-lance"
@@ -1106,7 +1120,8 @@ fi
 # Ctrl-C, ou le `kill` de /stop-harness-loop : le trap ne faisait que rendre le verrou, et
 # bash — faute d'`exit` dans le trap — reprenait le script après l'agent en cours, lançait
 # le tour suivant et facturait, SANS verrou : une seconde boucle pouvait démarrer sur le
-# même dépôt. Bash diffère le trap jusqu'à la fin de l'agent (4 s ici) : on laisse 25 s.
+# même dépôt. Bash diffère le trap jusqu'à la fin de l'agent (4 s ici) : attente par
+# sondage, bornée large (WAIT_BOUND, #35).
 if [ "$FILTER" = "" ] || case "signal" in *"$FILTER"*) true ;; *) false ;; esac; then
   echo "── Signal : la boucle s'arrête et rend le verrou ──"
   d="$(setup "signal-arrete-la-boucle")"
@@ -1116,11 +1131,13 @@ if [ "$FILTER" = "" ] || case "signal" in *"$FILTER"*) true ;; *) false ;; esac;
   ( cd "$d" && exec env AGENT_BIN=./harness/slow.sh FAKE_SCENARIOS="commit-test commit-test commit-test" \
       MAX_TURNS=3 RETRY_WAIT=0 bash ./harness/loop.sh > "$d.out" 2>&1 ) &
   sig_pid=$!
-  sleep 2; kill -TERM "$sig_pid" 2>/dev/null
-  i=0; while kill -0 "$sig_pid" 2>/dev/null && [ "$i" -lt 25 ]; do sleep 1; i=$((i + 1)); done
-  if kill -0 "$sig_pid" 2>/dev/null; then
+  # TERM une fois les traps posés (`session=` les suit dans .lock/info) : un `sleep 2`
+  # fixe tombait parfois, sous charge, avant le trap — verrou laissé sans défaut d'arrêt.
+  wait_until "$WAIT_BOUND" grep -q '^session=' "$d/harness/.lock/info"
+  kill -TERM "$sig_pid" 2>/dev/null
+  if ! wait_until "$WAIT_BOUND" gone "$sig_pid"; then
     kill -9 "$sig_pid" 2>/dev/null; wait "$sig_pid" 2>/dev/null
-    ko "signal-arrete-la-boucle : la boucle a survécu 25 s à un TERM (tuée de force)"
+    ko "signal-arrete-la-boucle : la boucle a survécu ${WAIT_BOUND} s à un TERM (tuée de force)"
   elif grep -q 'TOUR 2' "$d.out"; then
     wait "$sig_pid" 2>/dev/null
     ko "signal-arrete-la-boucle : le tour 2 a été lancé APRÈS le signal"
