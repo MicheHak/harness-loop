@@ -952,4 +952,27 @@ if [ "$FILTER" = "" ] || case "parallele" in *"$FILTER"*) true ;; *) false ;; es
   ( cd "$d" && bash ./harness/parallel.sh 1 --check > "$d.check.out" 2>&1 ); got=$?
   { [ "$got" -ne 0 ] && grep -q 'sale' "$d.check.out"; } \
     && ok "par-arbre-sale (préflight refuse)" || ko "par-arbre-sale code=$got"
+
+  # ── VERIFY_RETRIES au chef, aligné sur verify_suite (#34) ──
+  # Suite rouge chez le CHEF seulement (l'ouvrier n'a pas de logs/parallel), runs
+  # comptés HORS du dépôt : `1+1` → averti, aucun rejeu (1 run) ; `08` → 8 rejeux (9 runs).
+  for vr in "1+1:1:0" "08:9:8"; do
+    v="${vr%%:*}"; want="${vr#*:}"; want="${want%%:*}"; pol="${vr##*:}"; n="par-retries-$want"
+    d="$(setup "$n")"
+    par_todo "$d" '- [ ] **[T1]** seule'
+    PAR_TEST_CMD="if [ -d harness/logs/parallel ]; then printf 'x\\n' >> ../$n.runs; exit 1; fi; bash run-tests.sh" \
+      ENV="VERIFY_RETRIES=$v PAR_REPLAY_MAX=0" run_par "$d" 1 'commit-task complete'; got=$?
+    runs="$(wc -l < "$ROOT/$n.runs" 2>/dev/null | tr -d ' ')"
+    x=""
+    [ "$got" -eq 20 ] || x="$x code=$got"
+    [ "${runs:-0}" = "$want" ] || x="$x runs=${runs:-0}-attendu-$want"
+    grep -qF "vérification (intégration [T1]) — rejeu(x) intégral(aux) si rouge : $pol" "$d.par.out" || x="$x politique-non-annoncee"
+    if [ "$v" = "1+1" ]; then
+      grep -q "VERIFY_RETRIES=« 1+1 » n'est pas un entier" "$d.par.out" || x="$x avertissement-absent"
+    else
+      grep -qE 'suite rouge \(run 1, [0-9]+ s\) — rejeux restants : 8' "$d.par.out" || x="$x rejeux-restants-absents"
+    fi
+    [ -z "$x" ] && ok "par-verify-retries-$v ($want run(s) au chef, coût annoncé)" \
+                || { ko "par-verify-retries-$v :$x"; tail -6 "$d.par.out"; }
+  done
 fi

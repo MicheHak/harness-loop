@@ -232,18 +232,26 @@ par_verify() {   # $1 = étiquette
   fi
   return 0
 }
+# Même validation et même annonce du coût que verify_suite (loop.sh, #30) : sans
+# elles, `1+1` faisait 0 rejeu sans le dire et `08` était refusé (issue #34). Pas
+# de note VERIFY : le chef n'écrit pas dans turns.tsv, son journal est parallel.log.
 par_suite() {   # $1 = contexte — rejeu d'un rouge, comme verify_suite
-  par_verify "$1 · run 1" && return 0
-  local i=1
-  while [ "$i" -le "$VERIFY_RETRIES" ]; do
-    say "⚠ suite rouge (run $i, $1) — rejeu : un flake ne survit pas à deux runs"
-    if par_verify "$1 · run $((i+1))"; then
-      say "⚠ FLAKE : rouge au run $i, verte au run $((i+1)) ($1) — santé de la suite à surveiller"
+  local n="$VERIFY_RETRIES" i=1 t0
+  case "$n" in ''|*[!0-9]*|????*) say "⚠ VERIFY_RETRIES=« $n » n'est pas un entier de 0 à 999 : aucun rejeu"; n=0 ;; esac
+  n=$((10#$n))
+  say "… vérification ($1) — rejeu(x) intégral(aux) si rouge : $n"
+  while :; do
+    t0="$(date +%s)"
+    if par_verify "$1 · run $i"; then
+      [ "$i" -gt 1 ] && say "⚠ FLAKE : suite rouge au run $((i-1)), verte au run $i ($1) — santé de la suite à surveiller"
       return 0
     fi
+    [ "$i" -gt "$n" ] && break
+    say "⚠ suite rouge (run $i, $(( $(date +%s) - t0 )) s) — rejeux restants : $((n - i + 1)), rejeu $i/$n lancé : un flake ne survit pas à deux runs"
+    [ "$i" -eq 1 ] && say "   suite longue ou échec reproductible ? VERIFY_RETRIES=0 (project.sh) évite ce rejeu intégral — journal : $PDIR/verify.log"
     i=$((i + 1))
   done
-  say "   sortie de la suite : $PDIR/verify.log"
+  say "   sortie de la suite (run $i rouge en $(( $(date +%s) - t0 )) s, aucun rejeu restant) : $PDIR/verify.log"
   return 1
 }
 
