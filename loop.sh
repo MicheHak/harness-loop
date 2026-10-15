@@ -2495,6 +2495,9 @@ on_signal() {
   exit 130
 }
 mkdir "$H/.lock" 2>/dev/null || die "boucle déjà en cours ? $(lock_describe) — l'arrêter : ./$H/loop.sh --stop (un verrou orphelin s'y lève aussi)"
+# Le verrou est à nous dès ici : un signal avant les traps complets (deux lignes de
+# fork plus bas, lentes sous charge) le laissait orphelin, parfois sans pid (#36).
+trap 'rm -rf "$H/.lock" 2>/dev/null' EXIT; trap 'exit 130' INT TERM
 # Qui tient le verrou (cf. lock_info). Le PID Windows en plus, quand il existe :
 # c'est celui que voient tasklist/taskkill, et un autre bash que celui-ci.
 # Le verrou n'entre jamais dans le dépôt : il s'ignore lui-même (comme logs/), sinon
