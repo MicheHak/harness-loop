@@ -434,7 +434,7 @@ PowerShell.
   opaque, la boucle n'en connaît le code qu'à la fin, et ne lit jamais son
   journal pour deviner un échec définitif. Une suite longue (plusieurs minutes,
   bout-en-bout) qui échoue pour de vrai coûte donc deux passes complètes avant
-  le verdict — la supervision l'annonce (commande, durée du run rouge, rejeux
+  le verdict — la supervision l'annonce (politique de rejeu, durée du run rouge, rejeux
   restants). Pour une telle suite : `VERIFY_RETRIES=0` dans `project.sh`, et
   configurer le **runner du projet en fail-fast** (arrêt au premier échec, et
   ses propres rejeux par test s'il en faut) — c'est lui, pas le moteur, qui
@@ -859,6 +859,27 @@ Le sélecteur permet de consulter tout l'historique conservé dans
   version glob rendait le comptage muet au lieu de le déclencher.
 
 ## Historique des versions
+
+### 2.7.0 — vérification lisible, garde-fous fiables
+
+Retour de la campagne Arène F2-1 et revue croisée Claude/Codex/Jev du
+14 octobre 2026 :
+
+- **#33** : la durée de la vérification et celle de l'examen apparaissent dans
+  `loop.log`. `turns.tsv` reçoit une note `VERIFY` (durée, verdict, nombre de runs)
+  et l'`AUDIT` gagne une `duree=`. On voit enfin où passe le temps d'un tour.
+- **#30** : le rejeu intégral annonce son coût (durée du run rouge, rejeux
+  restants) et rappelle `VERIFY_RETRIES=0`. `VERIFY_RETRIES` doit être un entier
+  de 0 à 999 ; toute autre valeur est signalée et ne donne aucun rejeu.
+- **#32** : un tour de correction n'impose plus à l'agent de jouer la suite
+  complète, ce qui contredisait les projets dont le sandbox ne le permet pas. La
+  boucle la rejoue après le tour, comme pour un tour ordinaire.
+- **#31, #29** : sous `pipefail`, un `producteur | grep -q` peut perdre un SIGPIPE
+  et lire « absent » un motif présent. Ce motif est retiré du moteur et du banc,
+  car il pouvait aveugler la détection d'un fichier de test supprimé.
+- **#26** : dans une copie installée, la règle 1 du lint ne cherche le nom du
+  projet que dans les fichiers qui ont divergé du manifeste. Un projet nommé
+  `proj` n'est plus rouge dès l'installation.
 
 ### 2.6.0 — le chantier parallèle
 

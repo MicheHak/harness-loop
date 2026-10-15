@@ -776,7 +776,7 @@ if [ "$FILTER" = "" ] || case "flake" in *"$FILTER"*) true ;; *) false ;; esac; 
     ko "flake-rejoue-et-signale : code $got attendu 0, ou tag FLAKE absent"
     tail -6 "$d.out" 2>/dev/null | sed 's/^/      /'
   fi
-  # Issue #30 : le rejeu est INTÉGRAL — son coût est annoncé (commande, durée du
+  # Issue #30 : le rejeu est INTÉGRAL — son coût est annoncé (politique de rejeu, durée du
   # run rouge, rejeux restants) et le réglage qui l'évite, rappelé.
   x=""
   grep -q 'vérification (tour 1) — rejeu(x) intégral(aux) si rouge : 1' "$d.out" || x="$x politique-non-annoncee"
