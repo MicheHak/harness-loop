@@ -5,7 +5,7 @@ C'est de l'outillage, pas du produit : il vit à côté du code et se retire (ou
 réamorce pour une autre campagne) une fois le travail fini.
 
 Le mode d'emploi du **moteur** — invariants, codes de sortie, portage, banc de
-validation — est dans `README.md`. Ce fichier-ci ne décrit que **cette
+validation — est dans `MANUAL.md`. Ce fichier-ci ne décrit que **cette
 campagne**.
 
 ## ⚠ Les quatre règles absolues — avant toute modification du harness

@@ -25,7 +25,7 @@
 # Porter le harness ailleurs : `./harness/init.sh --export <dossier>` depuis un
 # harness existant (il n'exporte QUE le moteur), copier ce kit dans le nouveau
 # dépôt, puis `./harness/init.sh` — il détecte la pile, écrit `project.sh` et
-# une campagne vierge. Voir `README.md`, et `PORTAGE.md` pour le pas-à-pas.
+# une campagne vierge. Voir `MANUAL.md`, et `PORTAGE.md` pour le pas-à-pas.
 # Surtout PAS par copie du dossier entier : il embarquerait la campagne du
 # projet précédent, et le préflight refuserait de démarrer sur un fichier
 # protégé qui n'existe pas ici. Rien à modifier dans ce fichier.
@@ -2362,9 +2362,9 @@ case "${1:-}" in
     exit 0 ;;
   # Arrêt PAR LE VERROU : le PID du chef y est écrit, on ne le cherche plus dans
   # `ps` (où les sous-shells de loop.sh portent la même ligne de commande — un
-  # filtre s'est même tué lui-même, vécu). TERM suffit : la boucle sort en 130
-  # dès que l'agent en cours a rendu la main, rend le verrou, consigne un examen
-  # en attente. Un verrou orphelin (PID mort) se lève ici, et seulement ici.
+  # filtre s'est même tué lui-même, vécu). La demande passe par un
+  # fichier (voir plus bas) : la boucle sort en 130 dès que l'agent en cours a
+  # rendu la main, rend le verrou, consigne un examen en attente. Un verrou orphelin (PID mort) se lève ici, et seulement ici.
   --stop)
     [ -d "$H/.lock" ] || { say "✔ aucun verrou : aucune boucle ne tourne ici"; exit 0; }
     p="$(lock_info pid)"

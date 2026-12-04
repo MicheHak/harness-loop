@@ -56,14 +56,14 @@ scan() {   # $@ = arguments de grep ; rend les lignes trouvées, échoue si grep
 # Le reste — project.sh et les fichiers de campagne — est spécifique par nature
 # et n'est pas vérifié.
 #
-# Les DEUX DOCS du moteur (README.md, PORTAGE.md) sont dans MULTI : elles
+# Les DOCS du moteur (README.md, MANUAL.md, PORTAGE.md) sont dans MULTI : elles
 # citent forcément des outils de build (c'est leur sujet), mais un exemple
 # emprunté au projet d'origine y ferait voyager son nom dans tous les kits —
 # et PORTAGE.md est précisément la page qu'on est tenté d'illustrer avec le
 # dépôt qu'on a sous les yeux. Elles ne sont PAS dans sh_files() : les
 # contrôles de portabilité ne portent que sur les `.sh`.
 STRICT="loop.sh digest.py parallel.sh"
-MULTI="init.sh selftest.sh fake-agent.sh lint.sh monitor-test.js harness-monitor.html README.md PORTAGE.md"
+MULTI="init.sh selftest.sh fake-agent.sh lint.sh monitor-test.js harness-monitor.html README.md MANUAL.md PORTAGE.md"
 
 exists() { [ -f "$H/$1" ]; }
 strict_files() { local f; for f in $STRICT; do exists "$f" && echo "$H/$f"; done
@@ -304,9 +304,9 @@ fi
 
 if [ "$fail" -ne 0 ]; then
   if [ "$fail" -ne "$r2" ]; then
-    printf '\n❌ Le moteur a été modifié dans une copie (règle 3, cf. README.md).\n' >&2
+    printf '\n❌ Le moteur a été modifié dans une copie (règle 3, cf. MANUAL.md).\n' >&2
   else
-    printf '\n❌ Le harness viole une de ses règles absolues (cf. README.md).\n' >&2
+    printf '\n❌ Le harness viole une de ses règles absolues (cf. MANUAL.md).\n' >&2
   fi
   exit 1
 fi
