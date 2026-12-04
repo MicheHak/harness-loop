@@ -991,6 +991,8 @@ heartbeat_start() {
     done
   ) &
   HEARTBEAT_PID=$!
+  # Détaché : son arrêt par KILL ne doit pas imprimer « Killed … » en fin de session.
+  disown "$HEARTBEAT_PID" 2>/dev/null || true
 }
 # La redirection porte sur `say` entier : le message part sur stderr, la copie
 # journalisée garde sa propre redirection et atterrit bien dans le fichier.
