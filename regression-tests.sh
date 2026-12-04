@@ -795,15 +795,17 @@ if [ "$FILTER" = "" ] || case "regressions-2.5" in *"$FILTER"*) true ;; *) false
     (
       H="$ROOT/native"; mkdir -p "$H/logs"; STOP_TIMEOUT=2; TIMEOUT_CMD=(timeout)
       . "$ROOT/native.sh"
-      printf '%s\n' "require('fs').writeFileSync(process.argv[2], String(process.pid)); setTimeout(()=>{},30000)" > "$H/n.js"
-      job() { bounded_run 60 node "$(cygpath -w "$H/n.js")" "$(cygpath -w "$H/pid")"; }
+      printf '%s\n' "const fs = require('fs'); fs.writeFileSync(process.argv[2], String(process.pid)); setInterval(() => fs.writeFileSync(process.argv[3], String(Date.now())), 100)" > "$H/n.js"
+      job() { bounded_run 60 node "$(cygpath -w "$H/n.js")" "$(cygpath -w "$H/pid")" "$(cygpath -w "$H/beat")"; }
       job & j=$!
       i=0; while [ ! -s "$H/pid" ] && [ "$i" -lt 50 ]; do sleep 0.2; i=$((i + 1)); done
       [ -s "$H/pid" ] || exit 3
       stop_agent_tree "$j"; st=$?
-      np="$(cat "$H/pid")"; sleep 1
-      if node -e "try{process.kill($np,0);process.exit(0)}catch(e){process.exit(1)}"; then
-        taskkill //PID "$np" //F >/dev/null 2>&1; exit 1
+      # Vivant = son battement avance, pas « un processus porte ce PID » :
+      # Windows redonne vite un PID libéré, et le banc jugeait un nouveau venu (#17).
+      sleep 1; beat="$(cat "$H/beat" 2>/dev/null)"; sleep 1
+      if [ "$(cat "$H/beat" 2>/dev/null)" != "$beat" ]; then
+        taskkill //PID "$(cat "$H/pid")" //F >/dev/null 2>&1; exit 1
       fi
       [ "$st" -eq 0 ] || exit 2
       exit 0
@@ -814,8 +816,37 @@ if [ "$FILTER" = "" ] || case "regressions-2.5" in *"$FILTER"*) true ;; *) false
       2) ko "arret-descendant-natif : arrêté mais non confirmé" ;;
       *) ko "arret-descendant-natif : préparation impossible ($rc)" ;;
     esac
+    # #17 — un PID que Windows a redonné n'est plus le processus photographié :
+    # une ligne MSYS se reconnaît à son PID MSYS, une ligne native à sa naissance.
+    (
+      STOP_TIMEOUT=2; TIMEOUT_CMD=(timeout)
+      . "$ROOT/native.sh"
+      sleep 30 & s=$!
+      # /proc/$s/winpid change à l'exec de sleep : on attend qu'il ait eu lieu.
+      i=0; while [ "$(cat "/proc/$s/exename" 2>/dev/null)" != /usr/bin/sleep ] && [ "$i" -lt 25 ]; do sleep 0.2; i=$((i + 1)); done
+      w="$(cat "/proc/$s/winpid")"
+      # Un natif hors MSYS : node le lance lui-même, détaché.
+      n="$(node -e "const c = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], {detached: true, stdio: 'ignore'}); console.log(c.pid); c.unref()")"
+      t="$(date +%s)"
+      native_alive "$w" "$s" "$t" sure || r=1
+      native_alive "$w" 1 "$t" && r=2
+      native_alive "$n" "" "$((t + 2))" sure || r=3
+      native_alive "$n" "" "$((t - 5))" && r=4
+      kill "$s"; taskkill //PID "$n" //F >/dev/null 2>&1; wait "$s" 2>/dev/null
+      [ -n "${r:-}" ] && exit "$r"
+      native_gone "$w" "$s" "$t" || exit 5
+      exit 0
+    ); rc=$?
+    case "$rc" in
+      0) ok "pid-redonne (un PID redonné n'est plus pris pour le processus photographié)" ;;
+      1) ko "pid-redonne : le processus MSYS photographié passe pour un autre" ;;
+      2) ko "pid-redonne : un autre processus MSYS sur le même PID passe pour l'ancien" ;;
+      3) ko "pid-redonne : un natif né avant la borne n'est pas reconnu" ;;
+      4) ko "pid-redonne : un natif né après la borne passe pour l'ancien" ;;
+      *) ko "pid-redonne : native_gone ne confirme pas un arrêt réel" ;;
+    esac
   else
-    echo "  · arret-descendant-natif : Windows (taskkill + node) seulement, non exécuté ici"
+    echo "  · arret-descendant-natif, pid-redonne : Windows (taskkill + node) seulement, non exécutés ici"
   fi
 fi
 

@@ -657,14 +657,36 @@ msys_descendants() {   # $1 = PID MSYS racine
 }
 # Un PID WINDOWS vit-il encore ? Interrogation NATIVE (tasklist) : un processus
 # natif peut survivre à son entrée MSYS, et `kill -0` ne le voit alors plus.
-native_alive() {   # $1 = PID Windows
+# Windows redonne vite un PID libéré (#17) : avec $2 et $3, `ps -W` dit si le
+# porteur du PID est encore le processus photographié. Une ligne MSYS l'est si
+# elle garde le PID MSYS $2 (MSYS ne les redonne pas vite, et un exec garde
+# l'heure du fork) ; une ligne native (PGID 0, et PID Windows + 65536 pour
+# PID MSYS sur les runtimes récents), si ps la date au plus tard à la seconde
+# $3. Pas de ligne (le bash qui attend un exe natif n'en a pas) : vivant dans
+# le doute, sauf avec $4, qui exige la preuve — on ne tue pas sur un doute.
+native_alive() {   # $1 = PID Windows, $2 = PID MSYS, $3 = seconde epoch, $4 = sûr (facultatifs)
   case "$1" in ''|*[!0-9]*) return 1 ;; esac
   command -v tasklist >/dev/null 2>&1 || return 1
-  tasklist //FI "PID eq $1" //NH 2>/dev/null | tr -d '\r' | awk -v p="$1" '$2 == p {f=1} END {exit !f}'
+  tasklist //FI "PID eq $1" //NH 2>/dev/null | tr -d '\r' | awk -v p="$1" '$2 == p {f=1} END {exit !f}' || return 1
+  [ -n "${3:-}" ] || return 0
+  # En UTC, STIME ignore les changements d'heure ; ps la donne en HH:MM:SS sous
+  # 24 h d'âge, en « Mon DD » au-delà. `date`, lu APRÈS ps, donne l'instant.
+  { TZ=UTC0 ps -W 2>/dev/null; date +%s; } | awk -v p="$1" -v m="${2:-}" -v b="$3" -v sure="${4:-}" '
+    { o = ($1 ~ /^[0-9]+$/) ? 0 : 1; now = $1 }
+    $(4+o) == p { line = 1; pid = $(1+o); native = (pid == p + 65536 || $(3+o) == 0); stime = $(7+o) }
+    END {
+      if (!line) v = "?"
+      else if (!native) v = (pid == m) ? "same" : "other"
+      else if (stime !~ /:/) v = "same"
+      else { split(stime, t, ":")
+        born = now - now % 86400 + t[1] * 3600 + t[2] * 60 + t[3]
+        if (born > now + 1) born -= 86400   # moins de 24 h, mais né hier
+        v = (born > b) ? "other" : "same" }
+      exit (v == "other" || (v == "?" && sure != "")) }'
 }
-native_gone() {   # attend STOP_TIMEOUT s la disparition d'un PID Windows ; 1 s'il vit encore
+native_gone() {   # $1 = PID Windows, $2-$3 = comme native_alive ; 1 s'il vit encore après STOP_TIMEOUT s
   local i=0
-  while native_alive "$1"; do
+  while native_alive "$1" "${2:-}" "${3:-}"; do
     [ "$i" -ge "$STOP_TIMEOUT" ] && return 1
     sleep 1; i=$((i + 1))
   done
@@ -678,7 +700,7 @@ native_gone() {   # attend STOP_TIMEOUT s la disparition d'un PID Windows ; 1 s'
 # code 124 et pouvait écrire pendant la vérification. Un taskkill échoué ou
 # expiré rend donc l'arrêt NON CONFIRMÉ ; ailleurs, ps voit tout l'arbre.
 stop_agent_tree() {
-  local child="${1:-}" signal="${2:-TERM}" win="" child_pid processes windows_ok=0 rc=0 tree="" d_pid d_win tk
+  local child="${1:-}" signal="${2:-TERM}" win="" child_pid processes windows_ok=0 rc=0 tree="" d_pid d_win tk snap_start="" snap_end=""
   case "$child" in ''|*[!0-9]*) return 0 ;; esac
   kill -0 "$child" 2>/dev/null || return 0
   if command -v taskkill >/dev/null 2>&1; then
@@ -687,8 +709,13 @@ stop_agent_tree() {
       ''|*[!0-9]*) win="" ;;
       *)
         # La photographie AVANT toute interruption : une fois le parent tué,
-        # ses descendants ne se rattachent plus à rien.
+        # ses descendants ne se rattachent plus à rien. Ses deux bornes datent
+        # l'arbre (#17) : tout processus photographié est né avant snap_end ; un
+        # PID que Windows redonne ensuite porte un processus né après snap_start.
+        # EPOCHSECONDS (bash 5) : pas de fork avant le signal.
+        snap_start="${EPOCHSECONDS:-$(date +%s)}"
         tree="$(msys_descendants "$child")"
+        snap_end="${EPOCHSECONDS:-$(date +%s)}"
         # Toute la descendance MSYS est frappée d'UN coup, AVANT le taskkill :
         # chaque lancement de taskkill ou de tasklist coûte des centaines de
         # millisecondes sous Git Bash, et un arrêt de 4 s laissait un agent en
@@ -703,7 +730,7 @@ stop_agent_tree() {
         # refusé) ou un délai dépassé reste un arrêt NON CONFIRMÉ.
         stop_bounded taskkill //PID "$win" //T //F; tk=$?
         if [ "$tk" -eq 0 ]; then windows_ok=1
-        elif [ "$tk" -eq 128 ] && ! native_alive "$win"; then windows_ok=1; fi ;;
+        elif [ "$tk" -eq 128 ] && ! native_alive "$win" "$child" "$((snap_end + 1))"; then windows_ok=1; fi ;;
     esac
   fi
   # Le succès du premier taskkill ne prouve RIEN sur les descendants natifs
@@ -711,17 +738,22 @@ stop_agent_tree() {
   # PID MSYS et leur PID Windows, et l'on CONFIRME leur disparition. Mesuré
   # avant : `stop=0` rendu, le processus natif vivant, facturé, et écrivant
   # pendant la récupération — sans verrou pour empêcher un sauvetage concurrent.
+  # ps arrondit la naissance d'un processus natif à la seconde : un processus de
+  # l'arbre peut y paraître né à snap_end + 1, d'où cette borne pour CONFIRMER.
+  # Pour TUER par PID, il faut la preuve qu'il est de l'arbre — `taskkill //T`
+  # sur un PID redonné abattrait l'arbre d'un inconnu : un natif né dans la
+  # seconde de la photographie échappe à ce taskkill-ci, pas à native_gone.
   if [ -n "$tree" ]; then
     while read -r d_pid d_win; do
       [ -n "$d_pid" ] || continue
-      case "$d_win" in ''|*[!0-9]*) ;; *) native_alive "$d_win" && stop_bounded taskkill //PID "$d_win" //T //F ;; esac
+      case "$d_win" in ''|*[!0-9]*) ;; *) native_alive "$d_win" "$d_pid" "$((snap_start - 1))" sure && stop_bounded taskkill //PID "$d_win" //T //F ;; esac
     done <<EOF
 $tree
 EOF
     while read -r d_pid d_win; do
       [ -n "$d_pid" ] || continue
       process_gone "$d_pid" || rc=1
-      case "$d_win" in ''|*[!0-9]*) ;; *) native_gone "$d_win" || rc=1 ;; esac
+      case "$d_win" in ''|*[!0-9]*) ;; *) native_gone "$d_win" "$d_pid" "$((snap_end + 1))" || rc=1 ;; esac
     done <<EOF
 $tree
 EOF

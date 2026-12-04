@@ -4,6 +4,21 @@ All notable changes to the engine. Versions follow [semver](https://semver.org/)
 `VERSION` is bumped whenever the engine's behaviour changes, so a project that
 installed the harness months ago can tell which engine it runs.
 
+## 2.9.2 — reused PIDs on Windows
+
+### Fixed
+- On Windows, the stop checked native processes by their PID alone, and under
+  load Windows hands a freed PID to a new process within seconds. A completed
+  stop could then read as unconfirmed, and the per-PID `taskkill //T` could hit
+  the unrelated process that had received the PID, with its whole tree.
+  `stop_agent_tree` now checks, through `ps -W`, that the PID still holds the
+  captured process: by its MSYS PID for an MSYS process, by its birth time
+  (before the capture) for a native one. A PID held by another process counts
+  as gone, and a PID is killed only on proof that it still holds the captured
+  process (#17).
+- The bench's native-stop case judges survival by a heartbeat the process
+  writes, not by its PID.
+
 ## 2.9.1 — export next steps
 
 ### Fixed
