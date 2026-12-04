@@ -27,9 +27,18 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
+# Un nouveau push rend le run précédent de la même branche sans objet.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   banc:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -37,7 +46,7 @@ jobs:
       # banc le SAUTE en silence et l'on croit avoir tout vérifié.
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
       # `digest.py` rend lisible le flux d'un tour ; sans python, le moteur se
       # rabat sur les traces brutes — le banc passerait, mais moins couvert.
@@ -65,3 +74,24 @@ jobs:
 
       - name: banc (faux agent, aucun quota consommé)
         run: ./selftest.sh
+
+  # La promesse « bash 3.2 » (le bash de macOS) éprouvée pour de vrai : le même
+  # banc, dans l'image officielle bash:3.2. `bash -n` ne suffit pas : bash 3.2
+  # accepte à l'analyse un case dans $(…) qu'il casse à l'exécution (#5).
+  banc-bash-3-2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: banc sous bash 3.2
+        run: |
+          docker run --rm -v "$PWD:/src:ro" bash:3.2 sh -euc '
+            apk add --no-cache -q git python3 nodejs coreutils findutils grep sed gawk diffutils
+            apk add --no-cache -q procps-ng || apk add --no-cache -q procps
+            bash --version | head -1
+            bash --version | head -1 | grep -q "version 3\.2" || { echo "bash 3.2 attendu" >&2; exit 1; }
+            git config --global user.email "banc@harness.local"
+            git config --global user.name  "Banc du harness"
+            git config --global init.defaultBranch main
+            cp -r /src /work && cd /work && chmod +x ./*.sh
+            ./lint.sh && ./selftest.sh'
