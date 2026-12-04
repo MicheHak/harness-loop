@@ -1013,7 +1013,8 @@ if [ "$FILTER" = "" ] || case "examen" in *"$FILTER"*) true ;; *) false ;; esac;
   x=""
   grep -q 'tree is dirty AFTER the review' "$EXAMEN_DIR.out" || x="$x modification-non-vue"
   [ -n "$(git -C "$EXAMEN_DIR" status --porcelain)" ] && x="$x arbre-laisse-sale"
-  git -C "$EXAMEN_DIR" log -p 2>/dev/null | grep >/dev/null -e 'line written by the reviewer' && x="$x modification-commitee"
+  # src/ seulement : le dossier harness/ commité contient la source de fake-agent.sh, qui cite la ligne
+  git -C "$EXAMEN_DIR" log -p -- src/ 2>/dev/null | grep >/dev/null -e 'line written by the reviewer' && x="$x modification-commitee"
   [ -z "$x" ] && ok "examen-lecture-seule (écriture de l'examinateur détectée et rendue)" \
               || ko "examen-lecture-seule :$x"
 
