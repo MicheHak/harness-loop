@@ -13,7 +13,7 @@ Tu déroules la clôture d'une campagne du harness, en vérifiant au lieu de cro
 ## 2. Relecture des commits
 
 - `git log --oneline --reverse` depuis le début de la campagne ; regroupe par identifiant de tâche. Pour chaque groupe : les commits, les tests ajoutés, la documentation amendée.
-- **Priorité de relecture** : les lignes `SANS-TEST` de `@@HARNESS@@/logs/turns.tsv` (code produit livré sans test neuf) et les commits « sauvetage » (commités par la boucle, tests verts mais tâche jamais relue — la dette est inscrite dans `BUGS.md`).
+- **Priorité de relecture** : les lignes `SANS-TEST` de `@@HARNESS@@/logs/turns.tsv` (code produit livré sans test neuf) et les commits « rescue » (commités par la boucle, tests verts mais tâche jamais relue — la dette est inscrite dans `BUGS.md`).
 - Signale tout commit de la période sans identifiant de tâche : il doit s'expliquer.
 
 ## 3. Le reste-à-faire humain

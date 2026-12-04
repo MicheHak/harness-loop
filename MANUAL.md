@@ -342,7 +342,7 @@ PowerShell.
   de fin (trap `EXIT`) ; un code 0 vu par le parent sans cette attestation est
   refusé. Un shell tué par HUP, INT ou TERM n'atteste jamais : bash déroulerait
   sinon son trap `EXIT` avec le code de la commande précédente, souvent 0. Sous Windows, un shell de vérification tué de l'extérieur a été
-  rapporté en 0, et un `--rescue` avait commité « tests verts » sur une suite
+  rapporté en 0, et un `--rescue` avait commité « tests green » sur une suite
   interrompue en plein rouge. Conséquence pour `TEST_CMD` : **ne pas y remplacer
   le trap `EXIT` puis finir par `exit`, ni y employer `exec`** — la fin ne serait
   plus attestée, et la suite lue rouge (le préflight prévient pour `exec` et
@@ -351,7 +351,7 @@ PowerShell.
   est rafraîchi avant de juger. Un fichier réécrit à l'identique (sortie de build
   régénérée, mutation restaurée) ne déclenche plus ni sauvetage, ni écart de
   verdict d'examen. Et un sauvetage dont la vérification a elle-même nettoyé
-  l'arbre le dit (« rien à sauver ») au lieu de compter un commit « échoué ».
+  l'arbre le dit (« nothing to rescue ») au lieu de compter un commit « échoué ».
 - **Chaque tour est EXAMINÉ par un second agent** (voir la section dédiée) :
   contexte minimal, lecture seule, verdict `CLEAN` ou liste de retouches. Les
   retouches deviennent la tâche du tour suivant, et l'on assèche jusqu'à ce que
@@ -510,9 +510,9 @@ l'arbre et se contente de signaler le placeholder.
 Le repère doit tenir sur **une seule ligne** : `grep` et `sed` sont orientés
 ligne, donc « à mesurer » d'un côté et « (`… --check`) » de l'autre ne se
 reconnaissent plus. Jusqu'à la 2.2.0 la fonction sortait alors **en silence** —
-`--check` répondait « ✔ préflight ok » et la campagne partait avec son critère
+`--check` répondait « ✔ preflight ok » et la campagne partait avec son critère
 d'acceptation n° 2 resté à l'état de gabarit, donc sans plancher au garde-fou
-« le compte de tests ne baisse jamais » (vécu deux fois). Le repli est
+« the test count never decreases » (vécu deux fois). Le repli est
 désormais annoncé, avec la marche à suivre ; sceller à travers un repli
 demanderait de réécrire la mise en forme d'un objectif GELÉ, ce que le moteur
 ne fait pas dans le dos de son auteur.
@@ -544,7 +544,7 @@ Après chaque tour vérifié, la boucle lance donc un **second agent** :
   sans ce contrôle, le sauvetage du tour suivant commiterait le travail de
   l'examinateur sous le nom du rédacteur. Elle **rend** les modifications
   suivies non indexées ; un `CLEAN` établi sur un arbre altéré est alors
-  **écarté** (et le journal dit « écarté », pas « illisible »), des `RETOUCHES`
+  **écarté** (et le journal dit « DISCARDED », pas « unreadable »), des `RETOUCHES`
   sont gardées — elles listent des défauts, elles n'approuvent rien. Un fichier
   réécrit à l'identique n'est pas une écriture. Une mutation de Git ou des
   fichiers non suivis provoquent un arrêt 17 ; aucun fichier n'est supprimé.
@@ -594,8 +594,8 @@ dont personne ne savait plus qu'elle avait été refusée. Une revendication
 y ont été trouvées, tour par tour :
 
 ```
-⚠ EXAMEN de B08 : 4 retouche(s) — examen 1/3, retouches 4 ; le tour suivant les corrige
-✔ EXAMEN de B08 : CLEAN — 3 examen(s), retouches 4→2→0
+⚠ REVIEW of B08: 4 fix(es) — review 1/3, fixes 4; the next turn fixes them
+✔ REVIEW of B08: CLEAN — 3 review(s), fixes 4→2→0
 ```
 
 Trois destinations, parce qu'il y a trois lecteurs : la console et `loop.log`
@@ -691,7 +691,7 @@ la **logique du tableau de bord** sans navigateur : lecture de `TODO.md`, de
 (.NET, jest/vitest, pytest, go, cargo, maven), et cohérence des identifiants DOM.
 
 Le header du monitor identifie aussi l'IA qui travaille et son rôle courant
-(`exécution` ou `review`). Il suit aussi bien `turn-*.jsonl` que
+(`execution` ou `review`). Il suit aussi bien `turn-*.jsonl` que
 `audit-*.jsonl`, préfère un champ `provider` explicite dans le flux et, pour les
 anciens flux, déduit prudemment Claude ou ChatGPT/Codex du nom du modèle. Les
 badges des fournisseurs (des monogrammes neutres, pas les logos des marques) vivent dans `assets/` et font partie du kit exporté.
@@ -700,7 +700,7 @@ Le monitor ne confond plus verrou et preuve de vie. La boucle écrit
 `logs/runtime.state` (état, rôle, fournisseur, motif et code de sortie) et un
 `logs/heartbeat` rafraîchi par un petit processus indépendant. Un verrou resté
 après un arrêt brutal mais dont le heartbeat est périmé est affiché
-**INTERROMPU**, jamais « en cours ». Les moteurs anciens, qui ne produisent pas
+**INTERRUPTED**, jamais « running ». Les moteurs anciens, qui ne produisent pas
 encore ces fichiers, conservent le repli historique sur `.lock/`.
 
 ### En intégration continue
@@ -765,12 +765,12 @@ sans cela, `--archive-done` faisait reculer l'avancement affiché, effondrait
 le rythme observé et doublait le prévisionnel — les tâches sorties de
 `TODO.md` restent des tâches faites.
 
-Les cinq vues — lots, revue humaine, direct, outils, supervision — sont des
+Les cinq vues — batches, human review, live, turn tools, supervision — sont des
 **onglets** : une seule à l'écran, sur toute la hauteur. En grille, chacune
 défilait dans sa boîte et le flux était plafonné à 46 vh, qu'il fallait aller
 chercher en bas de page. L'onglet choisi survit au poll et au rechargement.
 
-Le KPI **« contexte de l'agent »** donne l'occupation de SA fenêtre pendant son
+Le KPI **« agent context »** donne l'occupation de SA fenêtre pendant son
 tour, lue sur le dernier message de son flux (les trois compteurs d'entrée
 décrivent le même prompt ; le `usage` du `result`, lui, est un cumul sur tout le
 tour et ne vaut rien comme jauge). Il vire à l'ambre à 70 %, au rouge à 90 % :
@@ -783,11 +783,11 @@ Rien d'autre dans le flux ne dit la fenêtre d'un modèle, et la supposer mène 
 des chiffres faux : mesuré sur 40 tours réels, un modèle sans suffixe a atteint
 **235 069 jetons**, soit 117 % d'une borne à 200 k qu'on avait crue sûre.
 
-Le KPI « tour » affiche **`T3 / 8`** — le tour courant sur le plafond demandé à
+Le KPI « turn » affiche **`T3 / 8`** — le tour courant sur le plafond demandé à
 la session (lu dans l'en-tête de tour de `loop.log`) : sans le second nombre, on
 ne sait pas s'il reste un tour ou trente. Et quand le verrou disparaît, un
-**voile central** annonce la fin — `FINI` si la campagne est terminée, sinon
-`SESSION FINIE` avec le motif d'arrêt réel. C'est le seul élément modal, parce
+**voile central** annonce la fin — `DONE` si la campagne est terminée, sinon
+`SESSION ENDED` avec le motif d'arrêt réel. C'est le seul élément modal, parce
 que c'est le seul moment où il n'y a plus rien à surveiller : autrement, une
 boucle qui a rendu la main ressemble trait pour trait à un agent qui réfléchit.
 
@@ -918,7 +918,7 @@ Codex, 9 septembre 2026) :
   restent des interruptions immédiates. En 1.15.0 et 1.16.0, `--stop` tuait l'agent.
 - **Jetons.** Une mesure absente sur un appel COUPÉ ou EN ÉCHEC (429, 529,
   crash, `TURN_TIMEOUT`, reviewer mort) n'est plus un plafond atteint : l'appel
-  est compté (« cumul incomplet : N appel(s) non mesuré(s) »), affiché dans
+  est compté (« incomplete total: N unmeasured call(s) »), affiché dans
   l'état, `runtime.state` (`tokens_unmeasured`) et le monitor (« +N? »), jamais
   effacé dans la session ; les rejeux bornés reprennent. Seul un appel ABOUTI
   sans mesure arrête encore (code 13). `MAX_TOKENS` est une limite entre appels
@@ -1058,7 +1058,7 @@ modifiée sur la machine, rien qui survive au processus.
 | `CONTEXT_POLICY=fail` | Refuse de lancer un tour si le chemin de lecture dépasse `CONTEXT_BUDGET`. Le défaut `warn` conserve le signal sans blocage. |
 | `PROVIDER_PREFLIGHT=auto` | Vérifie l'authentification si le CLI expose la commande ; `strict` refuse aussi un CLI qui ne permet pas ce contrôle ; `off` le désactive explicitement. |
 | `project_preverify` (crochet de `project.sh`) | Assainit l'environnement avant **chaque** vérification, rejeu compris : workers de test zombies, serveurs de dev restés ouverts — la cause connue des FAUX ROUGES. Le préflight annonce désormais qu'elle n'est **pas** déclarée : l'avertissement existait, mais dans un commentaire de `project.sh`, là où on ne le relit plus une fois la campagne lancée — quatre arrêts injustifiés. Le crochet reste du ressort du projet : le moteur ne sait pas distinguer un lanceur de tests d'un serveur d'analyse d'IDE, et un filtre trop large ferait plus de dégâts que les zombies. |
-| ENGINE.manifest → `source` | Le préflight compare la version INSTALLÉE à celle de la source quand ce chemin est joignable, et annonce le retard (`⚠ moteur 1.11.0 — la source est en 2.3.0`). Avant, la bannière disait « copie conforme de … » sans jamais comparer : on tournait deux versions majeures en arrière sans qu'un mot ne le dise. Source injoignable, il se tait. |
+| ENGINE.manifest → `source` | Le préflight compare la version INSTALLÉE à celle de la source quand ce chemin est joignable, et annonce le retard (`⚠ engine 1.11.0 — the source is at 2.3.0`). Avant, la bannière disait « faithful copy of … » sans jamais comparer : on tournait deux versions majeures en arrière sans qu'un mot ne le dise. Source injoignable, il se tait. |
 | `AGENT_PREFLIGHT_CMD`, `REVIEW_PREFLIGHT_CMD` | Commandes propres au projet pour vérifier la disponibilité sans génération ; un code non nul refuse le lancement. |
 | `CODEX_GIT_SAFE_DIRECTORY=on` | Rend git visible à l'agent Codex quand son bac à sable l'exécute sous un autre compte que le propriétaire des fichiers. `off` le désactive ; un `shell_environment_policy` explicite dans `CODEX_EXTRA_ARGS` reste prioritaire. |
 | `CLAUDE_STRICT_MCP=auto` | Refuser l'USAGE d'un serveur MCP ne l'empêche pas d'être CHARGÉ : mesuré, dix serveurs montés et maintenus pendant les 780 s d'un tour, tous refusés nommément par `DISALLOWED`, dont un exposant près de 90 outils — payés en contexte à chaque tour **et** à chaque examen. `auto` ajoute `--strict-mcp-config` à l'invocation Claude dès que `DISALLOWED` refuse un outil `mcp__*` : le projet a déjà dit qu'il n'en voulait pas. `on` / `off` tranchent à la main, et `off` est annoncé au préflight. C'est la seule prise côté Claude — le CLI n'a pas d'équivalent par serveur du `-c mcp_servers.X.enabled=false` de Codex. |
@@ -1101,7 +1101,7 @@ dossier). Il réserve un port libre par le système, affiche l'URL et écrit
 prochaine publication. `--port N` impose un port, sans tenter de le voler s'il
 est occupé. Les accès ordinaires et les 404 attendus ne remplissent plus les logs.
 Le monitor affiche les statistiques de la session courante par défaut et propose
-« toute la campagne ». Les alertes actives restent celles de la session courante.
+« whole campaign ». Les alertes actives restent celles de la session courante.
 Les fichiers optionnels absents sont réessayés avec un délai allant jusqu'à 60 s.
 
 Codes supplémentaires : **15** infrastructure Git/commit refusée ou répétée ;

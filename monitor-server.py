@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serveur local du monitor : port réservé par bind(0), accès silencieux."""
+"""Local monitor server: port reserved by bind(0), quiet access log."""
 import argparse
 import functools
 import json
@@ -104,7 +104,7 @@ class MonitorHandler(SimpleHTTPRequestHandler):
 def serve(directory, port=0):
     root = Path(directory).resolve()
     if not (root / "harness-monitor.html").is_file():
-        raise ValueError("harness-monitor.html absent du dossier demandé")
+        raise ValueError("harness-monitor.html is missing from the requested folder")
     handler = functools.partial(MonitorHandler, directory=str(root))
     # Le socket reste ouvert entre l'allocation du port et serve_forever.
     with ThreadingHTTPServer(("127.0.0.1", port), handler) as server:
@@ -131,7 +131,7 @@ def serve(directory, port=0):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", default=str(Path(__file__).resolve().parent))
-    parser.add_argument("--port", type=int, default=0, help="0 : port libre attribué par le système")
+    parser.add_argument("--port", type=int, default=0, help="0: free port assigned by the system")
     args = parser.parse_args()
     try:
         serve(args.directory, args.port)

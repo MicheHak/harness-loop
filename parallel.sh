@@ -33,26 +33,26 @@
 # cases `[P]` = un lot dont les membres peuvent voler en même temps. Une case
 # sans `[P]` attend l'intégration de tout ce qui la précède (lot de 1).
 #
-# Usage :
-#   ./harness/parallel.sh N            # N ouvriers au plus (plafonné PARALLEL_MAX)
-#   ./harness/parallel.sh N --check    # préflight seul, aucun agent lancé
+# Usage:
+#   ./harness/parallel.sh N            # at most N workers (capped by PARALLEL_MAX)
+#   ./harness/parallel.sh N --check    # preflight only, no agent started
 #   ./harness/parallel.sh --status | --stop | --clean | --help
 #
-# Réglages (project.sh ou environnement) :
-#   PARALLEL_MAX=4        plafond de sécurité machine sur N
-#   WORKER_MAX_TURNS=12   tours au plus par ouvrier (une tâche + son examen)
-#   PAR_REPLAY_MAX=1      rejeux d'une tâche avant l'arrêt en échec définitif
-#   PAR_POLL=5            secondes entre deux inspections des ouvriers
+# Settings (project.sh or environment):
+#   PARALLEL_MAX=4        machine safety cap on N
+#   WORKER_MAX_TURNS=12   turns at most per worker (one task + its review)
+#   PAR_REPLAY_MAX=1      retries of a task before stopping on a permanent failure
+#   PAR_POLL=5            seconds between two inspections of the workers
 #
-# Codes de sortie :
-#   0   campagne finie (COMPLETE vérifié), ou rien à faire
-#   1   usage, préflight ou configuration
-#   12  la branche d'intégration a changé sous le chef
-#   17  marqueur d'examen bloquant hérité (cf. loop.sh)
-#   18  arrêt de processus non confirmé hérité (cf. loop.sh)
-#   20  une tâche échoue encore après rejeu — chantier conservé pour inspection
-#  130  arrêt demandé (--stop, Ctrl-C) : les ouvriers finissent leur tour,
-#       rien n'est intégré de plus, l'état reprend au prochain lancement
+# Exit codes:
+#   0   campaign finished (COMPLETE verified), or nothing to do
+#   1   usage, preflight or configuration
+#   12  the integration branch changed under the coordinator
+#   17  blocking review marker inherited (see loop.sh)
+#   18  unconfirmed process stop inherited (see loop.sh)
+#   20  a task still fails after its retries — worktree kept for inspection
+#  130  stop requested (--stop, Ctrl-C): the workers finish their turn,
+#       nothing more is integrated, the state resumes at the next launch
 #
 # Le quota est multiplié par le nombre d'ouvriers, et la suite de tests du
 # projet doit supporter plusieurs exécutions SIMULTANÉES (une par worktree,
@@ -63,7 +63,7 @@ set -uo pipefail
 
 case "${1:-}" in
   --help|-h)
-    sed -n '/^# Usage :/,/^#  130/p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '/^# Usage:/,/^#  130/p' "$0" | sed 's/^# \{0,1\}//'
     exit 0 ;;
 esac
 
@@ -71,25 +71,25 @@ HERE="$(cd "$(dirname "$0")" && pwd)" || exit 1
 H="$(basename "$HERE")"
 cd "$HERE/.." || exit 1
 
-[ -f "$H/loop.sh" ] || { echo "❌ $H/loop.sh absent : copie incomplète du harness" >&2; exit 1; }
+[ -f "$H/loop.sh" ] || { echo "❌ $H/loop.sh missing: incomplete copy of the harness" >&2; exit 1; }
 if [ ! -f "$H/project.sh" ]; then
-  echo "❌ $H/project.sh manquant — lancer d'abord « ./$H/init.sh »" >&2; exit 1
+  echo "❌ $H/project.sh missing — run \"./$H/init.sh\" first" >&2; exit 1
 fi
 if ! bash -n "$H/project.sh" 2>/dev/null; then
-  echo "❌ $H/project.sh a une erreur de syntaxe — la corriger avant tout lancement" >&2
+  echo "❌ $H/project.sh has a syntax error — fix it before any run" >&2
   bash -n "$H/project.sh" 2>&1 | sed 's/^/   /' >&2
   exit 1
 fi
 # shellcheck disable=SC1090
-. "$H/project.sh" || { echo "❌ $H/project.sh a échoué au chargement" >&2; exit 1; }
+. "$H/project.sh" || { echo "❌ $H/project.sh failed to load" >&2; exit 1; }
 
 # Les marqueurs BLOQUANTS de loop.sh valent aussi pour le chef : intégrer ou
 # lancer des ouvriers par-dessus serait exactement ce qu'ils interdisent.
 if [ -f "$H/logs/review-integrity.block" ]; then
-  echo "❌ examen ayant modifié Git : inspecter $H/logs/review-integrity.block (cf. loop.sh)" >&2; exit 17
+  echo "❌ a review modified Git: inspect $H/logs/review-integrity.block (see loop.sh)" >&2; exit 17
 fi
 if [ -f "$H/logs/stop-unconfirmed" ]; then
-  echo "❌ arrêt de processus non confirmé : « ./$H/loop.sh --confirm-stopped » d'abord" >&2; exit 18
+  echo "❌ process stop not confirmed: \"./$H/loop.sh --confirm-stopped\" first" >&2; exit 18
 fi
 
 : "${PROJECT_NAME:=$(basename "$PWD")}"
@@ -125,7 +125,7 @@ eval "$(sed -n '/^dirty()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^tests_declarations()/,/^}/p' "$H/loop.sh")"
 for fn in stop_agent_tree bounded_run verify_script test_count dirty tests_declarations; do
   [ "$(type -t "$fn")" = function ] || {
-    echo "❌ extraction de « $fn » depuis $H/loop.sh impossible (moteur modifié ?) — rejouer ./$H/lint.sh" >&2
+    echo "❌ cannot extract \"$fn\" from $H/loop.sh (engine modified?) — re-run ./$H/lint.sh" >&2
     exit 1
   }
 done
@@ -138,7 +138,7 @@ say() {
 }
 die() { say "❌ $1"; exit "${2:-1}"; }
 head_sha()   { git rev-parse HEAD 2>/dev/null || echo none; }
-cur_branch() { git symbolic-ref -q --short HEAD 2>/dev/null || echo "(détaché)"; }
+cur_branch() { git symbolic-ref -q --short HEAD 2>/dev/null || echo "(detached)"; }
 stop_wanted() { [ -f "$PDIR/stop" ] || [ -f "$H/.lock/stop" ]; }
 
 # ── Le TODO : cases, marqueur [P], groupe éligible ──────────────────────────
@@ -212,7 +212,7 @@ par_verify() {   # $1 = étiquette
   attest="$PDIR/verify-attest.$$"
   rm -f "$attest"
   {
-    printf '\n═══ %s · %s ═══\n' "$(date '+%Y-%m-%d %H:%M:%S')" "${1:-intégration}"
+    printf '\n═══ %s · %s ═══\n' "$(date '+%Y-%m-%d %H:%M:%S')" "${1:-integration}"
     export HARNESS_VERIFY_ATTEST="$attest"
     bounded_run "$VERIFY_TIMEOUT" bash -c "$(verify_script "$TEST_CMD")"
   } >> "$PDIR/verify.log" 2>&1
@@ -222,12 +222,12 @@ par_verify() {   # $1 = étiquette
   # Un arrêt NON CONFIRMÉ pendant la vérification (chien de garde refusé) :
   # des processus écrivent peut-être encore — on gèle tout, comme loop.sh.
   if [ -f "$H/logs/stop-unconfirmed" ]; then
-    say "❌ arrêt de processus non confirmé pendant « $1 » — inspecter $H/logs/stop-unconfirmed ; si un merge est en cours : git merge --abort après inspection, puis ./$H/loop.sh --confirm-stopped"
+    say "❌ process stop not confirmed during \"$1\" — inspect $H/logs/stop-unconfirmed; if a merge is in progress: git merge --abort after inspection, then ./$H/loop.sh --confirm-stopped"
     exit 18
   fi
   [ "$rc" -eq 0 ] || return "$rc"
   if [ "$got" != 0 ]; then
-    say "⚠ vérification rendue 0 SANS attestation de fin ($1) — vert refusé (cf. loop.sh)"
+    say "⚠ verification returned 0 WITHOUT an end attestation ($1) — green refused (see loop.sh)"
     return 1
   fi
   return 0
@@ -237,58 +237,58 @@ par_verify() {   # $1 = étiquette
 # de note VERIFY : le chef n'écrit pas dans turns.tsv, son journal est parallel.log.
 par_suite() {   # $1 = contexte — rejeu d'un rouge, comme verify_suite
   local n="$VERIFY_RETRIES" i=1 t0
-  case "$n" in ''|*[!0-9]*|????*) say "⚠ VERIFY_RETRIES=« $n » n'est pas un entier de 0 à 999 : aucun rejeu"; n=0 ;; esac
+  case "$n" in ''|*[!0-9]*|????*) say "⚠ VERIFY_RETRIES=\"$n\" is not an integer from 0 to 999: no re-run"; n=0 ;; esac
   n=$((10#$n))
-  say "… vérification ($1) — rejeu(x) intégral(aux) si rouge : $n"
+  say "… verification ($1) — full re-run(s) if red: $n"
   while :; do
     t0="$(date +%s)"
     if par_verify "$1 · run $i"; then
-      [ "$i" -gt 1 ] && say "⚠ FLAKE : suite rouge au run $((i-1)), verte au run $i ($1) — santé de la suite à surveiller"
+      [ "$i" -gt 1 ] && say "⚠ FLAKE: suite red on run $((i-1)), green on run $i ($1) — keep an eye on the health of the test suite"
       return 0
     fi
     [ "$i" -gt "$n" ] && break
-    say "⚠ suite rouge (run $i, $(( $(date +%s) - t0 )) s) — rejeux restants : $((n - i + 1)), rejeu $i/$n lancé : un flake ne survit pas à deux runs"
-    [ "$i" -eq 1 ] && say "   suite longue ou échec reproductible ? VERIFY_RETRIES=0 (project.sh) évite ce rejeu intégral — journal : $PDIR/verify.log"
+    say "⚠ suite red (run $i, $(( $(date +%s) - t0 )) s) — re-runs left: $((n - i + 1)), re-run $i/$n started: a flake does not survive two runs"
+    [ "$i" -eq 1 ] && say "   long suite or reproducible failure? VERIFY_RETRIES=0 (project.sh) skips this full re-run — log: $PDIR/verify.log"
     i=$((i + 1))
   done
-  say "   sortie de la suite (run $i rouge en $(( $(date +%s) - t0 )) s, aucun rejeu restant) : $PDIR/verify.log"
+  say "   test suite output (run $i red in $(( $(date +%s) - t0 )) s, no re-run left): $PDIR/verify.log"
   return 1
 }
 
 # ── Sous-commandes sans verrou ──────────────────────────────────────────────
 case "${1:-}" in
   --status)
-    echo "chantier parallèle — $PROJECT_NAME ($(cur_branch))"
+    echo "parallel run — $PROJECT_NAME ($(cur_branch))"
     if [ -d "$PDIR/tasks" ]; then
       for p in "$PDIR"/tasks/*; do
         [ -f "$p" ] || continue
         id="$(basename "$p")"
         printf '  [%s] %s' "$id" "$(trec_get "$id" status)"
         [ -n "$(trec_get "$id" replays)" ] && [ "$(trec_get "$id" replays)" != 0 ] \
-          && printf ' (rejoué %s fois)' "$(trec_get "$id" replays)"
+          && printf ' (retried %s time(s))' "$(trec_get "$id" replays)"
         printf '\n'
       done
     else
-      echo "  aucun chantier en cours"
+      echo "  no parallel run in progress"
     fi
-    echo "  cases : $(todo_done)/$(todo_count) cochée(s) · éligibles maintenant : $(eligible_ids | tr '\n' ' ')"
+    echo "  tasks: $(todo_done)/$(todo_count) ticked · eligible now: $(eligible_ids | tr '\n' ' ')"
     exit 0 ;;
   --stop)
-    [ -d "$H/.lock" ] || die "aucun chef en cours (pas de $H/.lock)"
+    [ -d "$H/.lock" ] || die "no coordinator running (no $H/.lock)"
     mkdir -p "$PDIR" 2>/dev/null; touch "$PDIR/stop"
     touch "$H/.lock/stop" 2>/dev/null
-    echo "✔ arrêt demandé : les ouvriers finissent leur tour, rien de plus ne sera intégré"
+    echo "✔ stop requested: workers finish their turn, nothing more will be integrated"
     exit 0 ;;
   --clean)
-    [ -d "$H/.lock" ] && die "un chef ou une boucle tourne ($H/.lock présent) — l'arrêter d'abord"
+    [ -d "$H/.lock" ] && die "a coordinator or a loop is running ($H/.lock present) — stop it first"
     if [ -d "$PDIR/tasks" ]; then
       for p in "$PDIR"/tasks/*; do
         [ -f "$p" ] || continue
         id="$(basename "$p")"; wt="$(trec_get "$id" wt)"; br="$(trec_get "$id" branch)"
         pid="$(trec_get "$id" pid)"
-        [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && die "l'ouvrier de [$id] (pid $pid) vit encore — l'arrêter avant --clean"
+        [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && die "the worker of [$id] (pid $pid) is still alive — stop it before --clean"
         [ -n "$wt" ] && [ -f "$wt/$H/logs/stop-unconfirmed" ] \
-          && die "le chantier de [$id] porte un arrêt NON CONFIRMÉ ($wt/$H/logs/stop-unconfirmed) : vérifier que ses PID sont éteints, retirer le marqueur, puis --clean"
+          && die "the worktree of [$id] carries an UNCONFIRMED stop ($wt/$H/logs/stop-unconfirmed): check that its PIDs are dead, remove the marker, then --clean"
         [ -n "$wt" ] && [ -d "$wt" ] && git worktree remove --force "$wt" >/dev/null 2>&1
         [ -n "$br" ] && git branch -D "$br" >/dev/null 2>&1
         rm -f "$p"
@@ -296,7 +296,7 @@ case "${1:-}" in
     fi
     git worktree prune >/dev/null 2>&1
     rm -f "$PDIR"/replay-*.diff "$PDIR/stop" 2>/dev/null
-    echo "✔ chantiers parallèles nettoyés (worktrees, branches, état)"
+    echo "✔ parallel worktrees cleaned (worktrees, branches, state)"
     exit 0 ;;
 esac
 
@@ -304,21 +304,21 @@ esac
 N="${1:-}"
 CHECK_ONLY=0; [ "${2:-}" = --check ] && CHECK_ONLY=1
 case "$N" in
-  ''|*[!0-9]*) die "usage : ./$H/parallel.sh N [--check] | --status | --stop | --clean (N = nombre d'ouvriers)" ;;
+  ''|*[!0-9]*) die "usage: ./$H/parallel.sh N [--check] | --status | --stop | --clean (N = number of workers)" ;;
 esac
-[ "$N" -ge 1 ] || die "N doit valoir au moins 1"
+[ "$N" -ge 1 ] || die "N must be at least 1"
 if [ "$N" -gt "$PARALLEL_MAX" ]; then
-  say "⚠ N=$N plafonné à PARALLEL_MAX=$PARALLEL_MAX (relevable dans project.sh)"
+  say "⚠ N=$N capped at PARALLEL_MAX=$PARALLEL_MAX (can be raised in project.sh)"
   N="$PARALLEL_MAX"
 fi
 
-[ -n "$TEST_CMD" ] || die "TEST_CMD vide dans $H/project.sh : sans suite, rien ne peut être vérifié"
-git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "pas un dépôt git"
-git worktree list >/dev/null 2>&1 || die "« git worktree » indisponible (git trop ancien ?)"
+[ -n "$TEST_CMD" ] || die "TEST_CMD empty in $H/project.sh: without a test suite, nothing can be verified"
+git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "not a git repository"
+git worktree list >/dev/null 2>&1 || die "\"git worktree\" unavailable (git too old?)"
 BRANCH0="$(cur_branch)"
-[ "$BRANCH0" != "(détaché)" ] || die "HEAD détaché : l'intégration exige une branche"
-git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 && die "un merge est en cours (MERGE_HEAD) — le finir ou l'abandonner d'abord"
-dirty && die "l'arbre de travail est sale — commiter ou remiser avant de lancer le chantier"
+[ "$BRANCH0" != "(detached)" ] || die "detached HEAD: integration requires a branch"
+git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 && die "a merge is in progress (MERGE_HEAD) — finish or abort it first"
+dirty && die "the work tree is dirty — commit or stash before starting the parallel run"
 ROOT_BASE="$(basename "$PWD")"
 PARENT_DIR="$(cd .. && pwd)"
 
@@ -326,7 +326,7 @@ PARENT_DIR="$(cd .. && pwd)"
 # qu'elle pose dans l'ordre contractuel disparaîtrait en silence. On refuse le
 # TODO, on ne le raccourcit pas.
 no_id="$(awk '/^[[:space:]]*-[[:space:]]*\[ \]/ { if (!match($0, /\[[A-Za-z][A-Za-z]?[A-Za-z]?[0-9]+[A-Za-z0-9.-]*\]/)) c++ } END { print c+0 }' "$H/TODO.md")"
-[ "$no_id" -eq 0 ] || die "$no_id case(s) non cochée(s) SANS identifiant [Tn] dans $H/TODO.md — le chef ordonnance par identifiant, chaque case doit en porter un"
+[ "$no_id" -eq 0 ] || die "$no_id unticked task(s) WITHOUT an identifier [Tn] in $H/TODO.md — the coordinator schedules by identifier, every task must carry one"
 
 # Le sceau de l'objectif gelé (posé par loop.sh) vaut aussi pour le chef : un
 # fichier gelé modifié ENTRE deux sessions ne doit pas passer parce que c'est
@@ -340,20 +340,20 @@ if [ -n "$PROTECTED_FILES" ] && [ -s "$H/logs/gel.sha" ]; then
   PROT_NOW="$(sha256 $PROTECTED_FILES 2>/dev/null | sha256 | cut -d' ' -f1)"
   PROT_OLD="$(sed -n 's/^sha=//p' "$H/logs/gel.sha" | head -1 | tr -d '\r')"
   if [ -n "$PROT_OLD" ] && [ "$PROT_NOW" != "$PROT_OLD" ]; then
-    die "objectif GELÉ modifié entre deux sessions ($PROTECTED_FILES) — restaurer, ou re-sceller en conscience : rm $H/logs/gel.sha (cf. loop.sh)" 2
+    die "FROZEN objective modified between two sessions ($PROTECTED_FILES) — restore it, or re-seal it deliberately: rm $H/logs/gel.sha (see loop.sh)" 2
   fi
 fi
 
 if [ "$CHECK_ONLY" -eq 1 ]; then
-  echo "✔ préflight parallel : branche « $BRANCH0 », arbre propre, git worktree ok"
-  echo "  éligibles maintenant : $(eligible_ids | tr '\n' ' ')"
-  echo "  (le préflight COMPLET de chaque ouvrier est joué par son loop.sh)"
+  echo "✔ parallel preflight: branch \"$BRANCH0\", clean tree, git worktree ok"
+  echo "  eligible now: $(eligible_ids | tr '\n' ' ')"
+  echo "  (the FULL preflight of each worker is run by its loop.sh)"
   exit 0
 fi
 
 # Le MÊME verrou que la boucle : un seul acteur par dossier de travail, que ce
 # soit un loop.sh ou un chef. Les ouvriers, eux, verrouillent leur worktree.
-mkdir "$H/.lock" 2>/dev/null || die "boucle ou chef déjà en cours ($H/.lock présent) — « ./$H/loop.sh --stop », ou lever un verrou orphelin : rm -r $H/.lock"
+mkdir "$H/.lock" 2>/dev/null || die "loop or coordinator already running ($H/.lock present) — \"./$H/loop.sh --stop\", or remove an orphaned lock: rm -r $H/.lock"
 printf '*\n' > "$H/.lock/.gitignore"
 {
   printf 'pid=%s\nmode=parallel\n' "$$"
@@ -375,7 +375,7 @@ on_signal() {
     for id in $(running_ids); do
       pid="$(trec_get "$id" pid)"
       [ -n "$pid" ] && { stop_agent_tree "$pid" TERM \
-        || printf '⚠ arrêt NON CONFIRMÉ de l ouvrier %s (pid %s) — vérifier ses processus à la main\n' "$id" "$pid" >&2; }
+        || printf '⚠ UNCONFIRMED stop of worker %s (pid %s) — check its processes by hand\n' "$id" "$pid" >&2; }
     done
     exit 130
   fi
@@ -383,8 +383,8 @@ on_signal() {
 trap on_exit EXIT
 trap on_signal INT TERM
 
-printf '\n═══ chantier parallèle · %s · %s ═══\n' "$PROJECT_NAME" "$(date '+%Y-%m-%d %H:%M:%S')" >> "$PDIR/parallel.log"
-say "▶ chef de chantier — $N ouvrier(s) au plus, branche « $BRANCH0 », $(todo_done)/$(todo_count) case(s) cochée(s)"
+printf '\n═══ parallel run · %s · %s ═══\n' "$PROJECT_NAME" "$(date '+%Y-%m-%d %H:%M:%S')" >> "$PDIR/parallel.log"
+say "▶ coordinator — at most $N worker(s), branch \"$BRANCH0\", $(todo_done)/$(todo_count) task(s) ticked"
 
 TODO_DECL="$(tests_declarations < "$H/TODO.md")"
 tests_allowance_for() { [ -n "$1" ] && printf '%s\n' "$TODO_DECL" | awk -v id="$1" '$1 == id {print $2; exit}'; return 0; }
@@ -408,7 +408,7 @@ launch_worker() {   # $1 = id, $2 = worktree, $3 = slug — lance loop.sh et enr
 spawn_task() {   # $1 = id — chantier neuf, ou RELANCE d'un worktree interrompu
   local id="$1" slug wt br line replays note wl wlpid
   slug="$(printf '%s' "$id" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9.-')"
-  [ -n "$slug" ] || { say "⚠ [$id] : identifiant intraduisible en nom de branche — ignoré"; return 1; }
+  [ -n "$slug" ] || { say "⚠ [$id]: identifier cannot be turned into a branch name — skipped"; return 1; }
   wt="$PARENT_DIR/$ROOT_BASE-par-$slug"
   br="par/$slug"
 
@@ -426,22 +426,22 @@ spawn_task() {   # $1 = id — chantier neuf, ou RELANCE d'un worktree interromp
       for wlpid in "$(sed -n 's/^pid=//p' "$wl/info" 2>/dev/null | head -1 | tr -d '\r')" \
                    "$(sed -n 's/^pid=//p' "$wl/agent" 2>/dev/null | head -1 | tr -d '\r')"; do
         if [ -n "$wlpid" ] && kill -0 "$wlpid" 2>/dev/null; then
-          say "⚠ [$id] : un processus de l'ancien tour (pid $wlpid) vit encore — relance différée"
+          say "⚠ [$id]: a process from the previous turn (pid $wlpid) is still alive — relaunch postponed"
           return 1
         fi
       done
       rm -rf "$wl"   # verrou orphelin (et son éventuel .lock/stop) : levé par le chef
     fi
     launch_worker "$id" "$wt" "$slug"
-    say "⇢ [$id] repart dans son worktree existant ($(basename "$wt"))"
+    say "⇢ [$id] restarts in its existing worktree ($(basename "$wt"))"
     return 0
   fi
 
-  [ -e "$wt" ] && die "le worktree $wt existe déjà — chantier interrompu ? « ./$H/parallel.sh --status », puis --clean s'il est mort" 1
+  [ -e "$wt" ] && die "the worktree $wt already exists — interrupted parallel run? \"./$H/parallel.sh --status\", then --clean if it is dead" 1
   git rev-parse -q --verify "refs/heads/$br" >/dev/null 2>&1 \
-    && die "la branche $br existe déjà — reste d'un chantier interrompu ? « ./$H/parallel.sh --clean »" 1
+    && die "the branch $br already exists — leftover of an interrupted parallel run? \"./$H/parallel.sh --clean\"" 1
   line="$(todo_line_for "$id")"
-  [ -n "$line" ] || { say "⚠ [$id] : case introuvable dans $H/TODO.md — ignorée"; return 1; }
+  [ -n "$line" ] || { say "⚠ [$id]: task not found in $H/TODO.md — skipped"; return 1; }
 
   # L'enregistrement AVANT la création : si le chef meurt entre les deux, le
   # worktree n'est jamais orphelin — --clean le connaît déjà.
@@ -451,7 +451,7 @@ spawn_task() {   # $1 = id — chantier neuf, ou RELANCE d'un worktree interromp
   trec_set "$id" branch "$br"
   trec_set "$id" slug "$slug"
   trec_set "$id" replays "$replays"
-  git worktree add -q -b "$br" "$wt" HEAD >/dev/null 2>&1 || die "git worktree add a échoué pour [$id] ($wt)" 1
+  git worktree add -q -b "$br" "$wt" HEAD >/dev/null 2>&1 || die "git worktree add failed for [$id] ($wt)" 1
   trec_set "$id" base "$(head_sha)"
 
   note=""
@@ -472,11 +472,11 @@ spawn_task() {   # $1 = id — chantier neuf, ou RELANCE d'un worktree interromp
   } > "$wt/$H/TODO.md"
   echo IN_PROGRESS > "$wt/$H/status.txt"
   ( cd "$wt" && git add "$H/TODO.md" "$H/status.txt" >/dev/null 2>&1 \
-      && git commit -q -m "$COMMIT_PREFIX: chantier [$id] — campagne réduite à une tâche" >/dev/null 2>&1 ) \
-    || die "impossible de commiter la campagne réduite de [$id] dans $wt (hook ?)" 1
+      && git commit -q -m "$COMMIT_PREFIX: parallel task [$id] — campaign reduced to one task" >/dev/null 2>&1 ) \
+    || die "cannot commit the reduced campaign of [$id] in $wt (hook?)" 1
 
   launch_worker "$id" "$wt" "$slug"
-  say "⇢ [$id] parti : worktree $(basename "$wt"), branche $br, base $(git rev-parse --short HEAD)"
+  say "⇢ [$id] started: worktree $(basename "$wt"), branch $br, base $(git rev-parse --short HEAD)"
   return 0
 }
 
@@ -487,9 +487,9 @@ task_failed() {   # $1 = id, $2 = motif ; le worktree/branche existent encore
   replays="$(trec_get "$id" replays)"; : "${replays:=0}"
   if [ "$replays" -ge "$PAR_REPLAY_MAX" ]; then
     trec_set "$id" status failed
-    say "✘ [$id] échoue encore après $replays rejeu(x) : $why"
-    say "   chantier CONSERVÉ pour inspection : $wt (branche $br)"
-    say "   après résolution : « ./$H/parallel.sh --clean », puis relancer"
+    say "✘ [$id] still fails after $replays retries: $why"
+    say "   worktree KEPT for inspection: $wt (branch $br)"
+    say "   once resolved: \"./$H/parallel.sh --clean\", then relaunch"
     FATAL_TASK="$id"
     return 0
   fi
@@ -500,7 +500,7 @@ task_failed() {   # $1 = id, $2 = motif ; le worktree/branche existent encore
   trec_set "$id" status pending
   trec_set "$id" replays "$((replays + 1))"
   trec_set "$id" pid ""
-  say "↻ [$id] retourne en file (rejeu $((replays + 1))/$PAR_REPLAY_MAX) : $why"
+  say "↻ [$id] back in the queue (retry $((replays + 1))/$PAR_REPLAY_MAX): $why"
   return 0
 }
 
@@ -526,7 +526,7 @@ rollback_merge() {
   # découverte) : on ne défait RIEN pendant que des processus écrivent
   # peut-être — tout gèle, merge compris, pour inspection (cf. loop.sh).
   if [ -f "$H/logs/stop-unconfirmed" ]; then
-    say "❌ arrêt de processus non confirmé — merge CONSERVÉ pour inspection ($H/logs/stop-unconfirmed) ; après résolution : git merge --abort, puis ./$H/loop.sh --confirm-stopped"
+    say "❌ process stop not confirmed — merge KEPT for inspection ($H/logs/stop-unconfirmed); once resolved: git merge --abort, then ./$H/loop.sh --confirm-stopped"
     exit 18
   fi
   git merge --abort >/dev/null 2>&1 || git reset --hard -q HEAD >/dev/null 2>&1
@@ -535,9 +535,9 @@ rollback_merge() {
 integrate_task() {   # $1 = id — 0 intégré, 1 renvoyé en file/échec
   local id="$1" wt br base n allow conflicts c camp_only f add subject
   wt="$(trec_get "$id" wt)"; br="$(trec_get "$id" branch)"; base="$(trec_get "$id" base)"
-  [ "$(cur_branch)" = "$BRANCH0" ] || die "la branche a changé sous le chef (« $BRANCH0 » → « $(cur_branch) ») — une autre session dans ce répertoire ?" 12
-  dirty && die "l'arbre d'intégration est sale au moment de merger [$id] — quelqu'un d'autre écrit ici ?" 12
-  say "⇣ intégration [$id] (branche $br)"
+  [ "$(cur_branch)" = "$BRANCH0" ] || die "the branch changed under the coordinator (\"$BRANCH0\" → \"$(cur_branch)\") — another session in this directory?" 12
+  dirty && die "the integration tree is dirty when merging [$id] — is someone else writing here?" 12
+  say "⇣ integration [$id] (branch $br)"
   untracked_snap
 
   if ! git merge --no-ff --no-commit "$br" >> "$PDIR/parallel.log" 2>&1; then
@@ -555,12 +555,12 @@ integrate_task() {   # $1 = id — 0 intégré, 1 renvoyé en file/échec
       for c in $conflicts; do
         git checkout --ours -- "$c" 2>/dev/null && git add -- "$c" && continue
         rollback_merge
-        task_failed "$id" "résolution du conflit de campagne impossible ($c)"
+        task_failed "$id" "cannot resolve the campaign conflict ($c)"
         return 1
       done
     else
       rollback_merge
-      task_failed "$id" "conflit de merge hors campagne : $(printf '%s' "$conflicts" | tr '\n' ' ')"
+      task_failed "$id" "merge conflict outside the campaign: $(printf '%s' "$conflicts" | tr '\n' ' ')"
       return 1
     fi
   fi
@@ -570,7 +570,7 @@ integrate_task() {   # $1 = id — 0 intégré, 1 renvoyé en file/échec
   for f in $CAMPAIGN_FILES; do
     if git cat-file -e "HEAD:$H/$f" 2>/dev/null; then
       git checkout -q HEAD -- "$H/$f" 2>/dev/null || {
-        rollback_merge; task_failed "$id" "restauration de $H/$f impossible"; return 1; }
+        rollback_merge; task_failed "$id" "cannot restore $H/$f"; return 1; }
     else
       git rm -q --cached -- "$H/$f" >/dev/null 2>&1; rm -f "$H/$f"
     fi
@@ -579,26 +579,26 @@ integrate_task() {   # $1 = id — 0 intégré, 1 renvoyé en file/échec
   for f in $PROTECTED_FILES; do
     if ! git diff --cached --quiet HEAD -- "$f" 2>/dev/null; then
       rollback_merge
-      task_failed "$id" "l'ouvrier a modifié un fichier gelé ($f)"
+      task_failed "$id" "the worker modified a frozen file ($f)"
       return 1
     fi
   done
 
-  if ! par_suite "intégration [$id]"; then
+  if ! par_suite "integration [$id]"; then
     rollback_merge
-    task_failed "$id" "suite ROUGE après merge sur la base à jour"
+    task_failed "$id" "suite RED after merge on the up-to-date base"
     return 1
   fi
   if [ -n "$COLLECT_CMD" ]; then
     n="$(test_count)" || {
       rollback_merge
-      task_failed "$id" "découverte des tests cassée après merge"
+      task_failed "$id" "test discovery broken after merge"
       return 1
     }
     allow="$(tests_allowance_for "$id")"; : "${allow:=0}"
     if [ "$n" -lt "$((TESTS_CUR - allow))" ]; then
       rollback_merge
-      task_failed "$id" "le compte de tests baisse ($TESTS_CUR → $n) sans déclaration [tests:-N] suffisante"
+      task_failed "$id" "the test count drops ($TESTS_CUR → $n) without a sufficient [tests:-N] declaration"
       return 1
     fi
   fi
@@ -616,10 +616,10 @@ integrate_task() {   # $1 = id — 0 intégré, 1 renvoyé en file/échec
   # Pas d'apostrophe dans un ${var:-…} entre guillemets : piège documenté en
   # tête de loop.sh (le parseur y ouvre une citation), payé ici aussi.
   subject="$(git log -1 --format=%s "$br" -- 2>/dev/null | head -1)"
-  [ -n "$subject" ] || subject="travail de la branche"
+  [ -n "$subject" ] || subject="branch work"
   git add -A >/dev/null 2>&1
-  if ! git commit -q -m "$COMMIT_PREFIX: intègre [$id] — suite verte$( [ -n "$COLLECT_CMD" ] && printf ', %s test(s)' "$n" ) ($subject)" >/dev/null 2>&1; then
-    die "le commit d'intégration de [$id] a été refusé (hook ? config git ?) — chantier conservé : $wt" 12
+  if ! git commit -q -m "$COMMIT_PREFIX: integrate [$id] — suite green$( [ -n "$COLLECT_CMD" ] && printf ', %s test(s)' "$n" ) ($subject)" >/dev/null 2>&1; then
+    die "the integration commit of [$id] was refused (hook? git config?) — worktree kept: $wt" 12
   fi
   # Le commit d'abord, le ménage ensuite : interrompu ICI, l'état se reconnaît
   # à la reprise (la branche est déjà un ancêtre de HEAD).
@@ -629,10 +629,10 @@ integrate_task() {   # $1 = id — 0 intégré, 1 renvoyé en file/échec
   LAST_VERIFIED_SHA="$(head_sha)"
   trec_set "$id" status integrated
   trec_set "$id" pid ""
-  git worktree remove --force "$wt" >/dev/null 2>&1 || say "⚠ worktree $wt non supprimé (fichier verrouillé ?) — « ./$H/parallel.sh --clean » plus tard"
+  git worktree remove --force "$wt" >/dev/null 2>&1 || say "⚠ worktree $wt not removed (locked file?) — \"./$H/parallel.sh --clean\" later"
   git branch -D "$br" >/dev/null 2>&1
   rm -f "$PDIR/replay-$id.diff"
-  say "✔ [$id] intégré : $(git log -1 --oneline)"
+  say "✔ [$id] integrated: $(git log -1 --oneline)"
   return 0
 }
 # La branche d'un ouvrier DÉJÀ ancêtre de HEAD : le merge a été commité, seul
@@ -641,7 +641,7 @@ integrate_task() {   # $1 = id — 0 intégré, 1 renvoyé en file/échec
 finalize_merged() {   # $1 = id
   local wt br
   wt="$(trec_get "$1" wt)"; br="$(trec_get "$1" branch)"
-  say "✔ [$1] était déjà intégré (merge commité avant l'interruption) — ménage"
+  say "✔ [$1] was already integrated (merge committed before the interruption) — cleaning up"
   trec_set "$1" status integrated
   trec_set "$1" pid ""
   [ -n "$wt" ] && [ -d "$wt" ] && git worktree remove --force "$wt" >/dev/null 2>&1
@@ -659,7 +659,7 @@ for p in "$PDIR"/tasks/*; do
     running|stopped|interrupted)
       pid="$(trec_get "$id" pid)"
       if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-        die "un ouvrier de [$id] (pid $pid) tourne encore — chef précédent mal arrêté ? attendre ou l'arrêter" 1
+        die "a worker of [$id] (pid $pid) is still running — previous coordinator not stopped cleanly? wait for it or stop it" 1
       fi
       # Merge déjà commité avant l'interruption ? Sa branche est un ancêtre de
       # HEAD — on finit le ménage, on ne rejoue surtout pas la tâche.
@@ -675,9 +675,9 @@ for p in "$PDIR"/tasks/*; do
       if [ -f "$PDIR/worker-$(trec_get "$id" slug).rc" ]; then
         trec_set "$id" status running
       else
-        say "↻ [$id] : ouvrier disparu sans code de sortie (arrêt brutal ?) — son worktree sera relancé"
+        say "↻ [$id]: worker gone without an exit code (hard stop?) — its worktree will be relaunched"
         [ -d "$(trec_get "$id" wt)/$H/.lock" ] \
-          && say "  ⚠ son verrou est resté : vérifier qu'aucun processus du tour coupé n'écrit encore ($(trec_get "$id" wt))"
+          && say "  ⚠ its lock was left behind: check that no process of the interrupted turn is still writing ($(trec_get "$id" wt))"
         trec_set "$id" status interrupted
         trec_set "$id" pid ""
       fi ;;
@@ -691,29 +691,29 @@ for p in "$PDIR"/tasks/*; do
       if [ -f "$PDIR/worker-$(trec_get "$id" slug).rc" ]; then
         trec_set "$id" status running
       elif [ -n "$wt" ] && [ -d "$wt/$H/.lock" ]; then
-        say "↻ [$id] : lancement interrompu, un loop.sh avait démarré — worktree conservé, relance"
+        say "↻ [$id]: launch interrupted, a loop.sh had started — worktree kept, relaunching"
         trec_set "$id" status interrupted; trec_set "$id" pid ""
       elif [ "$st" = launching ] && [ -n "$wt" ] && [ -d "$wt" ]; then
         sleep 5   # le loop.sh a peut-être à peine démarré : son verrou apparaît vite
         if [ -d "$wt/$H/.lock" ] || [ -f "$PDIR/worker-$(trec_get "$id" slug).rc" ]; then
           trec_set "$id" status interrupted; trec_set "$id" pid ""
         else
-          git worktree remove --force "$wt" >/dev/null 2>&1 || say "⚠ worktree $wt non supprimé — --clean plus tard"
+          git worktree remove --force "$wt" >/dev/null 2>&1 || say "⚠ worktree $wt not removed — --clean later"
           [ -n "$br" ] && git branch -D "$br" >/dev/null 2>&1
           trec_set "$id" status pending
-          say "↻ [$id] : lancement interrompu avant tout tour — la tâche repart de zéro"
+          say "↻ [$id]: launch interrupted before any turn — the task restarts from scratch"
         fi
       else
-        [ -n "$wt" ] && [ -d "$wt" ] && { git worktree remove --force "$wt" >/dev/null 2>&1 || say "⚠ worktree $wt non supprimé — --clean plus tard"; }
+        [ -n "$wt" ] && [ -d "$wt" ] && { git worktree remove --force "$wt" >/dev/null 2>&1 || say "⚠ worktree $wt not removed — --clean later"; }
         [ -n "$br" ] && git branch -D "$br" >/dev/null 2>&1
         trec_set "$id" status pending
-        say "↻ [$id] : préparation interrompue — la tâche repart de zéro"
+        say "↻ [$id]: preparation interrupted — the task restarts from scratch"
       fi ;;
     failed)
-      die "la tâche [$id] est en ÉCHEC d'un chantier précédent — inspecter, puis « ./$H/parallel.sh --clean »" 1 ;;
+      die "the task [$id] FAILED in a previous parallel run — inspect, then \"./$H/parallel.sh --clean\"" 1 ;;
   esac
 done
-[ -n "$FATAL_TASK" ] && die "tâche [$FATAL_TASK] en échec après rejeu — voir $PDIR/parallel.log" 20
+[ -n "$FATAL_TASK" ] && die "task [$FATAL_TASK] failed after retries — see $PDIR/parallel.log" 20
 
 # Le plancher du compte de tests : MESURÉ maintenant, jamais seulement relu —
 # un fichier ancien attribuerait à la première tâche intégrée une baisse
@@ -722,13 +722,13 @@ done
 # tests.count n'avait pas encore été écrit (revue croisée, tour 2).
 TESTS_CUR=0
 if [ -n "$COLLECT_CMD" ]; then
-  TESTS_CUR="$(test_count)" || die "COLLECT_CMD échoue : la découverte des tests est cassée"
+  TESTS_CUR="$(test_count)" || die "COLLECT_CMD fails: test discovery is broken"
   case "$TESTS_CUR" in ''|*[!0-9]*) TESTS_CUR=0 ;; esac
   if [ -s "$H/logs/tests.count" ]; then
     tests_prev="$(head -1 "$H/logs/tests.count" | tr -d '\r\n\t ')"
     case "$tests_prev" in
       ''|*[!0-9]*) ;;
-      *) [ "$TESTS_CUR" -lt "$tests_prev" ] && die "le compte de tests a BAISSÉ depuis la dernière session vérifiée ($tests_prev → $TESTS_CUR). Voulu ? l'accepter : « echo $TESTS_CUR > $H/logs/tests.count », puis relancer" 3 ;;
+      *) [ "$TESTS_CUR" -lt "$tests_prev" ] && die "the test count DROPPED since the last verified session ($tests_prev → $TESTS_CUR). Intended? accept it: \"echo $TESTS_CUR > $H/logs/tests.count\", then relaunch" 3 ;;
     esac
   fi
 fi
@@ -740,7 +740,7 @@ if [ -n "$PROTECTED_FILES" ] && [ ! -s "$H/logs/gel.sha" ]; then
   # shellcheck disable=SC2086 — découpage sur les espaces voulu
   PROT_NOW="$(sha256 $PROTECTED_FILES 2>/dev/null | sha256 | cut -d' ' -f1)"
   printf 'sha=%s\ncampagne=%s\nfichiers=%s\ndepuis=%s\n' "$PROT_NOW" "$PROJECT_NAME" "$PROTECTED_FILES" "$(date '+%Y-%m-%d %H:%M:%S')" > "$H/logs/gel.sha"
-  say "ℹ objectif gelé scellé par le chef ($PROTECTED_FILES)"
+  say "ℹ frozen objective sealed by the coordinator ($PROTECTED_FILES)"
 fi
 
 # ── La boucle du chef : arrêt, moisson, intégration, dispatch ───────────────
@@ -748,7 +748,7 @@ while :; do
   # 0. L'arrêt d'abord : demandé, il prime sur tout — même sur une intégration
   #    prête. Ce qui est fini garde son rc et se jouera à la reprise.
   if [ -f "$PDIR/stop" ] || [ -f "$H/.lock/stop" ]; then
-    say "⏸ arrêt demandé — les ouvriers finissent leur tour, rien n'est intégré"
+    say "⏸ stop requested — workers finish their turn, nothing is integrated"
     for id in $(running_ids); do
       wt="$(trec_get "$id" wt)"; pid="$(trec_get "$id" pid)"
       while [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; do
@@ -759,7 +759,7 @@ while :; do
       done
       trec_set "$id" status stopped
     done
-    say "⏹ chantier arrêté proprement — état conservé, reprendre : ./$H/parallel.sh $N"
+    say "⏹ parallel run stopped cleanly — state kept, resume: ./$H/parallel.sh $N"
     exit 130
   fi
 
@@ -783,13 +783,13 @@ while :; do
            && [ "${wt_open:-1}" -eq 0 ]; then
           integrate_task "$id" || true
         else
-          say "↻ [$id] : sorti en 0 sans COMPLETE plein (pause ? ${wt_open:-?} case(s) ouverte(s)) — son worktree sera relancé tel quel"
+          say "↻ [$id]: exited with 0 without a full COMPLETE (pause? ${wt_open:-?} open task(s)) — its worktree will be relaunched as is"
           trec_set "$id" status interrupted; trec_set "$id" pid ""
         fi ;;
       130)
         # S'arrêter n'est pas échouer : le chantier reste, le budget de rejeu
         # n'est pas touché, loop.sh reprendra son propre chantier ouvert.
-        say "↻ [$id] : ouvrier arrêté (130) — son worktree sera relancé tel quel"
+        say "↻ [$id]: worker stopped (130) — its worktree will be relaunched as is"
         trec_set "$id" status interrupted; trec_set "$id" pid "" ;;
       17|18)
         # Marqueurs BLOQUANTS de loop.sh : un examen qui a touché Git, un arrêt
@@ -797,16 +797,16 @@ while :; do
         # supprime pas ce worktree, on ne le recrée pas au même chemin — un
         # humain inspecte.
         trec_set "$id" status failed; trec_set "$id" pid ""
-        say "✘ [$id] : l'ouvrier sort en code $rc (marqueur bloquant de loop.sh) — chantier CONSERVÉ : $wt"
+        say "✘ [$id]: the worker exits with code $rc (loop.sh blocking marker) — worktree KEPT: $wt"
         FATAL_TASK="$id" ;;
       *)
-        task_failed "$id" "l'ouvrier sort en code ${rc:-inconnu} (sa sortie : $PDIR/worker-$slug.out)" ;;
+        task_failed "$id" "the worker exits with code ${rc:-unknown} (its output: $PDIR/worker-$slug.out)" ;;
     esac
     rm -f "$PDIR/worker-$slug.rc"
     [ -n "$FATAL_TASK" ] && break
   done
   if [ -n "$FATAL_TASK" ]; then
-    say "✘ arrêt du chantier sur l'échec définitif de [$FATAL_TASK] — les autres ouvriers finissent leur tour"
+    say "✘ parallel run stopping on the permanent failure of [$FATAL_TASK] — the other workers finish their turn"
     for id in $(running_ids); do
       wt="$(trec_get "$id" wt)"; pid="$(trec_get "$id" pid)"
       [ -d "$wt/$H/.lock" ] && touch "$wt/$H/.lock/stop" 2>/dev/null
@@ -816,7 +816,7 @@ while :; do
       done
       trec_set "$id" status stopped
     done
-    die "tâche [$FATAL_TASK] en échec après rejeu — voir $PDIR/parallel.log" 20
+    die "task [$FATAL_TASK] failed after retries — see $PDIR/parallel.log" 20
   fi
 
   # 2. Dispatcher ce qui est éligible, dans la limite de N — sauf si un arrêt
@@ -836,7 +836,7 @@ while :; do
     break
   fi
   if [ "$(running_count)" -eq 0 ] && [ "$dispatched" -eq 0 ]; then
-    die "des cases restent ouvertes ($(eligible_ids | tr '\n' ' ')) mais aucune n'est dispatchable — voir $PDIR/parallel.log" 1
+    die "tasks remain open ($(eligible_ids | tr '\n' ' ')) but none can be dispatched — see $PDIR/parallel.log" 1
   fi
   # Un lot en vol : on attend un battement avant de re-moissonner.
   [ "$(running_count)" -gt 0 ] && sleep "$PAR_POLL"
@@ -848,19 +848,19 @@ if [ "$(todo_done)" -eq "$(todo_count)" ] && [ "$(todo_count)" -gt 0 ]; then
   # pas EXACTEMENT celui de la dernière intégration vérifiée (chantier repris,
   # cases déjà toutes cochées au départ…), la suite se rejoue ici.
   if [ "$(head_sha)" != "$LAST_VERIFIED_SHA" ]; then
-    par_suite "certification finale" || die "toutes les cases sont cochées mais la suite est ROUGE — COMPLETE refusé (sortie : $PDIR/verify.log)" 1
+    par_suite "final certification" || die "all tasks are ticked but the test suite is RED — COMPLETE refused (output: $PDIR/verify.log)" 1
   fi
   echo COMPLETE > "$H/status.txt"
   # Relancer une campagne DÉJÀ complète ne doit pas mourir sur un commit vide
   # (revue croisée, tour 2) : on ne commite que si status.txt a changé.
   if [ -n "$(git status --porcelain -- "$H/status.txt" 2>/dev/null)" ]; then
     git add "$H/status.txt" >/dev/null 2>&1
-    git commit -q -m "$COMMIT_PREFIX: campagne COMPLETE — toutes les tâches intégrées et vérifiées" >/dev/null 2>&1 \
-      || die "le commit du COMPLETE a été refusé (hook ? config git ?)" 12
+    git commit -q -m "$COMMIT_PREFIX: campaign COMPLETE — all tasks integrated and verified" >/dev/null 2>&1 \
+      || die "the COMPLETE commit was refused (hook? git config?)" 12
   fi
-  say "✔ campagne COMPLETE : $(todo_count) case(s) cochée(s), suite verte certifiée"
+  say "✔ campaign COMPLETE: $(todo_count) task(s) ticked, green suite certified"
   [ -n "${FINISH_HINT:-}" ] && say "ℹ $FINISH_HINT"
 else
-  say "ℹ chantier terminé : $(todo_done)/$(todo_count) case(s) cochée(s) — le reste attend un prochain lancement"
+  say "ℹ parallel run finished: $(todo_done)/$(todo_count) task(s) ticked — the rest waits for the next run"
 fi
 exit 0

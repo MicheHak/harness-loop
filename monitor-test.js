@@ -37,6 +37,16 @@ const body  = html.slice(start, html.indexOf(CLOSE, start));
 const pure  = body.slice(0, body.lastIndexOf('/* ====', body.indexOf('\n   RENDU\n')));
 eval(pure + '\nglobalThis.T={parseTurns,parseTodo,parseBugs,parseLoopLog,loopSignals,sniffVerdict,readLive,totalSpent,ctxWindow,costTrack,costChartSvg,taskGrid,taskStats,gridLegend,auditsByTask,escHtml,currentActivityBase,providerInfo,parseRuntime,runtimeHealth,stderrNotice,parseProgress};');
 const T = globalThis.T;
+// node monitor-test.js --sees <loop.log> '<expression on S>': what the monitor
+// reads in a REAL log written by the bench. The fixtures below only prove the
+// regexes match sentences someone typed; this proves they match the engine's.
+if (process.argv[2] === '--sees') {
+  const LL = T.parseLoopLog(fs.readFileSync(process.argv[3], 'utf8'));
+  const S = Object.assign({cap: LL.cap, planned: LL.planned, costCap: LL.costCap}, T.loopSignals(LL.rows));
+  const seen = !!Function('S', 'return (' + process.argv[4] + ');')(S);
+  if (!seen) console.log(JSON.stringify(S));
+  process.exit(seen ? 0 : 1);
+}
 const E = T;
 let ko = 0;
 const chk = (nom, cond, got) => { if (cond) console.log('  ok  ' + nom); else { console.log('  KO  ' + nom + '  →  ' + JSON.stringify(got)); ko++; } };
@@ -119,7 +129,7 @@ const grilleFull = T.taskGrid([{name:'Fini', tasks:[{done:true, id:'A1', text:'x
 chk('grille : lot entièrement coché marqué', /class="n full">1\/1</.test(grilleFull), grilleFull);
 chk('grille : libellé, lot et état portés par la case',
     /data-lot="Lot A — premier"/.test(grille) && /data-id="A1"/.test(grille)
-    && /data-st="faite"/.test(grille) && /data-t="tâche finie"/.test(grille), grille);
+    && /data-st="done"/.test(grille) && /data-t="tâche finie"/.test(grille), grille);
 // LE point de la rétro-compatibilité : sans source, la carte de survol ne
 // s'emplit pas de tirets — elle n'a simplement rien à dire de plus.
 chk('grille : sans examen ni tours, aucune ligne de détail', !/data-meta="[^"]/.test(grille), grille);
@@ -153,7 +163,7 @@ chk('examen : une reprise de session écrase, elle ne cumule pas',
 // …et la grille le porte dans l'INTENSITÉ du vert : un ticket repris n'est pas
 // un ticket passé du premier coup, alors que la case cochée est la même.
 const grilleEx = T.taskGrid([{name:'Lot', tasks:[{done:true, id:'B08', text:'reprise'}]}], AUD);
-chk('grille : l\'examen dans le détail', /examen : 3 tour\(s\), retouches 4→2→0/.test(grilleEx), grilleEx);
+chk('grille : l\'examen dans le détail', /3 review\(s\), fixes 4→2→0/.test(grilleEx), grilleEx);
 chk('grille : trois examens → vert soutenu', /class="cell g3"/.test(grilleEx), grilleEx);
 const grillePremier = T.taskGrid([{name:'Lot', tasks:[{done:true, id:'B09', text:'nette'}]}], AUD);
 chk('grille : passé du premier coup → vert pâle', /class="cell g1"/.test(grillePremier), grillePremier);
@@ -210,8 +220,8 @@ chk('grille : faite malgré un échec → fond vert, liseré rouge',
    l'examen, c'est lui décrire une grille qu'il ne verra jamais. */
 chk('légende : sans examen, une seule nuance de vert', !/opacity:\.34/.test(T.gridLegend({})), T.gridLegend({}));
 chk('légende : avec examen, les quatre nuances', /opacity:\.34/.test(T.gridLegend({audit:true})), T.gridLegend({audit:true}));
-chk('légende : un état jamais produit n\'est pas annoncé', !/tour en échec/.test(T.gridLegend({})), T.gridLegend({}));
-chk('légende : un état produit est annoncé', /tour en échec/.test(T.gridLegend({ko:true})), T.gridLegend({ko:true}));
+chk('légende : un état jamais produit n\'est pas annoncé', !/failed turn/.test(T.gridLegend({})), T.gridLegend({}));
+chk('légende : un état produit est annoncé', /failed turn/.test(T.gridLegend({ko:true})), T.gridLegend({ko:true}));
 // Un TODO autoportant porte des lignes de 400 caractères : la carte tronque.
 const grilleLong = T.taskGrid([{name:'L', tasks:[{done:false, id:'A1', text:'x'.repeat(400)}]}]);
 chk('grille : libellé tronqué', /…/.test(grilleLong) && grilleLong.length < 700, grilleLong.length);
@@ -242,7 +252,7 @@ chk('KPI : les dix ont un conteneur nommé',
       .every(k => html.includes('id="w-' + k + '"')), null);
 // La légende n'est plus une phrase figée dans le HTML : elle se construit
 // selon ce que la campagne produit. Le gris, lui, existe sur TOUS les moteurs.
-chk('légende : le gris est annoncé quelle que soit la version', /à faire/.test(T.gridLegend({})), T.gridLegend({}));
+chk('légende : le gris est annoncé quelle que soit la version', /to do/.test(T.gridLegend({})), T.gridLegend({}));
 // Archiver ne doit pas faire reculer l'avancement : le monitor lit l'archive.
 chk('archive : fichier configuré', /todoArchiveFile:\s*'TODO-archive\.md'/.test(body), null);
 chk('archive : relue avec backoff si absente', /conditionalGet\(CONFIG\.todoArchiveFile, true\)/.test(body), null);
@@ -250,22 +260,31 @@ chk('archive : comptée dans les totaux', /const allLots\s*=\s*\[\.\.\.arch\.lot
 
 const log = [
 '═══ session 0730-1800 · projet · 2026-07-30 18:00:00 ═══',
-"2026-07-30 18:00:01\t⚠⚠ DISALLOWED vide : l'agent tourne SANS aucun refus d'outil (réseau et MCP compris)",
-'2026-07-30 18:00:02\t⚠ COLLECT_CMD vide — garde-fou « des tests ont disparu » DÉSACTIVÉ',
-'2026-07-30 18:00:03\t✔ préflight ok',
-'2026-07-30 18:04:00\t───────────── TOUR 3 / 8 · 18:04:00 ─────────────',
-"2026-07-30 18:05:00\t✔ suite verte (vérifiée par la boucle, pas par l'agent)",
-'2026-07-30 18:05:01\tℹ état : 3/42 tâche(s) cochée(s), 277 test(s), 3 commit(s) cette session, 7.21 $ dépensés',
-"2026-07-30 18:20:00\t⚠ plafond d'outils atteint — reprise de la session abc (1/2), contexte conservé",
-"2026-07-30 18:30:00\t⚠ erreur transitoire de l'API — ce tour NE compte pas ; nouvelle tentative dans 30s",
-'2026-07-30 18:40:00\t✔ sauvetage commité : 0a35324 harness : sauvetage du travail',
-'2026-07-30 18:50:00\t❌ suite ROUGE après ce tour (1/2) — le tour suivant devra la réparer',
+'2026-07-30 18:00:01\t⚠⚠ DISALLOWED empty: the agent runs WITHOUT any tool refusal (network and MCP included) — see harness/project.sh',
+'2026-07-30 18:00:02\t⚠ COLLECT_CMD empty — "tests have disappeared" guardrail DISABLED (see harness/project.sh)',
+'2026-07-30 18:00:03\t✔ preflight ok',
+'2026-07-30 18:00:04\t  provider: claude · model: CLI default · 12 turn(s) max',
+'2026-07-30 18:00:04\t  cost cap: 5 $ (MAX_COST — can be changed on the fly: echo N > harness/logs/MAX_COST)',
+'2026-07-30 18:04:00\t───────────── TURN 3 / 8 · 18:04:00 ─────────────',
+'2026-07-30 18:05:00\t✔ suite green (verified by the loop, not by the agent) — 41 s',
+'2026-07-30 18:05:01\tℹ status: 3/42 task(s) ticked, 277 test(s), 3 commit(s) this session, 7.21 $ spent · 912000 tokens',
+'2026-07-30 18:20:00\t⚠ tool-call cap reached — resuming session abc (1/2), context kept',
+'2026-07-30 18:30:00\t⚠ transient API error — this turn does NOT count; retrying in 30s',
+'2026-07-30 18:40:00\t✔ rescue committed: 0a35324 harness: rescued work from a cut-off turn',
+'2026-07-30 18:50:00\t❌ suite RED after this turn (1/2) — the next turn will have to fix it before any new task',
+// Le sujet de commit vient de l'agent : il ne doit ni repeindre la suite en
+// vert ni compter un rejeu d'API.
+'2026-07-30 18:51:00\t✔ commit: 1a2b3c4 T5: get the suite green, retry on transient API error',
 ].join('\n');
 const LL = T.parseLoopLog(log), SIG = T.loopSignals(LL.rows);
 chk('loop.log : session lue', /0730-1800/.test(LL.session), LL.session);
 // Le KPI « tour » affiche T3 / 8 : sans le plafond demandé, « T3 » ne dit pas
 // s'il reste un tour ou trente. Le second nombre de l'en-tête de tour le porte.
 chk('loop.log : plafond de tours lu', LL.cap === 8, LL.cap);
+chk('loop.log : tours prévus lus (bannière)', LL.planned === 12, LL.planned);
+chk('loop.log : plafond de dépense lu', LL.costCap === 5, LL.costCap);
+chk('SIG : un sujet de commit ne touche ni la suite ni les rejeux',
+    SIG.suite === false && SIG.retries === 1, [SIG.suite, SIG.retries]);
 chk('SIG : 2 garde-fous inactifs', SIG.guards.length === 2, SIG.guards.map(g=>g.k));
 chk('SIG : DISALLOWED = erreur',  SIG.guards[0] && SIG.guards[0].k === 'err', SIG.guards[0]);
 chk('SIG : suite ROUGE en dernier', SIG.suite === false, SIG.suite);
@@ -276,10 +295,10 @@ chk('SIG : 1 sauvetage',          SIG.rescues === 1, SIG.rescues);
 // abandon au plafond laisse du travail douteux commité — c'est un bandeau.
 const SIGA = T.loopSignals(T.parseLoopLog([
   '═══ session x ═══',
-  '2026-08-03 10:00:01\t⚠ EXAMEN de B08 : 4 retouche(s) — examen 1/3, retouches 4 ; le tour suivant les corrige (aucune nouvelle tâche)',
-  '2026-08-03 10:20:01\t✔ EXAMEN de B08 : CLEAN — 2 examen(s), retouches 4→0',
-  '2026-08-03 10:40:01\t⚠ EXAMEN de B09 ABANDONNÉ après 3 examens — retouches 2→2→2 ; le reste part dans BUGS.md, la campagne avance',
-  '2026-08-03 11:00:01\t⚠ examen indisponible pour ce tour — non bloquant, la campagne continue',
+  '2026-08-03 10:00:01\t⚠ REVIEW of B08: 4 fix(es) — review 1/3, fixes 4 · 0.09 $ · 40 s; the next turn fixes them (no new task)',
+  '2026-08-03 10:20:01\t✔ REVIEW of B08: CLEAN — 2 review(s), fixes 4→0 · 0.12 $ · 35 s',
+  '2026-08-03 10:40:01\t⚠ REVIEW of B09 ABANDONED after 3 reviews — fixes 2→2→2 · 0.30 $ · 90 s; the rest goes to BUGS.md, the campaign moves on',
+  '2026-08-03 11:00:01\t⚠ review unavailable for this turn (0.04 $, 12 s) — not blocking, the campaign goes on',
 ].join('\n')).rows);
 chk('SIG : 2 examens comptés', SIGA.audits === 2, SIGA.audits);
 chk('SIG : 1 examen a demandé une correction', SIGA.auditFixes === 1, SIGA.auditFixes);
@@ -287,16 +306,33 @@ chk('SIG : 1 abandon au plafond', SIGA.auditGiveUp === 1, SIGA.auditGiveUp);
 chk('SIG : 1 examen indisponible', SIGA.auditDown === 1, SIGA.auditDown);
 const SIGO = T.loopSignals(T.parseLoopLog([
   '═══ session x ═══',
-  '2026-08-03 10:00:00\t⚠ examen DÉSACTIVÉ (AUDIT=0) — un tour vert mais CREUX ne sera repéré par personne',
+  '2026-08-03 10:00:00\t⚠ review DISABLED (AUDIT=0) — a green but HOLLOW turn will be caught by no one before the human review',
 ].join('\n')).rows);
 chk('SIG : examen coupé signalé', SIGO.auditOff === true, SIGO.auditOff);
 const SIGF = T.loopSignals(T.parseLoopLog([
   '═══ session x ═══',
-  '2026-08-03 10:00:01\t⚠ FLAKE : suite rouge au run 1, verte au run 2 (tour 3)',
+  '2026-08-03 10:00:01\t⚠ FLAKE: suite red on run 1, green on run 2 (turn 3) — keep an eye on the health of the test suite',
 ].join('\n')).rows);
 chk('SIG : 1 flake', SIGF.flakes === 1, SIGF.flakes);
+const SIGG = T.loopSignals(T.parseLoopLog([
+  '═══ session x ═══',
+  '2026-08-03 09:00:01\tℹ neither timeout nor gtimeout — Bash watchdog active',
+  '2026-08-03 09:00:02\t⚠ python3 not found — traces kept raw (.jsonl), digest unavailable',
+  '2026-08-03 09:00:03\t⚠ 0 tests detected — "tests deleted" guardrail inactive (COLLECT_PATTERN=^test_)',
+  '2026-08-03 09:10:00\t⚠ red work tree left in place (1/2) — the next turn will try to pick it up',
+].join('\n')).rows);
+chk('SIG : 3 garde-fous inertes (timeout, python, 0 test)',
+    SIGG.guards.length === 3 && SIGG.guards.every(g => g.k === 'warn'), SIGG.guards);
+chk('SIG : chantier rouge laissé en place', SIGG.redLeft === 1, SIGG.redLeft);
+// « COMPLETE verified » est lu par le rendu, hors de la partie pure : on prend
+// son motif dans le source et on l'éprouve sur la phrase de loop.sh.
+const completeSrc = (body.match(/find\(r => (\/\^✔ COMPLETE[^\n]*?\/)\.test\(r\.msg\)\)/) || [])[1];
+const completeRe = completeSrc && Function('return ' + completeSrc)();
+chk('fin de campagne : COMPLETE vérifié reconnu, pas dans un sujet de commit',
+    !!completeRe && completeRe.test('✔ COMPLETE verified by the harness in 5 turn(s)')
+    && !completeRe.test('✔ commit: 1a2b3c4 T9: note COMPLETE verified in the docs'), completeSrc);
 chk('SIG : 1 reprise, 1 rejeu',   SIG.resumes === 1 && SIG.retries === 1, [SIG.resumes, SIG.retries]);
-chk("SIG : motif d'arrêt",        /suite ROUGE/.test(SIG.stop || ''), SIG.stop);
+chk("SIG : motif d'arrêt",        /suite RED/.test(SIG.stop || ''), SIG.stop);
 
 const v = [
   ['.NET',   'Passed!  - Failed: 0, Passed: 277, Skipped: 0', true,  '277'],
@@ -386,9 +422,9 @@ chk('budget : sous le plafond',  T.costTrack([{cost:1}], 10, 50).over === false,
 // Plafond inconnu : aucune ligne de limite plutôt qu'une ligne inventée.
 chk('budget : sans plafond, aucun dépassement', T.costTrack([{cost:9}], 3, 0).over === false, null);
 chk('budget : svg trace la limite quand elle est connue',
-    /plafond 15 \$/.test(T.costChartSvg(tk)), null);
+    /cap 15 \$/.test(T.costChartSvg(tk)), null);
 chk('budget : svg le dit quand elle ne l’est pas',
-    /plafond non annoncé/.test(T.costChartSvg(T.costTrack([{cost:1}], 3, 0))), null);
+    /cap not announced/.test(T.costChartSvg(T.costTrack([{cost:1}], 3, 0))), null);
 chk('budget : svg sans aucun tour ne casse pas',
     /<svg/.test(T.costChartSvg(T.costTrack([], 0, 0))), null);
 
@@ -432,7 +468,7 @@ for (const provider of ['claude', 'codex']){
   S.err = provider === 'codex' ? snapshot : '';
   S.live = provider === 'codex' ? [commandStart] : [{type:'assistant', message:{content:[{type:'tool_use', id:'c1', name:'Bash', input:{command:'run-tests'}}]}}];
   render();
-  chk(`rendu ${provider} : tâche ouverte et étape visible`, nodes.get('k-todo').textContent === '0/1' && nodes.get('flow-note').textContent.startsWith('1 étapes'), nodes.get('k-todo'));
+  chk(`rendu ${provider} : tâche ouverte et étape visible`, nodes.get('k-todo').textContent === '0/1' && nodes.get('flow-note').textContent.startsWith('1 step(s)'), nodes.get('k-todo'));
   S.todo = S.todo.replace('[ ]', '[x]');
   S.progress = '- [T16.1] tests : verts';
   S.live.push(provider === 'codex' ? {type:'turn.completed'} : {type:'result', is_error:false});

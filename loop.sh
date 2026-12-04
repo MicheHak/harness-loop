@@ -91,17 +91,17 @@ set -uo pipefail   # pas de `set -e` : `[ faux ] && cmd` ferait sortir en silenc
 case "${1:-}" in
   --help|-h)
     cat <<'HELP'
-Usage : loop.sh [--check | --reset | --rescue | --pause | --stop | --stop-now | --confirm-stopped | --archive-done | --init | --help]
-  --check         vérifier les prérequis sans lancer de modèle
-  --pause         finir le tour, vérifier et sauvegarder, puis quitter (code 0)
-  --stop          laisser l'agent finir, puis quitter SANS vérifier (code 130) ; --rescue sauve
-  --stop-now      interrompre l'agent immédiatement (code 130) ; --rescue sauve
-  --confirm-stopped  lever le marqueur d'arrêt non confirmé (code 18) une fois les PID éteints
-  --rescue        vérifier et sauver le travail orphelin sans modèle
-  --reset         remettre IN_PROGRESS puis lancer la campagne
-  --archive-done  archiver les lots finis entre deux sessions
-  --init          créer la campagne (arguments transmis à init.sh)
-Réglages dans project.sh : AGENT_PROVIDER, AGENT_BIN, COMMIT_MODE,
+Usage: loop.sh [--check | --reset | --rescue | --pause | --stop | --stop-now | --confirm-stopped | --archive-done | --init | --help]
+  --check         check the prerequisites without launching a model
+  --pause         finish the turn, verify and save, then exit (code 0)
+  --stop          let the agent finish, then exit WITHOUT verifying (code 130); --rescue saves the work
+  --stop-now      interrupt the agent immediately (code 130); --rescue saves the work
+  --confirm-stopped  clear the unconfirmed-stop marker (code 18) once the PIDs are gone
+  --rescue        verify and save orphaned work without a model
+  --reset         set status.txt back to IN_PROGRESS, then run the campaign
+  --archive-done  archive finished batches between two sessions
+  --init          create the campaign (arguments passed to init.sh)
+Settings in project.sh: AGENT_PROVIDER, AGENT_BIN, COMMIT_MODE,
 MAX_TURNS, MAX_TOKENS, MAX_COST, MAX_WALL_MINUTES, COLLAB_MODE,
 CODEX_GIT_SAFE_DIRECTORY.
 HELP
@@ -119,7 +119,7 @@ cd "$HERE/.." || exit 1
 # D'où ce branchement en tête, hors de la logique d'options plus bas.
 if [ "${1:-}" = "--init" ]; then
   shift
-  [ -f "$HERE/init.sh" ] || { echo "❌ $H/init.sh absent (copie incomplète du harness ?)" >&2; exit 1; }
+  [ -f "$HERE/init.sh" ] || { echo "❌ $H/init.sh missing (incomplete copy of the harness?)" >&2; exit 1; }
   exec bash "$HERE/init.sh" "$@"
 fi
 
@@ -128,8 +128,8 @@ fi
 # nomme aucun projet — c'est ce qui rend le harness copiable tel quel.
 # shellcheck source=harness/project.sh
 if [ ! -f "$H/project.sh" ]; then
-  echo "❌ $H/project.sh manquant : c'est lui qui décrit le projet hôte." >&2
-  echo "   Dépôt neuf ? lance « ./$H/init.sh » : il le génère avec une campagne vierge." >&2
+  echo "❌ $H/project.sh missing: it is the file that describes the host project." >&2
+  echo "   New repository? run \"./$H/init.sh\": it generates it with a blank campaign." >&2
   exit 1
 fi
 # Un project.sh mal formé ne DOIT pas passer inaperçu : `.` sur un fichier à la
@@ -139,7 +139,7 @@ fi
 # barrière. Mesuré le 30/07 : une apostrophe dans un `${var:-…}` multiligne
 # suffisait, et rien ne le disait.
 if ! bash -n "$H/project.sh" 2>/dev/null; then
-  echo "❌ $H/project.sh a une erreur de syntaxe — corrige-la avant tout lancement :" >&2
+  echo "❌ $H/project.sh has a syntax error — fix it before any run:" >&2
   bash -n "$H/project.sh" 2>&1 | sed 's/^/   /' >&2
   # Le message de bash désigne la FIN du fichier, jamais la ligne fautive : sur
   # un guillemet resté ouvert, il n'a plus rien à quoi se raccrocher. La cause
@@ -148,16 +148,16 @@ if ! bash -n "$H/project.sh" 2>/dev/null; then
   # de citation. Un nombre PAIR d'apostrophes passe, d'où un piège qui ne se
   # déclenche qu'en réécrivant le texte — après une campagne entière sans rien.
   if bash -n "$H/project.sh" 2>&1 | grep >/dev/null -e "EOF\|matching"; then
-    echo "   piste : une apostrophe SEULE dans un « \${VAR:-…} » suffit à produire cette erreur." >&2
-    echo "   écrire les textes libres (PROJECT_NOTES, FINISH_HINT) dans une affectation simple :" >&2
+    echo "   hint: a SINGLE apostrophe inside a \"\${VAR:-…}\" is enough to cause this error." >&2
+    echo "   write free text (PROJECT_NOTES, FINISH_HINT) in a plain assignment:" >&2
     echo "     if [ -z \"\${FINISH_HINT:-}\" ]; then" >&2
-    echo "       FINISH_HINT=\"… l'apostrophe y est libre …\"" >&2
+    echo "       FINISH_HINT=\"… an apostrophe is safe here …\"" >&2
     echo "     fi" >&2
   fi
   exit 1
 fi
 # shellcheck disable=SC1090
-. "$H/project.sh" || { echo "❌ $H/project.sh a échoué au chargement" >&2; exit 1; }
+. "$H/project.sh" || { echo "❌ $H/project.sh failed to load" >&2; exit 1; }
 
 # Les marqueurs BLOQUANTS : un examen qui a touché Git (17), un arrêt de
 # processus non confirmé (18). Ils interdisent tout ce qui relancerait,
@@ -166,11 +166,11 @@ case "${1:-}" in
   --check|--stop|--stop-now|--pause|--confirm-stopped) ;;
   *)
     if [ -f "$H/logs/review-integrity.block" ]; then
-      echo "❌ examen ayant modifié Git ou créé des fichiers : inspecter git status et $H/logs/review-integrity.block ; retirer ce marqueur après résolution manuelle" >&2
+      echo "❌ a review modified Git or created files: inspect git status and $H/logs/review-integrity.block; remove this marker once resolved by hand" >&2
       exit 17
     fi
     if [ -f "$H/logs/stop-unconfirmed" ]; then
-      echo "❌ arrêt de processus NON CONFIRMÉ : des processus d'un tour coupé peuvent encore écrire — inspecter $H/logs/stop-unconfirmed (PID), les arrêter, puis « ./$H/loop.sh --confirm-stopped » (ou retirer le marqueur à la main) avant --rescue ou toute relance" >&2
+      echo "❌ process stop NOT CONFIRMED: processes from a cut-off turn may still be writing — inspect $H/logs/stop-unconfirmed (PIDs), stop them, then \"./$H/loop.sh --confirm-stopped\" (or remove the marker by hand) before --rescue or any restart" >&2
       exit 18
     fi ;;
 esac
@@ -367,7 +367,7 @@ bounded_run() (
   bounded_cleanup() {
     trap - EXIT INT TERM
     [ -z "$timer" ] || stop_agent_tree "$timer" KILL || true
-    [ -z "$child" ] || stop_agent_tree "$child" KILL || stop_unconfirmed_mark "$child" "interruption de bounded_run : $*"
+    [ -z "$child" ] || stop_agent_tree "$child" KILL || stop_unconfirmed_mark "$child" "bounded_run interrupted: $*"
     rm -f "$marker"
   }
   trap bounded_cleanup EXIT
@@ -376,7 +376,7 @@ bounded_run() (
   (
     sleep "$seconds"
     printf timeout > "$marker"
-    stop_agent_tree "$child" KILL || { printf ' non-confirme' >> "$marker"; stop_unconfirmed_mark "$child" "délai de ${seconds}s dépassé : $*"; }
+    stop_agent_tree "$child" KILL || { printf ' non-confirme' >> "$marker"; stop_unconfirmed_mark "$child" "${seconds}s timeout exceeded: $*"; }
   ) & timer=$!
   # On n'attend pas un enfant qu'on n'a pas su arrêter : la borne annoncée se
   # tient (STOP_TIMEOUT près), le marqueur dit le reste, et l'appelant refuse
@@ -417,7 +417,7 @@ detect_provider() {
   esac
 }
 PROVIDER="$(detect_provider)" || {
-  echo "❌ AGENT_PROVIDER=$AGENT_PROVIDER inconnu (auto | claude | codex)" >&2
+  echo "❌ AGENT_PROVIDER=$AGENT_PROVIDER unknown (auto | claude | codex)" >&2
   exit 1
 }
 
@@ -429,7 +429,7 @@ case "$COLLAB_MODE" in
     case "$(printf '%s' "$REVIEW_PROVIDER" | tr '[:upper:]' '[:lower:]')" in
       other|auto|'') [ "$PROVIDER" = codex ] && REVIEW_PROVIDER_RESOLVED=claude || REVIEW_PROVIDER_RESOLVED=codex ;;
       *) REVIEW_PROVIDER_RESOLVED="$(detect_provider "$REVIEW_PROVIDER" "$REVIEW_AGENT_BIN")" || {
-           echo "❌ REVIEW_PROVIDER=$REVIEW_PROVIDER inconnu (other | claude | codex)" >&2; exit 1; } ;;
+           echo "❌ REVIEW_PROVIDER=$REVIEW_PROVIDER unknown (other | claude | codex)" >&2; exit 1; } ;;
     esac
     if [ -n "$REVIEW_AGENT_BIN" ]; then
       REVIEW_AGENT_BIN_RESOLVED="$REVIEW_AGENT_BIN"
@@ -438,17 +438,17 @@ case "$COLLAB_MODE" in
     else
       REVIEW_AGENT_BIN_RESOLVED="$CLAUDE_BIN"
     fi ;;
-  *) echo "❌ COLLAB_MODE=$COLLAB_MODE inconnu (solo | cross-review | dual-review)" >&2; exit 1 ;;
+  *) echo "❌ COLLAB_MODE=$COLLAB_MODE unknown (solo | cross-review | dual-review)" >&2; exit 1 ;;
 esac
 if [ "$COLLAB_MODE" != solo ] && [ "$REVIEW_PROVIDER_RESOLVED" = "$PROVIDER" ]; then
-  echo "❌ COLLAB_MODE=$COLLAB_MODE exige deux fournisseurs différents (principal=$PROVIDER, reviewer=$REVIEW_PROVIDER_RESOLVED)" >&2
+  echo "❌ COLLAB_MODE=$COLLAB_MODE requires two different providers (main=$PROVIDER, reviewer=$REVIEW_PROVIDER_RESOLVED)" >&2
   exit 1
 fi
 
 case "$COMMIT_MODE" in
   auto) [ "$PROVIDER" = codex ] && COMMIT_MODE=harness || COMMIT_MODE=agent ;;
   agent|harness) ;;
-  *) echo "COMMIT_MODE invalide (auto | agent | harness)" >&2; exit 1 ;;
+  *) echo "invalid COMMIT_MODE (auto | agent | harness)" >&2; exit 1 ;;
 esac
 
 # Les valeurs sont des tableaux Bash dans project.sh : aucun eval de valeur,
@@ -457,7 +457,7 @@ for args_name in CODEX_EXTRA_ARGS CODEX_REVIEW_EXTRA_ARGS CODEX_WRITABLE_DIRS CO
   if ! declare -p "$args_name" >/dev/null 2>&1; then eval "$args_name=()"; fi
   case "$(declare -p "$args_name")" in
     'declare -a '*) ;;
-    *) echo "$args_name doit être un tableau Bash dans project.sh, pas une chaîne shell" >&2; exit 1 ;;
+    *) echo "$args_name must be a Bash array in project.sh, not a shell string" >&2; exit 1 ;;
   esac
 done
 
@@ -483,7 +483,7 @@ provider_args() { # fournisseur rôle ; résultat dans PROVIDER_ARGS
       [ "$own" -eq 1 ] || PROVIDER_ARGS+=( -c 'shell_environment_policy.set={GIT_CONFIG_COUNT="1",GIT_CONFIG_KEY_0="safe.directory",GIT_CONFIG_VALUE_0="*"}' )
     fi
     for server in ${CODEX_DISABLED_MCP_SERVERS[@]+"${CODEX_DISABLED_MCP_SERVERS[@]}"}; do
-      case "$server" in ''|*[!A-Za-z0-9_-]*) echo "nom de serveur MCP invalide : $server" >&2; return 1 ;; esac
+      case "$server" in ''|*[!A-Za-z0-9_-]*) echo "invalid MCP server name: $server" >&2; return 1 ;; esac
       # ⚠ Clé TOML NUE, jamais entre guillemets. La ligne ci-dessus garantit
       # déjà un nom qui est une clé nue valide, donc les guillemets n'ajoutent
       # aucune sécurité — et ils CASSENT tout : le CLI les prend à la lettre,
@@ -501,7 +501,7 @@ provider_args() { # fournisseur rôle ; résultat dans PROVIDER_ARGS
       for server in ${CODEX_EXTRA_ARGS[@]+"${CODEX_EXTRA_ARGS[@]}"}; do
         case "$server" in
           -s|--sandbox|-C|--cd|--add-dir|-o|--output-last-message|--output-schema|--color|-p|--profile|--oss|--local-provider|--ignore-user-config|--ignore-rules|--approve-for-me)
-            echo "CODEX_EXTRA_ARGS : « $server » est refusé par « codex exec resume » (contrat 0.153.4) — le sandbox et le dossier sont fixés par le moteur ; passer la configuration par -c" >&2
+            echo "CODEX_EXTRA_ARGS: \"$server\" is rejected by \"codex exec resume\" (contract 0.153.4) — the sandbox and the directory are set by the engine; pass configuration through -c" >&2
             return 1 ;;
         esac
       done
@@ -568,7 +568,7 @@ agent_run_raw() { # rôle prompt jsonl stderr debug modèle session fournisseur 
   local -a run_timeout
   limit="$(effective_turn_timeout)" || return 1
   if [ "$limit" = 0 ]; then
-    : > "$out"; printf 'durée maximale de session atteinte avant appel modèle\n' > "$err"
+    : > "$out"; printf 'maximum session duration reached before the model call\n' > "$err"
     return 124
   fi
   run_timeout=(bounded_run "$limit")
@@ -780,14 +780,14 @@ stop_requested()  { [ -f "$H/.lock/stop" ]; }
 # la même panne, et le code 13 les couvrait toutes deux sans le dire.
 budget_exhausted() {
   if awk -v s="$SPENT" -v m="$MAX_COST" 'BEGIN{exit !(m>0 && s>=m)}'; then
-    BUDGET_STOP=10; BUDGET_REASON="plafond de coût atteint : ${SPENT} \$ ≥ ${MAX_COST} \$ (MAX_COST)"; return 0
+    BUDGET_STOP=10; BUDGET_REASON="cost cap reached: ${SPENT} \$ ≥ ${MAX_COST} \$ (MAX_COST)"; return 0
   fi
   if [ "$MAX_TOKENS" -gt 0 ] 2>/dev/null; then
     if [ "${TOKENS_MISSING:-0}" -eq 1 ]; then
-      BUDGET_STOP=13; BUDGET_REASON="MAX_TOKENS=$MAX_TOKENS demandé, mais un appel abouti n'a publié aucune mesure de jetons — plafond inerte, arrêt plutôt qu'un silence"; return 0
+      BUDGET_STOP=13; BUDGET_REASON="MAX_TOKENS=$MAX_TOKENS requested, but a completed call published no token measurement — the cap would be inert, stopping rather than staying silent"; return 0
     fi
     if [ "$TOKENS" -ge "$MAX_TOKENS" ]; then
-      BUDGET_STOP=13; BUDGET_REASON="plafond de jetons atteint : $TOKENS ≥ $MAX_TOKENS (MAX_TOKENS)"; return 0
+      BUDGET_STOP=13; BUDGET_REASON="token cap reached: $TOKENS ≥ $MAX_TOKENS (MAX_TOKENS)"; return 0
     fi
   fi
   return 1
@@ -811,7 +811,7 @@ account_tokens() {   # $1 = code de sortie, $2 = ligne HARNESS_RESULT, $3 = rôl
     TOKENS_MISSING=1
   else
     TOKENS_UNMEASURED=$((TOKENS_UNMEASURED + 1))
-    say "⚠ appel $3 sans mesure de jetons (code $1, ${subtype:-sans résultat}) — cumul incomplet : $TOKENS_UNMEASURED appel(s) non mesuré(s) cette session"
+    say "⚠ $3 call without token measurement (code $1, ${subtype:-no result}) — incomplete total: $TOKENS_UNMEASURED unmeasured call(s) this session"
   fi
 }
 # Moins d'UNE SECONDE de budget restant vaut budget ÉPUISÉ. Un appel modèle
@@ -839,11 +839,11 @@ control_sleep() {
 }
 pause_checkpoint() {
   if pause_requested; then
-    [ "${suite_red:-0}" -gt 0 ] && die "pause : suite rouge, travail conservé pour correction" 11
-    dirty && die "pause : travail non sauvegardé (vérification rouge ou refus de commit), arbre conservé pour reprise" 9
-    RUNTIME_PHASE=stopped; RUNTIME_ROLE=orchestration; RUNTIME_REASON="pause vérifiée et sauvegardée"
+    [ "${suite_red:-0}" -gt 0 ] && die "pause: test suite red, work kept for fixing" 11
+    dirty && die "pause: work not saved (red verification or commit refused), tree kept for resuming" 9
+    RUNTIME_PHASE=stopped; RUNTIME_ROLE=orchestration; RUNTIME_REASON="pause verified and saved"
     RUNTIME_CODE=0; RUNTIME_TERMINAL=1
-    say "✔ pause : tour vérifié, travail sauvegardé si vert, aucun nouveau tour"
+    say "✔ pause: turn verified, work saved if green, no new turn"
     exit 0
   fi
 }
@@ -854,14 +854,14 @@ stop_checkpoint() {   # $1 = identifiant de la tâche en cours, s'il est connu
   stop_requested || return 0
   local id="${1:-}" sha
   sha="$(git log -1 --format=%h 2>/dev/null || true)"
-  RUNTIME_PHASE=stopped; RUNTIME_ROLE=orchestration; RUNTIME_REASON="arrêt demandé (--stop)"
+  RUNTIME_PHASE=stopped; RUNTIME_ROLE=orchestration; RUNTIME_REASON="stop requested (--stop)"
   RUNTIME_PROVIDER="$PROVIDER"; RUNTIME_CODE=130; RUNTIME_TERMINAL=1; runtime_write
   # Le registre reste COMPLET. Sans cette ligne, `turns.tsv` n'a AUCUNE trace
   # d'un tour qui a pu tourner onze minutes et produire un commit — et plus rien
   # en aval ne peut s'appuyer sur « une ligne par tentative ». Vécu.
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "T${turn:-0}" "ARRET" "—" "rc=130" \
     "stop=avant-verification${id:+ task=$id} sha=${sha:-—} campaign_session=$SESSION" >> "$H/logs/turns.tsv"
-  say "⚠ arrêt demandé par --stop — la boucle s'arrête sans vérifier ce tour (« ./$H/loop.sh --rescue » sauve son travail éventuel)"
+  say "⚠ stop requested by --stop — the loop stops without verifying this turn (\"./$H/loop.sh --rescue\" saves any work it did)"
   # La dette INVISIBLE : si l'agent a coché sa case avant l'arrêt, la tâche
   # traverse les sessions comme si elle avait été vérifiée ET examinée, alors
   # qu'elle n'a reçu ni l'un ni l'autre — les deux garanties qui font la valeur
@@ -880,13 +880,13 @@ stop_checkpoint() {   # $1 = identifiant de la tâche en cours, s'il est connu
   # qui traverse les sessions sans un mot.
   if [ -n "$id" ] && ! dirty \
      && grep -qE "^[[:space:]]*-[[:space:]]*\[[xX]\].*\[$id\]" "$H/TODO.md" 2>/dev/null; then
-    printf 'task=%s\nsha=%s\nat=%s\n' "$id" "${sha:-inconnu}" "$(date '+%Y-%m-%d %H:%M:%S')" > "$H/logs/stop-unverified"
-    printf "\n- [ ] **Tâche %s cochée mais JAMAIS vérifiée** (arrêt --stop du %s) : la suite\n      n'a pas été rejouée et aucun examen n'a eu lieu sur ce tour. Relire \`%s\`\n      (\`git show %s\`) puis effacer \`%s/logs/stop-unverified\`, ou décocher %s dans\n      TODO.md pour que la boucle la rejoue.\n" \
+    printf 'task=%s\nsha=%s\nat=%s\n' "$id" "${sha:-unknown}" "$(date '+%Y-%m-%d %H:%M:%S')" > "$H/logs/stop-unverified"
+    printf "\n- [ ] **Task %s ticked but NEVER verified** (--stop on %s): the test suite\n      was not re-run and no review took place on this turn. Review \`%s\`\n      (\`git show %s\`) then delete \`%s/logs/stop-unverified\`, or untick %s in\n      TODO.md so that the loop re-runs it.\n" \
       "$id" "$(date '+%Y-%m-%d %H:%M:%S')" "${sha:-?}" "${sha:-?}" "$H" "$id" >> "$H/BUGS.md" \
       && git add "$H/BUGS.md" >/dev/null 2>&1 \
-      && git commit -q -m "$COMMIT_PREFIX: $id cochée sans vérification (arrêt --stop) — dette consignée" -- "$H/BUGS.md" >/dev/null 2>&1 \
-      || say "⚠ dette écrite dans $H/BUGS.md mais non commitée — la commiter à la main"
-    say "⚠ $id est cochée alors que son tour n'a été ni vérifié ni examiné — consigné dans $H/BUGS.md"
+      && git commit -q -m "$COMMIT_PREFIX: $id ticked without verification (--stop) — debt recorded" -- "$H/BUGS.md" >/dev/null 2>&1 \
+      || say "⚠ debt written to $H/BUGS.md but not committed — commit it by hand"
+    say "⚠ $id is ticked although its turn was neither verified nor reviewed — recorded in $H/BUGS.md"
   fi
   exit 130
 }
@@ -1012,7 +1012,7 @@ now() { date '+%H:%M:%S'; }
 harness_version() {
   local v=""
   [ -f "$HERE/VERSION" ] && v="$(head -1 "$HERE/VERSION" | tr -d '\r\n\t ')"
-  printf '%s' "${v:-inconnue (VERSION absent)}"
+  printf '%s' "${v:-unknown (VERSION missing)}"
 }
 
 # ── RÈGLE 3 : le moteur ne se corrige qu'à sa SOURCE ───────────────────────
@@ -1041,7 +1041,7 @@ engine_drift() {    # une ligne par fichier du moteur qui a divergé
     rel="${rel%$'\r'}"
     case "$want" in ''|\#*) continue ;; esac
     [ -n "$rel" ] || continue
-    if [ ! -f "$HERE/$rel" ]; then printf '%s(supprimé) ' "$rel"
+    if [ ! -f "$HERE/$rel" ]; then printf '%s(deleted) ' "$rel"
     elif [ "$(tr -d '\r' < "$HERE/$rel" | sha256 | cut -d' ' -f1)" != "$want" ]; then
       printf '%s ' "$rel"
     fi
@@ -1049,13 +1049,13 @@ engine_drift() {    # une ligne par fichier du moteur qui a divergé
   return 0
 }
 say_engine_drift() {   # $1 = liste des fichiers, $2 = contexte
-  say "⚠⚠ LE MOTEUR DU HARNESS A ÉTÉ MODIFIÉ ($2) : $1"
-  say "   Cette installation est une COPIE. Corrigé ici, le changement sera PERDU"
-  say "   au prochain portage et divergera en silence des autres projets."
-  say "   → porter la correction à la SOURCE : $(engine_origin source)"
+  say "⚠⚠ THE HARNESS ENGINE HAS BEEN MODIFIED ($2): $1"
+  say "   This installation is a COPY. If it is fixed here, the change will be LOST"
+  say "   at the next redeploy and will silently drift from the other projects."
+  say "   → port the fix to the SOURCE: $(engine_origin source)"
   local rem; rem="$(engine_origin remote)"
   [ -n "$rem" ] && say "     ($rem)"
-  say "     y rejouer ./lint.sh && ./selftest.sh, puis redéployer :"
+  say "     re-run ./lint.sh && ./selftest.sh there, then redeploy:"
   say "       bash <source>/init.sh --export \"\$PWD/$H\""
 }
 
@@ -1102,7 +1102,7 @@ tests_pass()  {   # $1 = étiquette du run, pour le journal de vérification
   attest="$H/logs/verify-attest.$$"
   rm -f "$attest"
   {
-    printf '\n═══ %s · %s ═══\n' "$(date '+%Y-%m-%d %H:%M:%S')" "${1:-vérification}"
+    printf '\n═══ %s · %s ═══\n' "$(date '+%Y-%m-%d %H:%M:%S')" "${1:-verification}"
     export HARNESS_VERIFY_ATTEST="$attest"
     bounded_run "$VERIFY_TIMEOUT" bash -c "$(verify_script "$TEST_CMD")"
   } >> "$VERIFY_LOG" 2>&1
@@ -1111,8 +1111,8 @@ tests_pass()  {   # $1 = étiquette du run, pour le journal de vérification
   rm -f "$attest"
   [ "$rc" -eq 0 ] || return "$rc"
   if [ "$got" != 0 ]; then
-    printf '⚠ le shell de vérification a rendu 0 sans attester sa fin (%s) — interrompu de l'"'"'extérieur ? vert REFUSÉ\n' "${got:-aucune attestation}" >> "$VERIFY_LOG"
-    say "⚠ vérification rendue 0 SANS attestation de fin ($1) — shell interrompu de l'extérieur, ou TEST_CMD qui fait « exec » / remplace le trap EXIT ? le vert est refusé"
+    printf '⚠ the verification shell returned 0 without attesting its end (%s) — interrupted from outside? green REFUSED\n' "${got:-no attestation}" >> "$VERIFY_LOG"
+    say "⚠ verification returned 0 WITHOUT an end attestation ($1) — shell interrupted from outside, or a TEST_CMD that runs \"exec\" / replaces the EXIT trap? the green is refused"
     return 1
   fi
   return 0
@@ -1134,9 +1134,9 @@ verify_suite() {   # $1 = contexte (tour N, sauvetage, complete)
   local n="${VERIFY_RETRIES:-1}" i=1 t0 t_all verdict=rouge
   # Non entier (`1+1`) : `[ -gt ]` échouait sans jamais sortir de la boucle. `????*`
   # écarte aussi ce qui déborderait `10#` ; `10#` lit `08` en décimal, pas en octal.
-  case "$n" in ''|*[!0-9]*|????*) say "⚠ VERIFY_RETRIES=« $n » n'est pas un entier de 0 à 999 : aucun rejeu"; n=0 ;; esac
+  case "$n" in ''|*[!0-9]*|????*) say "⚠ VERIFY_RETRIES=\"$n\" is not an integer from 0 to 999: no re-run"; n=0 ;; esac
   n=$((10#$n))
-  say "… vérification ($1) — rejeu(x) intégral(aux) si rouge : $n"
+  say "… verification ($1) — full re-run(s) if red: $n"
   t_all="$(date +%s)"
   while :; do
     t0="$(date +%s)"
@@ -1144,23 +1144,23 @@ verify_suite() {   # $1 = contexte (tour N, sauvetage, complete)
       verdict=vert
       if [ "$i" -gt 1 ]; then
         verdict=flake
-        say "⚠ FLAKE : suite rouge au run $((i-1)), verte au run $i ($1) — santé de la suite à surveiller"
-        [ -d "$H/logs" ] && printf '%s\tT%s\tFLAKE\trouge au run %s, verte au run %s (%s)\n' \
+        say "⚠ FLAKE: suite red on run $((i-1)), green on run $i ($1) — keep an eye on the health of the test suite"
+        [ -d "$H/logs" ] && printf '%s\tT%s\tFLAKE\tred on run %s, green on run %s (%s)\n' \
           "$(date '+%Y-%m-%d %H:%M:%S')" "${turn:-0}" "$((i-1))" "$i" "$1" >> "$H/logs/turns.tsv"
       fi
       break
     fi
     [ "$i" -gt "$n" ] && break
-    say "⚠ suite rouge (run $i, $(( $(date +%s) - t0 )) s) — rejeux restants : $((n - i + 1)), rejeu $i/$n lancé : un flake ne survit pas à deux runs"
-    [ "$i" -eq 1 ] && say "   suite longue ou échec reproductible ? VERIFY_RETRIES=0 (project.sh) évite ce rejeu intégral — journal : $VERIFY_LOG"
+    say "⚠ suite red (run $i, $(( $(date +%s) - t0 )) s) — re-runs left: $((n - i + 1)), re-run $i/$n started: a flake does not survive two runs"
+    [ "$i" -eq 1 ] && say "   long suite or reproducible failure? VERIFY_RETRIES=0 (project.sh) skips this full re-run — log: $VERIFY_LOG"
     i=$((i + 1))
   done
   t0=$(( $(date +%s) - t0 )); t_all=$(( $(date +%s) - t_all ))
-  VERIFY_DUR="$t0 s"; [ "$i" -gt 1 ] && VERIFY_DUR="$VERIFY_DUR, $t_all s en $i runs"
+  VERIFY_DUR="$t0 s"; [ "$i" -gt 1 ] && VERIFY_DUR="$VERIFY_DUR, $t_all s in $i runs"
   [ -d "$H/logs" ] && printf '%s\tT%s\tVERIFY\tduree=%ss verdict=%s runs=%s contexte=%s\n' \
     "$(date '+%Y-%m-%d %H:%M:%S')" "${turn:-0}" "$t_all" "$verdict" "$i" "$(printf '%s' "$1" | tr ' ' '-')" >> "$H/logs/turns.tsv"
   [ "$verdict" = rouge ] || return 0
-  say "   sortie de la suite (run $i rouge en $t0 s, aucun rejeu restant) : $VERIFY_LOG"
+  say "   test suite output (run $i red in $t0 s, no re-run left): $VERIFY_LOG"
   return 1
 }
 head_sha()    { git rev-parse HEAD 2>/dev/null || echo none; }
@@ -1206,15 +1206,15 @@ ctx_bytes() { local f t=0
 # Les deux plus lourds, pour que l'avertissement dise OÙ résumer.
 ctx_top() { local f
   while IFS= read -r f; do printf '%s %s\n' "$(wc -c < "$f")" "$f"; done < <(ctx_files | sort -u) \
-    | sort -rn | head -2 | awk '{printf "%s%s %d Ko", s, $2, int($1/1024); s=", "}'; }
+    | sort -rn | head -2 | awk '{printf "%s%s %d KB", s, $2, int($1/1024); s=", "}'; }
 context_check() { # prompt effectivement envoyé ; reviewer sans campagne injectée
   local bytes
   [ "$CONTEXT_BUDGET" -gt 0 ] 2>/dev/null || return 0
   if [ "${2:-execution}" = audit ]; then bytes="$(wc -c < "$1")"
   else bytes="$(ctx_bytes "$1")"; fi
   if [ "$bytes" -gt "$CONTEXT_BUDGET" ]; then
-    say "⚠ contexte préparé : $bytes octets > $CONTEXT_BUDGET ($1)"
-    [ "$CONTEXT_POLICY" != fail ] || die "contexte obligatoire hors budget après préparation de la consigne" 16
+    say "⚠ prepared context: $bytes bytes > $CONTEXT_BUDGET ($1)"
+    [ "$CONTEXT_POLICY" != fail ] || die "mandatory context over budget after preparing the instructions" 16
   fi
   return 0
 }
@@ -1245,7 +1245,7 @@ test_count() {
 check_boms() {
   local f
   for f in ${BOM_FILES[@]+"${BOM_FILES[@]}"}; do
-    bom_ok "$f" || die "BOM UTF-8 perdu sur $f — piège documenté, restaurer avant tout commit" 8
+    bom_ok "$f" || die "UTF-8 BOM lost on $f — documented trap, restore it before any commit" 8
   done
 }
 
@@ -1286,7 +1286,7 @@ untick_rescued() {
   if [ "${n:-0}" -gt 0 ]; then
     mv "$H/logs/todo.part" "$H/TODO.md"
     ids="$(grep -oE '\[[A-Za-z]{1,3}[0-9]+[A-Za-z0-9.-]*\]' "$H/logs/todo.unticked" | tr -d '[]' | tr '\n' ' ')"
-    printf '%s' "${ids:-$n case(s) }"
+    printf '%s' "${ids:-$n task(s) }"
   fi
   rm -f "$H/logs/todo.head" "$H/logs/todo.part" "$H/logs/todo.unticked"
   return 0
@@ -1301,7 +1301,7 @@ rescue() {   # $1 = étiquette pour le message de commit
   local unticked="" rescue_id="rescue-$(date '+%Y%m%d%H%M%S')-$$"
   RESCUE_COMMITTED=0
   dirty || return 0
-  say "⚠ arbre de travail sale (tour coupé ?) — contenu :"
+  say "⚠ dirty work tree (turn cut off?) — contents:"
   git status --porcelain
   # Un fichier de TEST supprimé ⇒ jamais de commit automatique : ce serait
   # cimenter une triche. Les chemins de test sont ceux de `TEST_PATHS_RE`
@@ -1309,11 +1309,11 @@ rescue() {   # $1 = étiquette pour le message de commit
   # MUET sur tout projet dont les tests ne vivent pas dans un `Tests/` à la
   # racine avec une majuscule (soit à peu près tous, hors .NET).
   if git status --porcelain | grep -E '^(D |.D)' | cut -c4- | grep >/dev/null -E -e "$TEST_PATHS_RE"; then
-    say "❌ un fichier de test a été supprimé : pas de sauvetage automatique"
+    say "❌ a test file was deleted: no automatic rescue"
     return 1
   fi
-  say "… tests avant sauvetage (une passe complète de TEST_CMD, + VERIFY_RETRIES=${VERIFY_RETRIES:-1} rejeu(x) intégral(aux) si rouge)"
-  if verify_suite "sauvetage"; then
+  say "… tests before rescue (one full TEST_CMD pass, + VERIFY_RETRIES=${VERIFY_RETRIES:-1} full re-run(s) if red)"
+  if verify_suite "rescue"; then
     # La vérification a pu NETTOYER l'arbre : un TEST_CMD qui compile régénère
     # des sorties de build suivies par git, à l'identique du commit. Il n'y a
     # alors plus rien à sauver — et `git commit` sur « nothing to commit » était
@@ -1321,22 +1321,22 @@ rescue() {   # $1 = étiquette pour le message de commit
     # compteur `dirty_red` armé sur un arbre PROPRE, à un faux positif de
     # l'arrêt en code 9 (issue #19).
     if ! dirty; then
-      say "✔ l'arbre s'est nettoyé pendant la vérification (sorties de build régénérées à l'identique) — rien à sauver"
+      say "✔ the tree cleaned itself during verification (build outputs regenerated identically) — nothing to rescue"
       return 0
     fi
     unticked="$(untick_rescued)"
-    [ -n "$unticked" ] && say "⚠ case(s) cochée(s) par le tour coupé, DÉCOCHÉE(S) par la boucle : $unticked— le tour suivant vérifie sur pièces et coche"
+    [ -n "$unticked" ] && say "⚠ task(s) ticked by the cut-off turn, UNTICKED by the loop: $unticked— the next turn checks the evidence and ticks them again"
     # « prefix: texte », SANS espace avant les deux-points : un hook commit-msg
     # conventional-commits (`type(scope): desc`) rejette « prefix : texte » —
     # mesuré le 01/08 : 3 sauvetages refusés par le dépôt hôte, travail perdu
     # jusqu'au contournement. Le préfixe lui-même vient de project.sh et doit
     # rester compatible avec les hooks du dépôt (ex. `chore(outil): harness`).
     if [ "$RESCUE_LOG_MODE" = single ]; then
-      printf '\n- [ ] **Relire le sauvetage `%s`** (%s) : tests verts, tâche non relue. Retrouver le commit par `git log --grep=%s`. %s\n' "$rescue_id" "$1" "$rescue_id" "$unticked" >> "$H/BUGS.md"
+      printf '\n- [ ] **Review the rescue `%s`** (%s): tests green, task not reviewed. Find the commit with `git log --grep=%s`. %s\n' "$rescue_id" "$1" "$rescue_id" "$unticked" >> "$H/BUGS.md"
     fi
-    if git add -A && git commit -q -m "$COMMIT_PREFIX: sauvetage du travail d'un tour coupé ($1) — tests verts, commit fait PAR le harness, à relire [$rescue_id]"; then
+    if git add -A && git commit -q -m "$COMMIT_PREFIX: rescued work from a cut-off turn ($1) — tests green, committed BY the harness, needs review [$rescue_id]"; then
       RESCUE_COMMITTED=1
-      say "✔ sauvetage commité : $(git log -1 --oneline)"
+      say "✔ rescue committed: $(git log -1 --oneline)"
       [ "$RESCUE_LOG_MODE" = single ] && return 0
       # Le harness a vérifié que les tests passent, PAS que la tâche est bien
       # faite : la case peut être cochée à tort. La dette de relecture s'inscrit
@@ -1345,23 +1345,23 @@ rescue() {   # $1 = étiquette pour le message de commit
       # change son sha, donc celui qu'on vient d'inscrire dans BUGS.md désigne
       # un commit ORPHELIN, visible par `git show` mais absent de `git log`.
       # Constaté le 30/07 : la dette pointait sur `0a35324`, introuvable.
-      printf '\n- [ ] **Relire le commit de sauvetage `%s`** (%s) : commité par la\n      boucle, tests verts mais tâche non relue — vérifier sur pièces que le\n      travail est réellement fini.%s\n' \
+      printf '\n- [ ] **Review the rescue commit `%s`** (%s): committed by the\n      loop, tests green but task not reviewed — check against the evidence\n      that the work is really finished.%s\n' \
         "$(git rev-parse --short HEAD)" "$1" \
-        "${unticked:+ Case(s) DÉCOCHÉE(S) par la boucle : ${unticked}— le tour suivant les vérifie et les coche.}" >> "$H/BUGS.md"
-      git add "$H/BUGS.md" && git commit -q -m "$COMMIT_PREFIX: dette de relecture du sauvetage $(git rev-parse --short HEAD)"
+        "${unticked:+ Task(s) UNTICKED by the loop: ${unticked}— the next turn checks and ticks them.}" >> "$H/BUGS.md"
+      git add "$H/BUGS.md" && git commit -q -m "$COMMIT_PREFIX: review debt for rescue $(git rev-parse --short HEAD)"
       return 0
     fi
     # Rien de sale au moment du commit : ce n'est pas un refus, c'est un
     # arbre redevenu propre entre-temps. Un vrai refus (hook, index verrouillé,
     # ACL) laisse l'arbre sale — c'est lui seul qui arme le compteur.
     if ! dirty; then
-      say "✔ plus rien à commiter au moment du sauvetage — l'arbre est propre"
+      say "✔ nothing left to commit at rescue time — the tree is clean"
       return 0
     fi
-    say "❌ le commit de sauvetage a été REFUSÉ par git (hook, index verrouillé, droits ?) — l'arbre reste sale"
+    say "❌ the rescue commit was REFUSED by git (hook, locked index, permissions?) — the tree stays dirty"
     return 1
   fi
-  say "❌ tests ROUGES : rien n'est commité, l'arbre est laissé tel quel"
+  say "❌ tests RED: nothing is committed, the tree is left as it is"
   return 1
 }
 
@@ -1372,23 +1372,23 @@ git_write_preflight() {
   for dir in "$gitdir" "$common" "$common/objects" "$common/refs"; do
     [ -d "$dir" ] || continue
     probe="$(mktemp "$dir/harness-write-check.XXXXXX" 2>/dev/null)" || \
-      die "Git non inscriptible par le processus parent : $dir (worktree/ACL). Aucun agent lancé." 15
-    rm -f "$probe" || die "impossible de retirer la sonde Git $probe" 15
+      die "Git not writable by the parent process: $dir (worktree/ACL). No agent launched." 15
+    rm -f "$probe" || die "cannot remove the Git probe $probe" 15
   done
 }
 
 commit_verified_turn() {
   if git status --porcelain | grep -E '^(D |.D)' | cut -c4- | grep >/dev/null -E -e "$TEST_PATHS_RE"; then
-    die "un fichier de test a été supprimé : pas de commit parent" 3
+    die "a test file was deleted: no parent commit" 3
   fi
-  git add -A && git commit -q -m "$COMMIT_PREFIX: tâche ${task_id:-sans-identifiant} vérifiée par le harness" || \
-    die "commit parent impossible après vérification (Git/ACL/hooks) ; travail conservé" 15
-  say "✔ commit parent vérifié : $(git log -1 --oneline)"
+  git add -A && git commit -q -m "$COMMIT_PREFIX: task ${task_id:-without-id} verified by the harness" || \
+    die "harness commit failed after verification (Git/ACL/hooks); work kept" 15
+  say "✔ commit by the harness after verification: $(git log -1 --oneline)"
 }
 
 # Signal de relecture « code livré sans test », avec le SHA réellement livré.
 note_sans_test() {
-  say "⚠ tour commité SANS nouveau test ($TESTS inchangés) — à relire : $(git log -1 --oneline)"
+  say "⚠ turn committed WITHOUT a new test ($TESTS unchanged) — to review: $(git log -1 --oneline)"
   printf '%s\tT%s\tSANS-TEST\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "$(git log -1 --oneline)" >> "$H/logs/turns.tsv"
 }
 
@@ -1415,15 +1415,15 @@ reprise_guard() {
     # Statut autre que `??` : un fichier gelé pas encore commité (campagne toute
     # neuve, avant son premier commit) n'est pas une réécriture.
     if git status --porcelain -- "$f" 2>/dev/null | grep >/dev/null -e '^[^?]'; then
-      die "chantier ouvert sur le fichier GELÉ $f (tour coupé ?) — il ne se sauve pas : « git checkout -- $f », ou commit délibéré, puis relancer" 2
+      die "uncommitted changes to the FROZEN file $f (turn cut off?) — they are not rescued: \"git checkout -- $f\", or a deliberate commit, then restart" 2
     fi
   done
   if git status --porcelain | grep -E '^(D |.D)' | cut -c4- | grep >/dev/null -E -e "$TEST_PATHS_RE"; then
-    die "chantier ouvert avec un fichier de TEST supprimé — il ne se sauve pas et n'entre pas dans la base : « git checkout -- <fichier> », puis relancer" 3
+    die "uncommitted changes with a deleted TEST file — they are not rescued and do not enter the baseline: \"git checkout -- <file>\", then restart" 3
   fi
   if git status --porcelain -- "$H/TODO.md" 2>/dev/null | grep >/dev/null -e '^[^?]'; then
     n0="$(git show "HEAD:$H/TODO.md" 2>/dev/null | grep -cE '^[[:space:]]*-[[:space:]]*\[[ xX]\]' || true)"
-    [ "$(todo_count)" -lt "${n0:-0}" ] && die "chantier ouvert avec des tâches EFFACÉES de $H/TODO.md ($n0 → $(todo_count)) — « git checkout -- $H/TODO.md », puis relancer" 4
+    [ "$(todo_count)" -lt "${n0:-0}" ] && die "uncommitted changes with tasks DELETED from $H/TODO.md ($n0 → $(todo_count)) — \"git checkout -- $H/TODO.md\", then restart" 4
   fi
   return 0
 }
@@ -1435,10 +1435,10 @@ reprise_guard() {
 # branche du démarrage est comparée en tête de chaque tour et au retour de
 # l'agent, AVANT toute vérification ou commit. La règle d'usage qu'aucun code ne
 # remplace : un `git worktree` par campagne, chacun sa branche.
-cur_branch() { git symbolic-ref -q --short HEAD 2>/dev/null || echo "(détaché)"; }
+cur_branch() { git symbolic-ref -q --short HEAD 2>/dev/null || echo "(detached)"; }
 branch_guard() {   # $1 = moment
   local b; b="$(cur_branch)"
-  [ "$b" = "$BRANCH0" ] || die "la branche a changé sous la boucle ($1) : « $BRANCH0 » → « $b ». Une autre session travaille dans ce répertoire ? Un worktree par campagne (git worktree add …). La boucle n'a rien commité sur « $b »" 12
+  [ "$b" = "$BRANCH0" ] || die "the branch changed under the loop ($1): \"$BRANCH0\" → \"$b\". Another session working in this directory? One worktree per campaign (git worktree add …). The loop committed nothing on \"$b\"" 12
 }
 
 # Le verrou (`mkdir`, l'opération atomique portable — il le reste) porte QUI le
@@ -1463,11 +1463,11 @@ lock_alive() {
 }
 lock_describe() {
   local p; p="$(lock_info pid)"
-  if [ -z "$p" ]; then printf 'verrou sans PID (moteur < 1.9.0, ou verrou posé à la main)'; return 0; fi
+  if [ -z "$p" ]; then printf 'lock without a PID (engine < 1.9.0, or lock set by hand)'; return 0; fi
   lock_alive; case $? in
-    0) printf 'boucle VIVANTE : PID %s, depuis %s, branche « %s »' "$p" "$(lock_info depuis)" "$(lock_info branche)" ;;
-    2) printf 'boucle VIVANTE mais hors de portée de ce shell : PID Windows %s (taskkill //PID %s), depuis %s' "$(lock_info winpid)" "$(lock_info winpid)" "$(lock_info depuis)" ;;
-    *) printf 'verrou ORPHELIN : PID %s introuvable (session %s, depuis %s)' "$p" "$(lock_info session)" "$(lock_info depuis)" ;;
+    0) printf 'loop ALIVE: PID %s, since %s, branch "%s"' "$p" "$(lock_info depuis)" "$(lock_info branche)" ;;
+    2) printf 'loop ALIVE but out of reach of this shell: Windows PID %s (taskkill //PID %s), since %s' "$(lock_info winpid)" "$(lock_info winpid)" "$(lock_info depuis)" ;;
+    *) printf 'ORPHANED lock: PID %s not found (session %s, since %s)' "$p" "$(lock_info session)" "$(lock_info depuis)" ;;
   esac
   return 0
 }
@@ -1493,12 +1493,12 @@ seal_check() {
     old_files="$(sed -n 's/^fichiers=//p' "$seal" | head -1 | tr -d '\r')"
     [ "$old_sha" = "$PROT" ] && return 0
     if [ "$old_camp" = "$camp" ] && [ "$old_files" = "$files" ]; then
-      die "objectif GELÉ modifié ENTRE deux sessions ($files), scellé le $(sed -n 's/^depuis=//p' "$seal" | head -1 | tr -d '\r') — restaurer (git log -- <fichier>), ou si le changement est voulu : « rm $H/logs/gel.sha » pour re-sceller" 2
+      die "FROZEN objective modified BETWEEN two sessions ($files), sealed on $(sed -n 's/^depuis=//p' "$seal" | head -1 | tr -d '\r') — restore it (git log -- <file>), or if the change is intended: \"rm $H/logs/gel.sha\" to re-seal" 2
     fi
-    if [ "$old_camp" != "$camp" ]; then say "ℹ objectif re-scellé : nouvelle campagne « $camp »"
-    else say "ℹ objectif re-scellé : PROTECTED_FILES a changé ($files)"; fi
+    if [ "$old_camp" != "$camp" ]; then say "ℹ objective re-sealed: new campaign \"$camp\""
+    else say "ℹ objective re-sealed: PROTECTED_FILES changed ($files)"; fi
   else
-    say "ℹ objectif gelé scellé ($files) — vérifié à chaque session ($seal)"
+    say "ℹ frozen objective sealed ($files) — checked at every session ($seal)"
   fi
   printf 'sha=%s\ncampagne=%s\nfichiers=%s\ndepuis=%s\n' "$PROT" "$camp" "$files" "$(date '+%Y-%m-%d %H:%M:%S')" > "$seal"
   return 0
@@ -1525,22 +1525,22 @@ seal_ntests() {   # $1 = compte mesuré
   # l'auteur : on CRIE, et on dit quoi faire.
   if ! grep -q "$ph" "$H/SPEC.md" 2>/dev/null; then
     grep -q 'à mesurer' "$H/SPEC.md" 2>/dev/null || return 0
-    say "⚠ $H/SPEC.md porte « à mesurer » mais le repère est coupé sur deux lignes — il ne peut pas être scellé automatiquement ($1 test(s) mesurés)"
-    say "  le remettre sur UNE ligne sous la forme « à mesurer (\`./$H/loop.sh --check\`) » puis rejouer « ./$H/loop.sh --check », ou y écrire $1 à la main"
-    say "  sans ça, le critère « le compte de tests ne baisse jamais » n'a plus de plancher"
+    say "⚠ $H/SPEC.md contains \"à mesurer\" but the marker is split over two lines — it cannot be sealed automatically ($1 test(s) measured)"
+    say "  put it back on ONE line as \"à mesurer (\`./$H/loop.sh --check\`)\" then re-run \"./$H/loop.sh --check\", or write $1 there by hand"
+    say "  without it, the criterion \"the test count never decreases\" has no floor"
     return 0
   fi
   if [ "${CHECK_ONLY:-0}" -ne 1 ] || [ -s "$H/logs/gel.sha" ]; then
-    say "⚠ $H/SPEC.md porte encore « à mesurer » pour le compte de tests de départ ($1 mesurés) — « ./$H/loop.sh --check » le scelle avant la première session$( [ -s "$H/logs/gel.sha" ] && printf ' ; ici, objectif déjà scellé : à la main')"
+    say "⚠ $H/SPEC.md still contains \"à mesurer\" for the starting test count ($1 measured) — \"./$H/loop.sh --check\" seals it before the first session$( [ -s "$H/logs/gel.sha" ] && printf '; the objective is already sealed here, so write it by hand')"
     return 0
   fi
   st="$(git status --porcelain -- "$H/SPEC.md" 2>/dev/null)"
   sed "s|$ph|$1|" "$H/SPEC.md" > "$H/SPEC.md.part" && mv "$H/SPEC.md.part" "$H/SPEC.md" || { rm -f "$H/SPEC.md.part"; return 0; }
   if [ -z "$st" ] && git add "$H/SPEC.md" >/dev/null 2>&1 \
-     && git commit -q -m "$COMMIT_PREFIX: compte de tests de départ scellé dans SPEC.md ($1)" -- "$H/SPEC.md" >/dev/null 2>&1; then
-    say "✔ compte de départ scellé dans $H/SPEC.md : $1 test(s) — commité"
+     && git commit -q -m "$COMMIT_PREFIX: starting test count sealed in SPEC.md ($1)" -- "$H/SPEC.md" >/dev/null 2>&1; then
+    say "✔ starting count sealed in $H/SPEC.md: $1 test(s) — committed"
   else
-    say "✔ compte de départ scellé dans $H/SPEC.md : $1 test(s) — à COMMITER avec la campagne avant de lancer"
+    say "✔ starting count sealed in $H/SPEC.md: $1 test(s) — COMMIT it with the campaign before launching"
   fi
   return 0
 }
@@ -1566,7 +1566,7 @@ hot_settings() {
     esac
     case "$f:$v" in
       *:|*:*[!0-9.]*|MAX_TURNS:*.*|MAX_TOKENS:*.*|*:.|*:*.*.*)
-        say "⚠ $H/logs/$f illisible (« $v ») — ignoré, $f reste à $cur"; continue ;;
+        say "⚠ $H/logs/$f unreadable (\"$v\") — ignored, $f stays at $cur"; continue ;;
     esac
     [ "$v" = "$cur" ] && continue
     next_cost="$MAX_COST"; next_tokens="$MAX_TOKENS"; next_wall="$MAX_WALL_MINUTES"
@@ -1576,14 +1576,14 @@ hot_settings() {
       MAX_WALL_MINUTES) next_wall="$v" ;;
     esac
     if [ "$ALLOW_UNLIMITED" != 1 ] && ! awk -v c="$next_cost" -v t="$next_tokens" -v w="$next_wall" 'BEGIN{exit !(c>0 || t>0 || w>0)}'; then
-      say "⚠ $f=$v ignoré : supprimer le dernier plafond exige ALLOW_UNLIMITED=1"
+      say "⚠ $f=$v ignored: removing the last cap requires ALLOW_UNLIMITED=1"
       continue
     fi
     case "$f" in
-      MAX_COST) MAX_COST="$v"; say "⚙ MAX_COST modifié à chaud : $cur → $v \$ (consigne consommée)" ;;
-      MAX_TOKENS) MAX_TOKENS="$v"; say "⚙ MAX_TOKENS modifié à chaud : $cur → $v jetons (consigne consommée)" ;;
-      MAX_WALL_MINUTES) MAX_WALL_MINUTES="$v"; say "⚙ MAX_WALL_MINUTES modifié à chaud : $cur → $v min (consigne consommée)" ;;
-      *) MAX_TURNS="$v"; say "⚙ MAX_TURNS modifié à chaud : $cur → $v (consigne consommée)" ;;
+      MAX_COST) MAX_COST="$v"; say "⚙ MAX_COST changed on the fly: $cur → $v \$ (request consumed)" ;;
+      MAX_TOKENS) MAX_TOKENS="$v"; say "⚙ MAX_TOKENS changed on the fly: $cur → $v tokens (request consumed)" ;;
+      MAX_WALL_MINUTES) MAX_WALL_MINUTES="$v"; say "⚙ MAX_WALL_MINUTES changed on the fly: $cur → $v min (request consumed)" ;;
+      *) MAX_TURNS="$v"; say "⚙ MAX_TURNS changed on the fly: $cur → $v (request consumed)" ;;
     esac
     runtime_write
   done
@@ -1732,7 +1732,7 @@ run_audit_one() { # sha fournisseur binaire suffixe
   review_model="$(review_model_for "$review_provider")"
   abase="$H/logs/audit-$turn-$SESSION${suffix:+-$suffix}"
   audit_state=indisponible; audit_n=0; audit_cost=0; audit_base="$abase"
-  budget_exhausted && { say "⚠ examen non lancé : $BUDGET_REASON"; return 0; }
+  budget_exhausted && { say "⚠ review not started: $BUDGET_REASON"; return 0; }
   # Journal de bord et décisions EXCLUS du diff : le hunk « … — tests verts » de
   # PROGRESS.md est l'auto-évaluation du rédacteur, et c'est précisément ce que
   # « ni journal, ni décisions » voulait tenir hors du regard de l'examinateur.
@@ -1740,8 +1740,8 @@ run_audit_one() { # sha fournisseur binaire suffixe
   build_audit_prompt "$abase.prompt.md" "$1" "$abase.diff"
   context_check "$abase.prompt.md" audit
   review_head="$(head_sha)"; review_branch="$(git symbolic-ref -q HEAD || true)"
-  say "… examen du tour ($review_provider · modèle ${review_model:-défaut du CLI} · contexte minimal · lecture seule)"
-  runtime_set running review "examen $review_provider du tour $turn" "$review_provider"
+  say "… reviewing the turn ($review_provider · model: ${review_model:-CLI default} · minimal context · read-only)"
+  runtime_set running review "$review_provider review of turn $turn" "$review_provider"
   # Pas de `--debug-file` ici : 57 Ko de couche API par appel, pour un agent qui
   # lit et rend trois lignes. Le .jsonl suffit à tout reconstituer.
   agent_run audit "$abase.prompt.md" "$abase.jsonl" "$abase.err" \
@@ -1752,7 +1752,7 @@ run_audit_one() { # sha fournisseur binaire suffixe
   cost="$(printf '%s' "$res" | sed -n 's/.*cost_usd=\([0-9.]*\).*/\1/p')"
   audit_cost="${cost:-0}"
   SPENT="$(awk -v a="$SPENT" -v b="$audit_cost" 'BEGIN{printf "%.2f", a+b}')"
-  account_tokens "$rc" "$res" "d'examen ($review_provider)"
+  account_tokens "$rc" "$res" "review ($review_provider)"
   runtime_write
 
   if [ "$(head_sha)" != "$review_head" ] || \
@@ -1762,8 +1762,8 @@ run_audit_one() { # sha fournisseur binaire suffixe
       printf 'head_before=%s\nbranch_before=%s\nreport=%s\n' "$review_head" "$review_branch" "$abase"
       git status --porcelain
     } > "$H/logs/review-integrity.block"
-    say "⚠ des fichiers NON SUIVIS subsistent ou Git a changé pendant l'examen ; travail conservé, aucun sauvetage automatique"
-    die "intégrité de l'examen compromise — inspecter $H/logs/review-integrity.block, résoudre puis retirer le marqueur" 17
+    say "⚠ UNTRACKED files remain or Git changed during the review; work kept, no automatic rescue"
+    die "review integrity compromised — inspect $H/logs/review-integrity.block, resolve, then remove the marker" 17
   fi
 
   # L'examinateur n'écrit pas. Le refus nominal couvre les outils d'écriture,
@@ -1780,14 +1780,14 @@ run_audit_one() { # sha fournisseur binaire suffixe
   # ou à l'humain, de trancher.
   if dirty; then
     review_dirty=1
-    say "⚠ l'arbre est sale APRÈS l'examen (l'examinateur ne doit rien écrire) :"
+    say "⚠ the tree is dirty AFTER the review (the reviewer must not write anything):"
     git status --porcelain | sed 's/^/    /'
     git checkout -- . 2>/dev/null
     if dirty; then
       printf 'head_before=%s\nbranch_before=%s\nreport=%s\n' "$review_head" "$review_branch" "$abase" > "$H/logs/review-integrity.block"
-      die "restauration après examen refusée ; travail conservé, inspecter $H/logs/review-integrity.block" 17
+      die "restore after the review refused; work kept, inspect $H/logs/review-integrity.block" 17
     else
-      say "✔ modifications rendues, arbre de nouveau propre"
+      say "✔ changes reverted, tree clean again"
     fi
   fi
 
@@ -1812,7 +1812,7 @@ run_audit_one() { # sha fournisseur binaire suffixe
   case "$vd" in
     *CLEAN*)
       if [ "$review_dirty" -eq 1 ]; then
-        say "⚠ verdict CLEAN lu mais ÉCARTÉ : l'examinateur a modifié l'arbre (intégrité violée — un CLEAN ne certifie rien s'il a été établi sur un code altéré)"
+        say "⚠ CLEAN verdict read but DISCARDED: the reviewer modified the tree (integrity violated — a CLEAN certifies nothing if it was reached on altered code)"
       else
         audit_state=clean; audit_n=0
       fi ;;
@@ -1823,18 +1823,18 @@ run_audit_one() { # sha fournisseur binaire suffixe
       # digest.py refuse déjà la forme ; ici, ceinture — jamais « clean ».
       if [ "$audit_n" -gt 0 ]; then
         audit_state=retouches
-        [ "$vd_partial" -eq 1 ] && say "⚠ examen coupé avant sa fin (code $rc) : $audit_n retouche(s) déjà émise(s) RETENUE(S) — la liste peut être incomplète, jamais un CLEAN"
-        [ "$review_dirty" -eq 1 ] && say "⚠ retouches retenues malgré l'écriture de l'examinateur : elles listent des défauts, elles n'approuvent rien"
-      else say "⚠ verdict « RETOUCHES 0 » refusé (contrat : CLEAN, ou RETOUCHES n ≥ 1) → examen indisponible"; fi ;;
+        [ "$vd_partial" -eq 1 ] && say "⚠ review cut off before its end (code $rc): $audit_n fix(es) already issued KEPT — the list may be incomplete, never a CLEAN"
+        [ "$review_dirty" -eq 1 ] && say "⚠ fixes kept even though the reviewer wrote to the tree: they list defects, they approve nothing"
+      else say "⚠ verdict \"RETOUCHES 0\" refused (contract: CLEAN, or RETOUCHES n ≥ 1) → review unavailable"; fi ;;
     *)
-      say "⚠ examen sans verdict lisible (code $rc) → $abase.log" ;;
+      say "⚠ review without a readable verdict (code $rc) → $abase.log" ;;
   esac
   audit_report "$abase" > "$abase.rapport.md"
   # Un verdict « retouches » sans rapport lisible ne se transmet pas : le tour de
   # correction recevrait « corrige ces retouches » et un bloc vide (vécu au banc,
   # sans python : « CLEAN 2→0 » au journal sans qu'une seule retouche ait circulé).
   if [ "$audit_state" = retouches ] && [ ! -s "$abase.rapport.md" ]; then
-    say "⚠ examen : $audit_n retouche(s) annoncée(s) mais rapport illisible → examen indisponible pour ce tour"
+    say "⚠ review: $audit_n fix(es) announced but unreadable report → review unavailable for this turn"
     audit_state=indisponible
   fi
   return 0
@@ -1866,7 +1866,7 @@ run_audit() { # $1 = sha d'avant le PREMIER tour de la tâche
   else
     audit_state=clean
   fi
-  say "ℹ double examen : $REVIEW_PROVIDER_RESOLVED=$first_state ($first_n) · $PROVIDER=$second_state ($second_n) → $audit_state ($audit_n)"
+  say "ℹ dual review: $REVIEW_PROVIDER_RESOLVED=$first_state ($first_n) · $PROVIDER=$second_state ($second_n) → $audit_state ($audit_n)"
   return 0
 }
 
@@ -1882,17 +1882,17 @@ audit_flush() {   # $1 = motif
   # Le dernier appel a pu échouer : le rapport transmis au rédacteur reste
   # alors la source de la dette, pas le rapport vide de l'appel défaillant.
   [ "${audit_pending:-0}" -eq 1 ] && [ -s "$H/logs/audit-en-cours.md" ] && report="$H/logs/audit-en-cours.md"
-  [ -s "$report" ] || { say "⚠ rapport de retouches absent ; état d'examen conservé"; return 1; }
-  { printf '\n- [ ] **Examen non concluant sur %s** (tour %s, %s) : %s examen(s), retouches %s.\n      Dernier rapport, à trancher à la main — corriger, ou décider que ce ne\n      sont pas des retouches :\n' \
-      "${audit_task:-tâche du tour $turn}" "$turn" "$1" "$audit_round" "$audit_hist"
+  [ -s "$report" ] || { say "⚠ fix report missing; review state kept"; return 1; }
+  { printf '\n- [ ] **Inconclusive review of %s** (turn %s, %s): %s review(s), fixes %s.\n      Last report, to be settled by hand — fix it, or decide that these\n      are not real fixes:\n' \
+      "${audit_task:-task of turn $turn}" "$turn" "$1" "$audit_round" "$audit_hist"
     cat "$report" 2>/dev/null | sed 's/^/      /'
     printf '\n'
   } >> "$H/BUGS.md" || return 1
   # `commit -- fichier` : seul BUGS.md part — jamais ce qu'un agent coupé aurait
   # laissé dans l'index.
   git add "$H/BUGS.md" >/dev/null 2>&1 && \
-    git commit -q -m "$COMMIT_PREFIX: examen non concluant sur ${audit_task:-le tour $turn} ($1) — retouches consignées" -- "$H/BUGS.md" >/dev/null 2>&1 || {
-      say "⚠ dette d'examen écrite mais commit refusé ; rapport actif conservé"
+    git commit -q -m "$COMMIT_PREFIX: inconclusive review of ${audit_task:-turn $turn} ($1) — fixes recorded" -- "$H/BUGS.md" >/dev/null 2>&1 || {
+      say "⚠ review debt written but commit refused; active report kept"
       return 1
     }
   audit_pending=0; audit_round=0; audit_hist=""; audit_complete_refused=0
@@ -1911,12 +1911,12 @@ audit_conclude() {
   if [ "$audit_state" = indisponible ]; then
     # Jamais bloquant : une panne de l'examinateur ne doit pas arrêter une
     # campagne, ni consommer le budget d'assèchement de la tâche.
-    say "⚠ examen indisponible pour ce tour ($audit_cost \$, $audit_s s) — non bloquant, la campagne continue"
+    say "⚠ review unavailable for this turn ($audit_cost \$, $audit_s s) — not blocking, the campaign goes on"
     printf '%s\tT%s\t%s\texamen=—\tretouches=—\tverdict=indisponible\treviewers=%s\tcost_usd=%s\n' \
       "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "${audit_task:-?}" "$audit_reviewers" "$audit_cost" >> "$H/logs/audit.tsv"
     if [ "$audit_pending" -eq 1 ]; then
-      say "⚠ assèchement de ${audit_task:-la tâche} INTERROMPU faute de verdict — retouches $audit_hist, à relire à la main"
-      audit_flush "examen indisponible après correction" || die "commit de la dette d'examen refusé ; rapport conservé" 15
+      say "⚠ fix rounds for ${audit_task:-the task} INTERRUPTED for lack of a verdict — fixes $audit_hist, to review by hand"
+      audit_flush "review unavailable after the fix" || die "commit of the review debt refused; report kept" 15
     fi
   else
     # L'INDICATEUR : ce que cette tâche a coûté d'examens, et combien de
@@ -1933,7 +1933,7 @@ audit_conclude() {
       "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "${audit_task:-?}" "$audit_round" \
       "$AUDIT_MAX_ROUNDS" "$audit_n" "$audit_state" "$audit_reviewers" "$audit_s" >> "$H/logs/turns.tsv"
     if [ "$audit_state" = clean ]; then
-      say "✔ EXAMEN de ${audit_task:-la tâche} : CLEAN — $audit_round examen(s), retouches $audit_hist · $audit_cost \$ · $audit_s s"
+      say "✔ REVIEW of ${audit_task:-the task}: CLEAN — $audit_round review(s), fixes $audit_hist · $audit_cost \$ · $audit_s s"
       audit_pending=0; audit_round=0; audit_hist=""; audit_complete_refused=0
       rm -f "$H/logs/audit-en-cours.md"
     elif [ "$audit_round" -ge "$AUDIT_MAX_ROUNDS" ]; then
@@ -1941,18 +1941,18 @@ audit_conclude() {
       # toujours quelque chose, et trois tours payés sur une même tâche
       # coûtent plus que la retouche ne rapporte. Le reste devient une
       # dette NOMMÉE, dans le fichier que l'humain lit en fin de campagne.
-      say "⚠ EXAMEN de ${audit_task:-la tâche} ABANDONNÉ après $audit_round examens — retouches $audit_hist · $audit_cost \$ · $audit_s s ; le reste part dans BUGS.md, la campagne avance"
+      say "⚠ REVIEW of ${audit_task:-the task} ABANDONED after $audit_round reviews — fixes $audit_hist · $audit_cost \$ · $audit_s s; the rest goes to BUGS.md, the campaign moves on"
       # Le dernier rapport contient les retouches restantes, pas celui
       # transmis avant cette correction.
-      cp "$audit_base.rapport.md" "$H/logs/audit-en-cours.md" || die "copie du rapport d'examen refusée" 15
-      audit_flush "plafond d'assèchement" || die "commit de la dette d'examen refusé ; rapport conservé" 15
+      cp "$audit_base.rapport.md" "$H/logs/audit-en-cours.md" || die "copy of the review report refused" 15
+      audit_flush "review cap" || die "commit of the review debt refused; report kept" 15
     else
       # Le rapport devient la consigne du tour suivant. Il vit dans `logs/`
       # (qui s'ignore lui-même) : dans le dépôt, il salirait l'arbre et
       # déclencherait un sauvetage à chaque examen.
-      cp "$audit_base.rapport.md" "$H/logs/audit-en-cours.md" || die "copie du rapport d'examen refusée" 15
+      cp "$audit_base.rapport.md" "$H/logs/audit-en-cours.md" || die "copy of the review report refused" 15
       audit_pending=1
-      say "⚠ EXAMEN de ${audit_task:-la tâche} : $audit_n retouche(s) — examen $audit_round/$AUDIT_MAX_ROUNDS, retouches $audit_hist · $audit_cost \$ · $audit_s s ; le tour suivant les corrige (aucune nouvelle tâche)"
+      say "⚠ REVIEW of ${audit_task:-the task}: $audit_n fix(es) — review $audit_round/$AUDIT_MAX_ROUNDS, fixes $audit_hist · $audit_cost \$ · $audit_s s; the next turn fixes them (no new task)"
     fi
   fi
 }
@@ -2054,7 +2054,7 @@ provider_preflight() { # fournisseur binaire rôle
   if [ "$role" = audit ]; then check_cmd="${REVIEW_PREFLIGHT_CMD:-}"
   else check_cmd="${AGENT_PREFLIGHT_CMD:-}"; fi
   if [ -n "$check_cmd" ]; then
-    bounded_run "$PREFLIGHT_TIMEOUT" bash -c "$check_cmd" >/dev/null 2>&1 || die "préflight $role/$provider indisponible ou délai dépassé (commande du projet)"
+    bounded_run "$PREFLIGHT_TIMEOUT" bash -c "$check_cmd" >/dev/null 2>&1 || die "preflight $role/$provider unavailable or timed out (project command)"
     return 0
   fi
   # Les aides ne lancent aucun modèle. On ne tente auth status que si le CLI
@@ -2063,31 +2063,31 @@ provider_preflight() { # fournisseur binaire rôle
     help="$(bounded_run "$PREFLIGHT_TIMEOUT" "$bin" login --help </dev/null 2>/dev/null)"
   else help="$(bounded_run "$PREFLIGHT_TIMEOUT" "$bin" auth --help </dev/null 2>/dev/null)"; fi
   rc=$?
-  [ "$rc" -ne 124 ] || die "préflight $role/$provider : délai dépassé"
+  [ "$rc" -ne 124 ] || die "preflight $role/$provider: timed out"
   if ! printf '%s' "$help" | grep >/dev/null -e 'status'; then
-    [ "$PROVIDER_PREFLIGHT" != strict ] || die "préflight auth $role/$provider non disponible ; configurer le crochet de préflight"
-    say "⚠ authentification $role/$provider non vérifiable par ce CLI ; quota non mesuré"
+    [ "$PROVIDER_PREFLIGHT" != strict ] || die "preflight auth $role/$provider not available; configure the preflight hook"
+    say "⚠ authentication $role/$provider cannot be checked by this CLI; quota not measured"
     return 0
   fi
   if [ "$provider" = codex ]; then bounded_run "$PREFLIGHT_TIMEOUT" "$bin" login status </dev/null >/dev/null 2>&1; rc=$?
   else bounded_run "$PREFLIGHT_TIMEOUT" "$bin" auth status </dev/null >/dev/null 2>&1; rc=$?; fi
-  [ "$rc" -eq 0 ] || die "authentification $role/$provider indisponible (code $rc), aucun tour lancé"
-  say "  authentification $role/$provider présente ; solde/quota non vérifiable sans appel fournisseur"
+  [ "$rc" -eq 0 ] || die "authentication $role/$provider unavailable (code $rc), no turn launched"
+  say "  authentication $role/$provider present; balance/quota cannot be checked without a provider call"
 }
 
 preflight() {
   local t audit_no_model
   for t in "$TURN_TIMEOUT" "$VERIFY_TIMEOUT" "$PREFLIGHT_TIMEOUT"; do
-    awk -v n="$t" 'BEGIN{exit !(n ~ /^[0-9]+([.][0-9]+)?$/ && n>0)}' || die "timeout invalide : $t (nombre strictement positif requis)"
+    awk -v n="$t" 'BEGIN{exit !(n ~ /^[0-9]+([.][0-9]+)?$/ && n>0)}' || die "invalid timeout: $t (strictly positive number required)"
   done
-  case "$STOP_TIMEOUT" in ''|*[!0-9]*|0) die "STOP_TIMEOUT invalide : « $STOP_TIMEOUT » (entier de secondes ≥ 1)" ;; esac
-  say "▶ moteur du harness v$(harness_version)"
+  case "$STOP_TIMEOUT" in ''|*[!0-9]*|0) die "invalid STOP_TIMEOUT: \"$STOP_TIMEOUT\" (integer number of seconds ≥ 1)" ;; esac
+  say "▶ harness engine v$(harness_version)"
   # Règle 3 : un garde-fou inactif doit se dire, et un moteur déjà divergent
   # doit se voir AVANT de lancer un agent qui va l'aggraver.
   if [ -f "$MANIFEST" ]; then
     local d0; d0="$(engine_drift)"
-    if [ -n "$d0" ]; then say_engine_drift "$d0" "avant même ce lancement"
-    else say "  copie conforme de $(engine_origin source)"; fi
+    if [ -n "$d0" ]; then say_engine_drift "$d0" "before this run even started"
+    else say "  faithful copy of $(engine_origin source)"; fi
     # La bannière annonçait la version INSTALLÉE et « copie conforme de … »,
     # sans jamais la comparer à la source : on pouvait tourner deux versions
     # majeures en arrière sans qu'un mot ne le dise, et découvrir après coup
@@ -2107,22 +2107,22 @@ preflight() {
       src_ver="$(head -1 "$src_dir/VERSION" 2>/dev/null | tr -d '\r[:space:]' | sed 's/+.*//')"
       inst_ver="$(harness_version | sed 's/+.*//')"
       if [ -n "$src_ver" ] && [ "$src_ver" != "$inst_ver" ]; then
-        say "⚠ moteur $(harness_version) — la source est en $src_ver : monter de version avant de lancer (/harness-update)"
+        say "⚠ engine $(harness_version) — the source is at $src_ver: upgrade before launching (/harness-update)"
       fi
     fi
   else
-    say "  pas d'ENGINE.manifest — cette installation est traitée comme la SOURCE du moteur"
+    say "  no ENGINE.manifest — this installation is treated as the engine SOURCE"
   fi
   for t in git date grep awk sed cut wc comm sort; do
-    command -v "$t" >/dev/null || die "outil manquant : $t (Git Bash sous Windows, coreutils ailleurs)"
+    command -v "$t" >/dev/null || die "missing tool: $t (Git Bash on Windows, coreutils elsewhere)"
   done
   command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 \
-    || die "ni sha256sum ni shasum — sans empreinte, l'objectif gelé n'est plus surveillé (macOS : shasum est fourni ; Linux : paquet coreutils)"
-  [ "${#TIMEOUT_CMD[@]}" -gt 0 ] || say "ℹ ni timeout ni gtimeout — watchdog Bash actif"
-  git rev-parse --git-dir >/dev/null 2>&1 || die "pas un dépôt git : le harness commite, il lui en faut un (git init)"
+    || die "neither sha256sum nor shasum — without a hash, the frozen objective is no longer watched (macOS: shasum is provided; Linux: coreutils package)"
+  [ "${#TIMEOUT_CMD[@]}" -gt 0 ] || say "ℹ neither timeout nor gtimeout — Bash watchdog active"
+  git rev-parse --git-dir >/dev/null 2>&1 || die "not a git repository: the harness commits, it needs one (git init)"
   H_GIT_PREFIX="$(git rev-parse --show-prefix)$H/"
   git_write_preflight
-  case "$CODEX_GIT_SAFE_DIRECTORY" in on|off) ;; *) die "CODEX_GIT_SAFE_DIRECTORY invalide (on | off)" ;; esac
+  case "$CODEX_GIT_SAFE_DIRECTORY" in on|off) ;; *) die "invalid CODEX_GIT_SAFE_DIRECTORY (on | off)" ;; esac
   # ── Le worktree LIÉ, et l'agent qui ne peut pas commiter ──────────────────
   # Dans un worktree lié, `index.lock` ne vit pas dans le dossier de travail
   # mais dans les métadonnées du dépôt PRINCIPAL. Un agent enfermé dans un bac
@@ -2136,70 +2136,70 @@ preflight() {
   # fournisseur) confie le commit au parent et règle le problème.
   if [ "$PROVIDER" = codex ] && [ "$COMMIT_MODE" = agent ] \
      && [ "$(git rev-parse --git-dir)" != "$(git rev-parse --git-common-dir)" ]; then
-    die "COMMIT_MODE=agent avec ce fournisseur dans un worktree LIÉ : son bac à sable ne peut pas écrire index.lock (il vit dans les métadonnées du dépôt principal, hors du dossier de travail) et aucun tour ne serait commité. → COMMIT_MODE=harness, le défaut de ce fournisseur" 15
+    die "COMMIT_MODE=agent with this provider in a LINKED worktree: its sandbox cannot write index.lock (it lives in the metadata of the main repository, outside the working directory) and no turn would be committed. → COMMIT_MODE=harness, the default for this provider" 15
   fi
-  case "$RESCUE_LOG_MODE" in commits|single) ;; *) die "RESCUE_LOG_MODE invalide (commits | single)" ;; esac
+  case "$RESCUE_LOG_MODE" in commits|single) ;; *) die "invalid RESCUE_LOG_MODE (commits | single)" ;; esac
   for t in "$RESCUE_MAX" "$INFRA_FAILURE_MAX"; do
-    case "$t" in ''|*[!0-9]*|0) die "RESCUE_MAX/INFRA_FAILURE_MAX doit être un entier positif" ;; esac
+    case "$t" in ''|*[!0-9]*|0) die "RESCUE_MAX/INFRA_FAILURE_MAX must be a positive integer" ;; esac
   done
-  command -v "$AGENT_BIN" >/dev/null      || die "agent introuvable : $AGENT_BIN (installer le CLI choisi, ou régler AGENT_BIN et AGENT_PROVIDER)"
-  say "  fournisseur : $PROVIDER · CLI : $AGENT_BIN"
-  case "$PROVIDER_PREFLIGHT" in auto|strict|off) ;; *) die "PROVIDER_PREFLIGHT invalide" ;; esac
-  case "$CONTEXT_POLICY" in warn|fail) ;; *) die "CONTEXT_POLICY invalide (warn | fail)" ;; esac
-  case "$CLAUDE_STRICT_MCP" in auto|on|off) ;; *) die "CLAUDE_STRICT_MCP invalide (auto | on | off)" ;; esac
-  provider_args "$PROVIDER" execution || die "arguments fournisseur invalides"
+  command -v "$AGENT_BIN" >/dev/null      || die "agent not found: $AGENT_BIN (install the chosen CLI, or set AGENT_BIN and AGENT_PROVIDER)"
+  say "  provider: $PROVIDER · CLI: $AGENT_BIN"
+  case "$PROVIDER_PREFLIGHT" in auto|strict|off) ;; *) die "invalid PROVIDER_PREFLIGHT" ;; esac
+  case "$CONTEXT_POLICY" in warn|fail) ;; *) die "invalid CONTEXT_POLICY (warn | fail)" ;; esac
+  case "$CLAUDE_STRICT_MCP" in auto|on|off) ;; *) die "invalid CLAUDE_STRICT_MCP (auto | on | off)" ;; esac
+  provider_args "$PROVIDER" execution || die "invalid provider arguments"
     if [ "$PROVIDER" = codex ]; then
-    bounded_run "$PREFLIGHT_TIMEOUT" "$AGENT_BIN" exec --help >/dev/null 2>&1 || die "$AGENT_BIN ne fournit pas « exec » ou délai dépassé : CLI Codex incompatible"
-    [ -n "$DISALLOWED$DISALLOWED_PATTERNS" ] && say "⚠ denylist Claude non transposable à Codex : l'adaptateur impose le sandbox workspace-write ; réseau et sorties de workspace restent refusés par le sandbox"
+    bounded_run "$PREFLIGHT_TIMEOUT" "$AGENT_BIN" exec --help >/dev/null 2>&1 || die "$AGENT_BIN does not provide \"exec\" or timed out: incompatible Codex CLI"
+    [ -n "$DISALLOWED$DISALLOWED_PATTERNS" ] && say "⚠ Claude denylist cannot be carried over to Codex: the adapter enforces the workspace-write sandbox; network and writes outside the workspace stay refused by the sandbox"
   fi
   if [ "$AUDIT" != 0 ]; then
     command -v "$REVIEW_AGENT_BIN_RESOLVED" >/dev/null 2>&1 || \
-      die "reviewer $REVIEW_PROVIDER_RESOLVED introuvable : $REVIEW_AGENT_BIN_RESOLVED (COLLAB_MODE=$COLLAB_MODE ; installer le second CLI, régler REVIEW_AGENT_BIN, ou choisir solo)"
+      die "reviewer $REVIEW_PROVIDER_RESOLVED not found: $REVIEW_AGENT_BIN_RESOLVED (COLLAB_MODE=$COLLAB_MODE; install the second CLI, set REVIEW_AGENT_BIN, or choose solo)"
     if [ "$REVIEW_PROVIDER_RESOLVED" = codex ]; then
       bounded_run "$PREFLIGHT_TIMEOUT" "$REVIEW_AGENT_BIN_RESOLVED" exec --help >/dev/null 2>&1 || \
-        die "$REVIEW_AGENT_BIN_RESOLVED ne fournit pas « exec » : CLI Codex reviewer incompatible"
+        die "$REVIEW_AGENT_BIN_RESOLVED does not provide \"exec\": incompatible Codex reviewer CLI"
     fi
-    say "  collaboration : $COLLAB_MODE · principal=$PROVIDER · reviewer=$REVIEW_PROVIDER_RESOLVED"
-    provider_args "$REVIEW_PROVIDER_RESOLVED" audit || die "arguments reviewer invalides"
+    say "  collaboration: $COLLAB_MODE · main=$PROVIDER · reviewer=$REVIEW_PROVIDER_RESOLVED"
+    provider_args "$REVIEW_PROVIDER_RESOLVED" audit || die "invalid reviewer arguments"
     provider_preflight "$REVIEW_PROVIDER_RESOLVED" "$REVIEW_AGENT_BIN_RESOLVED" audit
   fi
   provider_preflight "$PROVIDER" "$AGENT_BIN" execution
   for t in "$MAX_TURNS" "$MAX_COST" "$MAX_TOKENS" "$MAX_WALL_MINUTES" "$HEARTBEAT_INTERVAL"; do
-    awk -v n="$t" 'BEGIN{exit !(n ~ /^[0-9]+([.][0-9]+)?$/)}' || die "budget invalide : « $t » doit être un nombre positif ou nul"
+    awk -v n="$t" 'BEGIN{exit !(n ~ /^[0-9]+([.][0-9]+)?$/)}' || die "invalid budget: \"$t\" must be a positive number or zero"
   done
   if [ "$ALLOW_UNLIMITED" != 1 ] && ! awk -v c="$MAX_COST" -v t="$MAX_TOKENS" -v w="$MAX_WALL_MINUTES" 'BEGIN{exit !(c+0>0 || t+0>0 || w+0>0)}'; then
-    die "aucun plafond de coût, jetons ou durée : régler un plafond ou ALLOW_UNLIMITED=1 explicitement"
+    die "no cost, token or duration cap: set a cap, or ALLOW_UNLIMITED=1 explicitly"
   fi
 
   # La campagne : sans ces fichiers, la boucle démarre et envoie une consigne
   # vide à un agent qui facture quand même.
   for t in prompt.md TODO.md status.txt; do
-    [ -f "$H/$t" ] || die "$H/$t absent : campagne incomplète (dépôt neuf ? lance ./$H/init.sh)"
+    [ -f "$H/$t" ] || die "$H/$t missing: incomplete campaign (new repository? run ./$H/init.sh)"
   done
-  [ -n "$TEST_CMD" ] || die "TEST_CMD vide dans $H/project.sh : la boucle n'aurait aucun moyen de vérifier un tour"
+  [ -n "$TEST_CMD" ] || die "TEST_CMD empty in $H/project.sh: the loop would have no way to verify a turn"
   # Un `exec` remplace le shell qui doit ATTESTER la fin de la suite (cf.
   # tests_pass) : il ne déroule plus son trap, et une suite verte serait lue
   # rouge. Dit au démarrage plutôt qu'en code 11 au bout de deux tours.
   if printf '%s\n' "$TEST_CMD" | grep >/dev/null -E -e '(^|[;&|({[:space:]])exec[[:space:]]'; then
-    say "⚠ TEST_CMD contient « exec » : le shell de vérification serait remplacé avant d'attester sa fin, et une suite VERTE lue rouge — retirer « exec » de $H/project.sh"
+    say "⚠ TEST_CMD contains \"exec\": the verification shell would be replaced before attesting its end, and a GREEN suite would be read as red — remove \"exec\" from $H/project.sh"
   fi
   # Même effet pour un `trap … EXIT` du projet : il remplace celui qui atteste,
   # et la suite serait rouge à chaque tour, sans autre indice (issue #25).
   if printf '%s\n' "$TEST_CMD" | grep >/dev/null -E -e '(^|[;&|({[:space:]])trap[[:space:]].*[[:space:]](EXIT|0)([;&|)[:space:]]|$)'; then
-    say "⚠ TEST_CMD pose un « trap … EXIT » : il remplacerait celui qui atteste la fin de la suite, lue rouge à chaque tour — déplacer ce nettoyage dans un script appelé par TEST_CMD ($H/project.sh)"
+    say "⚠ TEST_CMD sets a \"trap … EXIT\": it would replace the one that attests the end of the suite, read as red at every turn — move this cleanup into a script called by TEST_CMD ($H/project.sh)"
   fi
   # La denylist est la seule barrière réelle (§ ci-dessus). Elle dépend de la
   # MACHINE autant que du projet : les serveurs MCP branchés sur un poste ne
   # sont pas ceux d'un autre. À revoir (`claude mcp list`) à chaque portage.
-  [ -n "$DISALLOWED$DISALLOWED_PATTERNS" ] || say "⚠⚠ DISALLOWED vide : l'agent tourne SANS aucun refus d'outil (réseau et MCP compris) — cf. $H/project.sh"
+  [ -n "$DISALLOWED$DISALLOWED_PATTERNS" ] || say "⚠⚠ DISALLOWED empty: the agent runs WITHOUT any tool refusal (network and MCP included) — see $H/project.sh"
   # Un garde-fou INACTIF s'annonce : refuser l'usage d'un MCP ne l'empêche pas
   # d'être monté et maintenu pendant tout le tour, et facturé en contexte.
   if [ "$PROVIDER" = claude ] || [ "$REVIEW_PROVIDER_RESOLVED" = claude ]; then
     if claude_strict_mcp; then
-      say "ℹ serveurs MCP non chargés pour Claude (--strict-mcp-config)$( [ "$CLAUDE_STRICT_MCP" = auto ] && printf ' — déduit de DISALLOWED ; CLAUDE_STRICT_MCP=off pour les rendre')"
+      say "ℹ MCP servers not loaded for Claude (--strict-mcp-config)$( [ "$CLAUDE_STRICT_MCP" = auto ] && printf ' — inferred from DISALLOWED; CLAUDE_STRICT_MCP=off to bring them back')"
     else
       case "$DISALLOWED $DISALLOWED_PATTERNS" in
-        *mcp__*) say "⚠ DISALLOWED refuse des outils mcp__* mais CLAUDE_STRICT_MCP=off : les serveurs seront montés et maintenus pendant chaque tour ET chaque examen — l'usage est bloqué, le chargement est payé" ;;
+        *mcp__*) say "⚠ DISALLOWED refuses mcp__* tools but CLAUDE_STRICT_MCP=off: the servers will be mounted and kept up during every turn AND every review — usage is blocked, loading is paid for" ;;
       esac
     fi
   fi
@@ -2210,7 +2210,7 @@ preflight() {
   local camp
   camp="$(campaign_name)"
   if [ -n "$camp" ] && [ -f "$H/SPEC.md" ] && ! grep -qF "$camp" "$H/SPEC.md"; then
-    say "⚠ SPEC.md ne mentionne pas « $camp » (la campagne du TODO) — SPEC d'une campagne précédente ? Le réécrire AVANT le tour 1"
+    say "⚠ SPEC.md does not mention \"$camp\" (the campaign named in TODO.md) — SPEC of a previous campaign? Rewrite it BEFORE turn 1"
   fi
 
   # Vérifications propres au projet, s'il en déclare (project.sh).
@@ -2225,63 +2225,63 @@ preflight() {
   # lanceur de tests d'un serveur d'analyse d'IDE, et un filtre trop large
   # ferait plus de dégâts que les zombies. Il prévient, il ne décide pas.
   if ! type project_preverify >/dev/null 2>&1; then
-    say "⚠ project_preverify non déclarée — les résidus de test (workers zombies, serveurs de dev) ne seront pas nettoyés avant chaque vérification : cause connue de FAUX ROUGES (cf. $H/project.sh)"
+    say "⚠ project_preverify not declared — test leftovers (zombie workers, dev servers) will not be cleaned before each verification: a known cause of FALSE REDS (see $H/project.sh)"
   fi
   # Une tâche cochée sans vérification traverse les sessions sans un mot : le
   # marqueur est relu à CHAQUE démarrage, jusqu'à ce qu'un humain tranche.
   if [ -f "$H/logs/stop-unverified" ]; then
-    say "⚠ $(sed -n 's/^task=//p' "$H/logs/stop-unverified" | head -1) est cochée mais son tour n'a JAMAIS été vérifié (arrêt du $(sed -n 's/^at=//p' "$H/logs/stop-unverified" | head -1))"
-    say "  relire $(sed -n 's/^sha=//p' "$H/logs/stop-unverified" | head -1) puis effacer $H/logs/stop-unverified, ou décocher la tâche — détail dans $H/BUGS.md"
+    say "⚠ $(sed -n 's/^task=//p' "$H/logs/stop-unverified" | head -1) is ticked but its turn was NEVER verified (stopped on $(sed -n 's/^at=//p' "$H/logs/stop-unverified" | head -1))"
+    say "  review $(sed -n 's/^sha=//p' "$H/logs/stop-unverified" | head -1) then delete $H/logs/stop-unverified, or untick the task — details in $H/BUGS.md"
   fi
   if type project_preflight >/dev/null 2>&1; then project_preflight; fi
-  [ -f "$H/digest.py" ]                   || die "$H/digest.py absent (lecteur de traces)"
+  [ -f "$H/digest.py" ]                   || die "$H/digest.py missing (trace reader)"
   # `command -v` ne suffit pas : sous Windows, `python` peut être l'alias du Store —
   # trouvé, et inexécutable. Sans digest, HARNESS_RESULT est illisible : coût à 0
   # (plafond INERTE), reprise --resume aveugle, rapport d'examen VIDE derrière un
   # verdict lu au grep. Ce qui dépend du digest refuse de démarrer (MAX_COST : c'est
   # une borne demandée, on ne tourne pas sans) ou se coupe en le disant (AUDIT).
   if ! "$PYTHON" -c 'import json' >/dev/null 2>&1; then
-    say "⚠ $PYTHON introuvable — traces gardées brutes (.jsonl), digest indisponible"
+    say "⚠ $PYTHON not found — traces kept raw (.jsonl), digest unavailable"
     if awk -v c="$MAX_COST" -v t="$MAX_TOKENS" 'BEGIN{exit !(c+0>0 || t+0>0)}'; then
-      die "MAX_COST/MAX_TOKENS exige le digest (python) : sans lui la mesure serait illisible et le plafond INERTE — installer python, ou désactiver explicitement ces plafonds"
+      die "MAX_COST/MAX_TOKENS requires the digest (python): without it the measurement would be unreadable and the cap INERT — install python, or explicitly disable these caps"
     fi
     if [ "$AUDIT" != "0" ]; then
       AUDIT=0
-      say "⚠⚠ examen COUPÉ pour cette session : python inutilisable (digest.py --reponse) — installer python, ou AUDIT=0 pour ne plus le voir"
+      say "⚠⚠ review SWITCHED OFF for this session: python unusable (digest.py --reponse) — install python, or AUDIT=0 to stop seeing this"
     fi
   fi
-  local f; for f in ${PROTECTED[@]+"${PROTECTED[@]}"}; do [ -f "$f" ] || die "fichier protégé absent : $f" ; done
-  [ "${#BOM_FILES[@]}" -gt 0 ] && { command -v od >/dev/null || die "outil manquant : od (contrôle des BOM UTF-8)"; }
+  local f; for f in ${PROTECTED[@]+"${PROTECTED[@]}"}; do [ -f "$f" ] || die "protected file missing: $f" ; done
+  [ "${#BOM_FILES[@]}" -gt 0 ] && { command -v od >/dev/null || die "missing tool: od (UTF-8 BOM check)"; }
   check_boms
   if [ -z "$COLLECT_CMD" ]; then
-    say "⚠ COLLECT_CMD vide — garde-fou « des tests ont disparu » DÉSACTIVÉ (cf. $H/project.sh)"
+    say "⚠ COLLECT_CMD empty — \"tests have disappeared\" guardrail DISABLED (see $H/project.sh)"
   else
     # Le compte est ANNONCÉ, pas jeté : c'est le chiffre qu'on écrit dans le
     # critère d'acceptation de la campagne suivante (« la suite reste > N »).
     # Il était calculé puis envoyé à /dev/null — il fallait le recalculer à la
     # main pour armer une campagne, alors que le préflight venait de le mesurer.
     local tc
-    tc="$(test_count)" || die "tests injouables : « $COLLECT_CMD » (application encore lancée ? build cassé ?)"
-    say "  $tc test(s) découvert(s) — comptage STATIQUE (COLLECT_CMD + COLLECT_PATTERN) ;"
-    say "    un runner peut en exécuter davantage (cas paramétrés). Seule sa STABILITÉ"
-    say "    compte : c'est le point de départ du garde-fou « le compte ne baisse jamais »."
+    tc="$(test_count)" || die "tests cannot run: \"$COLLECT_CMD\" (application still running? broken build?)"
+    say "  $tc test(s) discovered — STATIC count (COLLECT_CMD + COLLECT_PATTERN);"
+    say "    a runner may execute more of them (parameterised cases). Only the STABILITY of this count"
+    say "    matters: it is the starting point of the \"the count never decreases\" guardrail."
     seal_ntests "$tc"
   fi
   # Comme pour COLLECT_CMD : un capteur coupé doit se dire au démarrage.
   [ "$CONTEXT_BUDGET" -gt 0 ] 2>/dev/null \
-    || say "⚠ CONTEXT_BUDGET=0 — capteur du poids de lecture coupé (les journaux peuvent enfler sans que rien ne le dise)"
+    || say "⚠ CONTEXT_BUDGET=0 — context-size check switched off (logs can grow with no warning)"
   # L'examen double le nombre d'agents lancés : qu'il soit actif ou coupé, cela
   # se dit AVANT le premier tour, pas au moment de lire la facture.
   if [ "$AUDIT" != "0" ]; then
     review_pair="$REVIEW_PROVIDER_RESOLVED"
-    reviewer_model="$(review_model_for "$REVIEW_PROVIDER_RESOLVED")"; reviewer_model="${reviewer_model:-défaut}"
+    reviewer_model="$(review_model_for "$REVIEW_PROVIDER_RESOLVED")"; reviewer_model="${reviewer_model:-default}"
     review_models="$REVIEW_PROVIDER_RESOLVED:$reviewer_model"
     [ "$COLLAB_MODE" = dual-review ] && review_pair="$REVIEW_PROVIDER_RESOLVED + $PROVIDER"
     if [ "$COLLAB_MODE" = dual-review ]; then
-      reviewer_model="$(review_model_for "$PROVIDER")"; reviewer_model="${reviewer_model:-défaut}"
+      reviewer_model="$(review_model_for "$PROVIDER")"; reviewer_model="${reviewer_model:-default}"
       review_models="$review_models + $PROVIDER:$reviewer_model"
     fi
-    say "  examen : ACTIF · mode $COLLAB_MODE · reviewer $review_pair · modèles $review_models · $AUDIT_MAX_ROUNDS tour(s) d'assèchement"
+    say "  review: ACTIVE · mode $COLLAB_MODE · reviewer $review_pair · models $review_models · up to $AUDIT_MAX_ROUNDS review(s) per task"
     # Cet avertissement porte DEUX arguments, et ils n'ont pas la même portée.
     #
     # Le COÛT vaut toujours : un modèle d'examen vide, c'est le défaut du CLI,
@@ -2302,21 +2302,21 @@ preflight() {
       audit_no_model="${audit_no_model:+$audit_no_model + }$PROVIDER"
     fi
     if [ -n "$audit_no_model" ]; then
-      say "⚠ modèle d'examen non réglé ($audit_no_model) : le défaut du CLI est le modèle le plus capable, donc le plus CHER — un modèle plus léger suffit à relire un diff (AUDIT_MODEL, cf. $H/project.sh)"
+      say "⚠ review model not set ($audit_no_model): the CLI default is the most capable model, hence the most EXPENSIVE — a lighter model is enough to review a diff (AUDIT_MODEL, see $H/project.sh)"
       if [ "$REVIEW_PROVIDER_RESOLVED" = "$PROVIDER" ] || [ "$COLLAB_MODE" = dual-review ]; then
-        say "  et le prendre DIFFÉRENT du rédacteur${MODEL:+ (MODEL=$MODEL)} est le fond de l'affaire : même fournisseur, mêmes angles morts"
+        say "  and picking one DIFFERENT from the writer${MODEL:+ (MODEL=$MODEL)} is the whole point: same provider, same blind spots"
       fi
     fi
   else
-    say "⚠ examen DÉSACTIVÉ (AUDIT=0) — un tour vert mais CREUX ne sera repéré par personne avant la relecture humaine"
+    say "⚠ review DISABLED (AUDIT=0) — a green but HOLLOW turn will be caught by no one before the human review"
   fi
   # Les deux règles absolues (cf. README) : générique, et portable Windows /
   # macOS / Linux. Un AVERTISSEMENT ici, pas un refus — une campagne ne doit pas
   # être bloquée par un manquement cosmétique. Le banc, lui, échoue pour de bon.
   if [ -f "$H/lint.sh" ] && ! bash "$H/lint.sh" -q >/dev/null 2>&1; then
-    say "⚠ le harness viole une de ses règles absolues (généricité / portabilité) → ./$H/lint.sh"
+    say "⚠ the harness breaks one of its absolute rules (genericity / portability) → ./$H/lint.sh"
   fi
-  say "✔ préflight ok"
+  say "✔ preflight ok"
 }
 
 CHECK_ONLY=0
@@ -2324,7 +2324,7 @@ case "${1:-}" in
   --reset) echo IN_PROGRESS > "$H/status.txt" ;;
   --check) CHECK_ONLY=1; preflight; exit 0 ;;
   --confirm-stopped)
-    [ -f "$H/logs/stop-unconfirmed" ] || { say "✔ aucun arrêt non confirmé en attente"; exit 0; }
+    [ -f "$H/logs/stop-unconfirmed" ] || { say "✔ no unconfirmed stop pending"; exit 0; }
     alive=""
     while IFS= read -r line; do
       line="${line%$'\r'}"
@@ -2336,28 +2336,28 @@ case "${1:-}" in
           esac ;;
       esac
     done < "$H/logs/stop-unconfirmed"
-    [ -z "$alive" ] || die "processus encore vivants :$alive — les arrêter avant de confirmer (voir $H/logs/stop-unconfirmed)" 18
+    [ -z "$alive" ] || die "processes still alive:$alive — stop them before confirming (see $H/logs/stop-unconfirmed)" 18
     rm -f "$H/logs/stop-unconfirmed"
-    say "✔ arrêt confirmé : marqueur retiré — « --rescue » puis relance possibles"
+    say "✔ stop confirmed: marker removed — you can now run --rescue, then restart"
     exit 0 ;;
   --pause|--stop-now)
-    [ -d "$H/.lock" ] || { say "✔ aucune boucle ne tourne ici"; exit 0; }
+    [ -d "$H/.lock" ] || { say "✔ no loop is running here"; exit 0; }
     lock_alive; alive=$?
-    [ "$alive" -eq 1 ] && die "verrou orphelin : utiliser --stop pour le lever"
+    [ "$alive" -eq 1 ] && die "orphaned lock: use --stop to clear it"
     if [ "$1" = --pause ]; then
       printf 'pause\n' > "$H/.lock/pause"
-      say "✔ pause demandée : fin du tour, vérification et sauvegarde avant sortie"
+      say "✔ pause requested: end of the turn, verification and save before exiting"
     else
       p="$(lock_info pid)"
       owner="$(sed -n 's/^owner=//p' "$H/.lock/agent" 2>/dev/null)"
       [ "$owner" != "$p" ] || stop_agent_tree "$(sed -n 's/^pid=//p' "$H/.lock/agent" 2>/dev/null)"
-      if [ "$alive" -eq 0 ]; then kill -TERM "$p" || die "arrêt impossible du PID $p"
+      if [ "$alive" -eq 0 ]; then kill -TERM "$p" || die "cannot stop PID $p"
       else
         w="$(lock_info winpid)"
-        case "$w" in ''|*[!0-9]*) die "PID Windows absent" ;; esac
-        taskkill //PID "$w" //T //F >/dev/null 2>&1 || die "arrêt Windows impossible"
+        case "$w" in ''|*[!0-9]*) die "Windows PID missing" ;; esac
+        taskkill //PID "$w" //T //F >/dev/null 2>&1 || die "Windows stop failed"
       fi
-      say "✔ arrêt immédiat demandé ; --rescue vérifie le travail interrompu"
+      say "✔ immediate stop requested; --rescue verifies the interrupted work"
     fi
     exit 0 ;;
   # Arrêt PAR LE VERROU : le PID du chef y est écrit, on ne le cherche plus dans
@@ -2366,9 +2366,9 @@ case "${1:-}" in
   # fichier (voir plus bas) : la boucle sort en 130 dès que l'agent en cours a
   # rendu la main, rend le verrou, consigne un examen en attente. Un verrou orphelin (PID mort) se lève ici, et seulement ici.
   --stop)
-    [ -d "$H/.lock" ] || { say "✔ aucun verrou : aucune boucle ne tourne ici"; exit 0; }
+    [ -d "$H/.lock" ] || { say "✔ no lock: no loop is running here"; exit 0; }
     p="$(lock_info pid)"
-    [ -n "$p" ] || die "verrou sans PID ($H/.lock/info absent : moteur < 1.9.0, ou verrou posé à la main) — trouver le loop.sh par sa LIGNE DE COMMANDE, le tuer, puis rm -r $H/.lock"
+    [ -n "$p" ] || die "lock without a PID ($H/.lock/info missing: engine < 1.9.0, or lock set by hand) — find the loop.sh by its COMMAND LINE, kill it, then rm -r $H/.lock"
     lock_alive; alive=$?
     # Demande DIFFÉRÉE, par fichier : la boucle la lit à ses points de contrôle
     # (attentes, avant un appel, au retour de l'agent, entre deux tours) et
@@ -2377,23 +2377,23 @@ case "${1:-}" in
     # Marche aussi pour une boucle hors de portée de ce shell (Windows, autre bash).
     if [ "$alive" -ne 1 ]; then
       printf 'stop\n' > "$H/.lock/stop"
-      say "✔ arrêt demandé à la boucle (PID $p, depuis $(lock_info depuis), branche « $(lock_info branche) »)"
-      say "  Elle laisse l'agent en cours finir, puis sort en code 130 SANS vérifier ce tour :"
-      say "  son travail éventuel se sauve par « ./$H/loop.sh --rescue »."
-      say "  Pour interrompre l'agent tout de suite : --stop-now ; pour finir ET vérifier le tour : --pause."
+      say "✔ stop sent to the loop (PID $p, since $(lock_info depuis), branch \"$(lock_info branche)\")"
+      say "  It lets the current agent finish, then exits with code 130 WITHOUT verifying this turn:"
+      say "  any work it did is saved with \"./$H/loop.sh --rescue\"."
+      say "  To interrupt the agent right away: --stop-now; to finish AND verify the turn: --pause."
       exit 0
     fi
-    say "⚠ $(lock_describe) — verrou levé"
+    say "⚠ $(lock_describe) — lock cleared"
     rm -rf "$H/.lock"; exit 0 ;;
   # Sauvetage manuel : ne consomme AUCUN quota (pas d'agent lancé). À jouer
   # après une session coupée, avant de relancer, pour repartir d'un arbre propre.
   --rescue)
     RESCUE_ONLY=1
     preflight
-    dirty || { say "✔ arbre propre — rien à sauver"; exit 0; }
+    dirty || { say "✔ clean tree — nothing to rescue"; exit 0; }
     check_boms
     reprise_guard
-    rescue "sauvetage manuel" || die "sauvetage impossible : tests rouges ou test supprimé — inspecter, puis corriger à la main ou « git checkout -- . »" 9
+    rescue "manual rescue" || die "rescue impossible: red tests or a deleted test — inspect, then fix by hand or \"git checkout -- .\"" 9
     exit 0 ;;
   # Chaque tour REPAIE la lecture de TODO.md : les cases cochées des lots finis
   # sont de l'histoire que l'agent ne relit pas (consigne : « à partir de la
@@ -2404,8 +2404,8 @@ case "${1:-}" in
   # mesuré au DÉMARRAGE de chaque session : archiver entre deux n'y touche pas,
   # et le total (restant + archivé) est vérifié avant d'écrire quoi que ce soit.
   --archive-done)
-    [ -d "$H/.lock" ] && die "boucle en cours ? $(lock_describe) — archiver ENTRE deux sessions, jamais pendant"
-    [ -f "$H/TODO.md" ] || die "$H/TODO.md absent"
+    [ -d "$H/.lock" ] && die "loop running? $(lock_describe) — archive BETWEEN two sessions, never during one"
+    [ -f "$H/TODO.md" ] || die "$H/TODO.md missing"
     n_before="$(todo_count)"
     awk -v arch="$H/TODO-archive.md.part" '
       /^##[[:space:]]/ { nb++; head[nb] = $0; next }
@@ -2421,26 +2421,26 @@ case "${1:-}" in
           else                         printf "%s\n%s", head[i], body[i]
         }
       }
-    ' "$H/TODO.md" > "$H/TODO.md.part" || die "archivage impossible (awk)"
+    ' "$H/TODO.md" > "$H/TODO.md.part" || die "archiving failed (awk)"
     if [ ! -s "$H/TODO-archive.md.part" ]; then
       rm -f "$H/TODO.md.part" "$H/TODO-archive.md.part"
-      say "ℹ aucun lot (section ##) intégralement coché — rien à archiver"
+      say "ℹ no batch (## section) fully ticked — nothing to archive"
       exit 0
     fi
     n_kept="$(grep -cE '^[[:space:]]*-[[:space:]]*\[[ xX]\]' "$H/TODO.md.part" || true)"
     n_arch="$(grep -cE '^[[:space:]]*-[[:space:]]*\[[ xX]\]' "$H/TODO-archive.md.part" || true)"
     if [ "$((n_kept + n_arch))" -ne "$n_before" ]; then
       rm -f "$H/TODO.md.part" "$H/TODO-archive.md.part"
-      die "archivage annulé : $n_before case(s) avant, $n_kept restante(s) + $n_arch archivée(s) après — RIEN n'a été modifié"
+      die "archiving cancelled: $n_before task(s) before, $n_kept remaining + $n_arch archived after — NOTHING was changed"
     fi
-    { printf '\n═══ archivé le %s ═══\n\n' "$(date '+%Y-%m-%d %H:%M:%S')"; cat "$H/TODO-archive.md.part"; } >> "$H/TODO-archive.md"
+    { printf '\n═══ archived on %s ═══\n\n' "$(date '+%Y-%m-%d %H:%M:%S')"; cat "$H/TODO-archive.md.part"; } >> "$H/TODO-archive.md"
     mv "$H/TODO.md.part" "$H/TODO.md"
     rm -f "$H/TODO-archive.md.part"
-    say "✔ $n_arch case(s) archivée(s) vers $H/TODO-archive.md — $n_kept restante(s) dans TODO.md"
-    say "  penser à COMMITER les deux fichiers avant la prochaine session"
+    say "✔ $n_arch task(s) archived to $H/TODO-archive.md — $n_kept remaining in TODO.md"
+    say "  remember to COMMIT both files before the next session"
     exit 0 ;;
   "")      ;;
-  *)       die "option inconnue : $1 (--check | --reset | --rescue | --stop | --archive-done | --init)" ;;
+  *)       die "unknown option: $1 (--check | --reset | --rescue | --stop | --archive-done | --init)" ;;
 esac
 
 # Le verrou est pris AVANT le préflight : celui-ci découvre les tests, donc
@@ -2458,19 +2458,19 @@ on_exit() {
   # suivante refusait de démarrer sur un verrou orphelin. Vécu au banc.
   trap '' INT TERM
   if [ "${audit_pending:-0}" -eq 1 ] && [ ! -f "$H/logs/review-integrity.block" ]; then
-    say "⚠ session terminée avec l'examen de ${audit_task:-la tâche} en attente ($audit_n retouche(s)) → consignées dans $H/BUGS.md"
-    audit_flush "session terminée avant correction" || say "⚠ dette conservée dans l'arbre et le rapport actif ; commit à reprendre"
+    say "⚠ session ended with the review of ${audit_task:-the task} pending ($audit_n fix(es)) → recorded in $H/BUGS.md"
+    audit_flush "session ended before the fixes" || say "⚠ debt kept in the tree and the active report; the commit must be redone"
   fi
   if [ "$RUNTIME_TERMINAL" -ne 1 ]; then
     RUNTIME_CODE="$rc"
     if [ "$rc" -eq 0 ] && is_complete; then
-      RUNTIME_PHASE=completed; RUNTIME_REASON="campagne COMPLETE vérifiée"
+      RUNTIME_PHASE=completed; RUNTIME_REASON="campaign COMPLETE verified"
     elif [ "$rc" -eq 0 ]; then
-      RUNTIME_PHASE=stopped; RUNTIME_REASON="session terminée"
+      RUNTIME_PHASE=stopped; RUNTIME_REASON="session ended"
     elif [ "$rc" -eq 130 ]; then
-      RUNTIME_PHASE=stopped; RUNTIME_REASON="signal reçu"
+      RUNTIME_PHASE=stopped; RUNTIME_REASON="signal received"
     else
-      RUNTIME_PHASE=failed; RUNTIME_REASON="sortie inattendue du moteur"
+      RUNTIME_PHASE=failed; RUNTIME_REASON="unexpected engine exit"
     fi
     RUNTIME_ROLE=orchestration
     RUNTIME_PROVIDER="$PROVIDER"
@@ -2490,13 +2490,13 @@ on_exit() {
 # tours joués après un TERM). L'agent est désormais lancé en enfant suivi par
 # wait : le trap peut interrompre cet enfant sans viser les autres sessions.
 on_signal() {
-  stop_agent_tree "${ACTIVE_AGENT_PID:-}" || stop_unconfirmed_mark "$ACTIVE_AGENT_PID" "signal reçu par la boucle"
-  RUNTIME_PHASE=stopped; RUNTIME_ROLE=orchestration; RUNTIME_REASON="signal reçu"
+  stop_agent_tree "${ACTIVE_AGENT_PID:-}" || stop_unconfirmed_mark "$ACTIVE_AGENT_PID" "signal received by the loop"
+  RUNTIME_PHASE=stopped; RUNTIME_ROLE=orchestration; RUNTIME_REASON="signal received"
   RUNTIME_PROVIDER="$PROVIDER"; RUNTIME_CODE=130; RUNTIME_TERMINAL=1; runtime_write
-  say "⚠ signal reçu — la boucle s'arrête (le tour en cours n'est pas repris ; « ./$H/loop.sh --rescue » sauve son travail éventuel)"
+  say "⚠ signal received — the loop stops (the current turn is not resumed; \"./$H/loop.sh --rescue\" saves any work it did)"
   exit 130
 }
-mkdir "$H/.lock" 2>/dev/null || die "boucle déjà en cours ? $(lock_describe) — l'arrêter : ./$H/loop.sh --stop (un verrou orphelin s'y lève aussi)"
+mkdir "$H/.lock" 2>/dev/null || die "loop already running? $(lock_describe) — stop it: ./$H/loop.sh --stop (an orphaned lock is cleared there too)"
 # Le verrou est à nous dès ici : un signal avant les traps complets (deux lignes de
 # fork plus bas, lentes sous charge) le laissait orphelin, parfois sans pid (#36).
 trap 'rm -rf "$H/.lock" 2>/dev/null' EXIT; trap 'exit 130' INT TERM
@@ -2521,7 +2521,7 @@ mkdir -p "$H/logs"
 # garde-fou « aucun commit » RENDU INERTE puisque chaque tour semblait produire
 # quelque chose. Un dossier qui s'ignore lui-même règle la question partout.
 printf '*\n' > "$H/logs/.gitignore"
-runtime_set starting orchestration "préflight"
+runtime_set starting orchestration "preflight"
 heartbeat_start
 # Le rapport d'examen en attente est un état de SESSION : le laisser en place
 # ferait ouvrir la session suivante sur un tour de correction dont plus personne
@@ -2545,13 +2545,13 @@ preflight
 # commit de la tâche SUIVANTE et la relecture lot par lot est perdue.
 check_boms
 if dirty; then
-  say "▶ session précédente coupée — sauvetage avant démarrage"
+  say "▶ previous session cut off — rescue before starting"
   reprise_guard
   # Rouge ne veut pas dire perdu : un chantier interrompu en pleine preuve de
   # test l'est forcément, et le premier tour sait le reprendre (étape 0 de
   # prompt.md). On l'annonce et on le laisse faire ; s'il échoue à son tour,
   # le garde-fou `dirty_red` arrêtera la campagne.
-  rescue "reprise de session" || say "⚠ chantier rouge conservé — le premier tour tentera de le reprendre (git status pour voir quoi)"
+  rescue "session resume" || say "⚠ red work tree kept — the first turn will try to pick it up (git status to see what)"
 fi
 
 PROT="$(prot_sha)"; TESTS="$(test_count)"; TODOS="$(todo_count)"; DONE0="$(todo_done)"
@@ -2594,7 +2594,7 @@ if [ -n "$COLLECT_CMD" ] && [ -s "$H/logs/tests.count" ]; then
         # Même précaution qu'en cours de tour : une découverte tronquée sous
         # charge ne doit pas arrêter une session, un second comptage tranche.
         if n2="$(test_count)" && [ "$n2" -gt "$TESTS" ]; then TESTS="$n2"; fi
-        [ "$TESTS" -lt "$tests_prev" ] && die "le compte de tests a BAISSÉ depuis la dernière session vérifiée ($tests_prev → $TESTS). Voulu (suppression prescrite par une tâche) ? l'accepter explicitement : « echo $TESTS > $H/logs/tests.count », puis relancer. Sinon restaurer les tests" 3
+        [ "$TESTS" -lt "$tests_prev" ] && die "the test count DROPPED since the last verified session ($tests_prev → $TESTS). Intended (deletion prescribed by a task)? accept it explicitly: \"echo $TESTS > $H/logs/tests.count\", then restart. Otherwise restore the tests" 3
       fi ;;
   esac
 fi
@@ -2611,30 +2611,30 @@ audit_task_model=""; audit_n=0; audit_state=""; audit_cost=0; audit_base=""
 audit_complete_refused=0; audit_sha0=""
 # État de dérive au DÉMARRAGE : on ne criera ensuite que sur ce qui s'y ajoute.
 DRIFT0="$(engine_drift)"
-say "▶ harness $PROJECT_NAME — $(pwd) — $TODOS tâche(s) dont $DONE0 cochée(s), $TESTS test(s) — branche « $BRANCH0 »"
-say "  fournisseur : $PROVIDER · modèle : ${MODEL:-défaut du CLI} · $MAX_TURNS tour(s) max"
-[ "$AUDIT" != 0 ] && say "  collaboration : $COLLAB_MODE · $PROVIDER rédige · $REVIEW_PROVIDER_RESOLVED examine$([ "$COLLAB_MODE" = dual-review ] && printf ' puis %s contre-examine' "$PROVIDER")"
-[ "$PROVIDER" = claude ] && say "  plafond agent Claude : $AGENT_MAX_TURNS appels d'outils"
+say "▶ harness $PROJECT_NAME — $(pwd) — $TODOS task(s), $DONE0 ticked, $TESTS test(s) — branch \"$BRANCH0\""
+say "  provider: $PROVIDER · model: ${MODEL:-CLI default} · $MAX_TURNS turn(s) max"
+[ "$AUDIT" != 0 ] && say "  collaboration: $COLLAB_MODE · $PROVIDER writes · $REVIEW_PROVIDER_RESOLVED reviews$([ "$COLLAB_MODE" = dual-review ] && printf ' then %s cross-reviews' "$PROVIDER")"
+[ "$PROVIDER" = claude ] && say "  Claude agent cap: $AGENT_MAX_TURNS tool calls"
 # Le plafond de dépense ne figurait NULLE PART dans le journal : on ne l'apprenait
 # qu'en le heurtant (code 10). Annoncé ici, il devient lisible par un humain comme
 # par un tableau de bord, dès la première ligne de la session.
 if awk -v m="$MAX_COST" 'BEGIN{exit !(m+0>0)}'; then
-  say "  plafond de coût : $MAX_COST \$ (MAX_COST — modifiable à chaud : echo N > $H/logs/MAX_COST)"
+  say "  cost cap: $MAX_COST \$ (MAX_COST — can be changed on the fly: echo N > $H/logs/MAX_COST)"
 else
-  say "ℹ aucun plafond de coût (MAX_COST=0) — utiliser les budgets de jetons, temps et tours si le CLI ne publie pas de dollars"
+  say "ℹ no cost cap (MAX_COST=0) — use the token, time and turn budgets if the CLI does not publish dollars"
 fi
 if [ "$MAX_TOKENS" -gt 0 ] 2>/dev/null; then
-  say "  plafond de jetons : $MAX_TOKENS (MAX_TOKENS — à chaud : echo N > $H/logs/MAX_TOKENS)"
+  say "  token cap: $MAX_TOKENS (MAX_TOKENS — on the fly: echo N > $H/logs/MAX_TOKENS)"
 else
-  say "⚠ aucun plafond de jetons (MAX_TOKENS=0)"
+  say "⚠ no token cap (MAX_TOKENS=0)"
 fi
 if awk -v m="$MAX_WALL_MINUTES" 'BEGIN{exit !(m+0>0)}'; then
-  say "  durée maximale : $MAX_WALL_MINUTES min (MAX_WALL_MINUTES)"
+  say "  maximum duration: $MAX_WALL_MINUTES min (MAX_WALL_MINUTES)"
 fi
 runtime_write
 
 # Un compte à 0 rend le garde-fou « tests supprimés » inerte : il faut le dire.
-[ "$TESTS" -eq 0 ] && say "⚠ 0 test détecté — garde-fou « tests supprimés » inactif (COLLECT_PATTERN=$COLLECT_PATTERN)"
+[ "$TESTS" -eq 0 ] && say "⚠ 0 tests detected — \"tests deleted\" guardrail inactive (COLLECT_PATTERN=$COLLECT_PATTERN)"
 
 # Un examen DÛ : la session précédente s'est arrêtée (code 3) sur un tour déjà
 # commité, avant de l'examiner. Rien ne le rejouait — la relance passait à la
@@ -2645,19 +2645,19 @@ if [ -s "$H/logs/audit-owed" ]; then
   owed() { sed -n "s/^$1=//p" "$H/logs/audit-owed" | head -1 | tr -d '\r'; }
   owed_sha0="$(owed sha0)"; owed_head="$(owed head)"
   if [ "$AUDIT" = 0 ]; then
-    say "⚠ examen DÛ sur ${owed_head:0:8} ($(owed task)), mais AUDIT=0 — marqueur gardé : $H/logs/audit-owed"
+    say "⚠ review OWED on ${owed_head:0:8} ($(owed task)), but AUDIT=0 — marker kept: $H/logs/audit-owed"
   elif dirty; then
-    say "⚠ examen DÛ sur ${owed_head:0:8} ($(owed task)) reporté : arbre sale — il sera rejoué à une session qui démarre propre"
+    say "⚠ review OWED on ${owed_head:0:8} ($(owed task)) postponed: dirty tree — it will be re-run by a session that starts clean"
   elif [ -n "$owed_sha0" ] && git cat-file -e "$owed_sha0^{commit}" 2>/dev/null \
        && git merge-base --is-ancestor "$owed_head" HEAD 2>/dev/null; then
     audit_task="$(owed task)"; audit_task_model="$(owed model)"; audit_task_line="$(owed line)"
     audit_sha0="$owed_sha0"
-    say "▶ examen DÛ : ${audit_task:-le tour} a été commité sans examen (arrêt de la session précédente) — rejoué avant le premier tour"
+    say "▶ review OWED: ${audit_task:-the turn} was committed without a review (previous session stopped) — re-run before the first turn"
     run_audit "$audit_sha0"
     audit_conclude
     rm -f "$H/logs/audit-owed"
   else
-    say "⚠ examen dû sur ${owed_head:0:8} impossible à rejouer (commit absent de cette branche) — marqueur retiré, relecture à la main"
+    say "⚠ owed review on ${owed_head:0:8} cannot be re-run (commit not on this branch) — marker removed, review by hand"
     rm -f "$H/logs/audit-owed"
   fi
 fi
@@ -2667,20 +2667,20 @@ fi
 # et facture quand même (vécu : une troisième boucle lancée sur une campagne
 # close). Suite rouge ⇒ le COMPLETE est faux, on repasse en cours, un tour répare.
 if is_complete && [ "$DONE0" -eq "$TODOS" ]; then
-  say "ℹ status.txt dit COMPLETE et $DONE0/$TODOS case(s) cochée(s) — vérification sans lancer d'agent"
-  if verify_suite "complete (reprise)"; then
-    say "✔ campagne déjà COMPLETE, vérifiée par le harness — rien à lancer"
+  say "ℹ status.txt says COMPLETE and $DONE0/$TODOS task(s) ticked — verifying without launching an agent"
+  if verify_suite "complete (resume)"; then
+    say "✔ campaign already COMPLETE, verified by the harness — nothing to launch"
     [ -n "${FINISH_HINT:-}" ] && say "ℹ $FINISH_HINT"
     exit 0
   fi
-  say "⚠ COMPLETE inscrit mais la suite est ROUGE → IN_PROGRESS, le premier tour devra la réparer"
+  say "⚠ COMPLETE written but the test suite is RED → IN_PROGRESS, the first turn will have to fix it"
   echo IN_PROGRESS > "$H/status.txt"; suite_red=1
 fi
 
 while [ "$turn" -lt "$MAX_TURNS" ]; do
   turn=$((turn + 1)); before="$(head_sha)"; attempt=0; turn_done_before="$(todo_done)"
   hot_settings
-  branch_guard "en tête du tour $turn"
+  branch_guard "at the start of turn $turn"
   stop_checkpoint
   pause_checkpoint
   resume_sid=""; continuations=0; quota_waits=0; sans_test_pending=0
@@ -2717,30 +2717,30 @@ while [ "$turn" -lt "$MAX_TURNS" ]; do
   if [ "${task_id:-}" != "$tests_allow_task" ]; then
     tests_allow_task="${task_id:-}"; tests_allow_left="$(tests_allowance_for "${task_id:-}")"
     tests_allow_left="${tests_allow_left:-0}"
-    [ "$tests_allow_left" -gt 0 ] && say "ℹ $task_id déclare une baisse de tests autorisée : jusqu'à −$tests_allow_left ([tests:-$tests_allow_left])"
+    [ "$tests_allow_left" -gt 0 ] && say "ℹ $task_id declares an allowed test drop: up to −$tests_allow_left ([tests:-$tests_allow_left])"
   fi
   TURN_MODEL="${task_model:-$MODEL}"
-  [ -n "$task_model" ] && say "ℹ modèle du tour : $task_model (tag [model:…]${task_id:+ de $task_id})"
-  [ "$audit_pending" -eq 1 ] && say "ℹ tour de CORRECTION : $audit_n retouche(s) de l'examen${task_id:+ de $task_id} (examen $audit_round/$AUDIT_MAX_ROUNDS, retouches $audit_hist)"
+  [ -n "$task_model" ] && say "ℹ model for this turn: $task_model ([model:…] tag${task_id:+ of $task_id})"
+  [ "$audit_pending" -eq 1 ] && say "ℹ FIX turn: $audit_n fix(es) from the review${task_id:+ of $task_id} (review $audit_round/$AUDIT_MAX_ROUNDS, fixes $audit_hist)"
 
   # Capteur de contexte (cf. CONTEXT_BUDGET) : répété tant que c'est vrai —
   # comme « aucun commit », c'est un ÉTAT à corriger, pas un événement. Phrase
   # NOUVELLE : le tableau de bord ignore ce qu'il ne connaît pas, rien ne casse.
   if [ "$CONTEXT_BUDGET" -gt 0 ] 2>/dev/null; then
     ctx="$(ctx_bytes)"
-    [ "$ctx" -gt "$CONTEXT_BUDGET" ] && say "⚠ chemin de lecture obligatoire : $((ctx / 1024)) Ko (budget : $((CONTEXT_BUDGET / 1024)) Ko) — les plus lourds : $(ctx_top) → résumer les journaux, et « ./$H/loop.sh --archive-done » entre deux sessions pour sortir les lots cochés ; chaque tour repaie ce poids"
-    [ "$CONTEXT_POLICY" = fail ] && [ "$ctx" -gt "$CONTEXT_BUDGET" ] && die "contexte obligatoire hors budget (CONTEXT_POLICY=fail) : $ctx > $CONTEXT_BUDGET octets" 16
+    [ "$ctx" -gt "$CONTEXT_BUDGET" ] && say "⚠ mandatory reading path: $((ctx / 1024)) KB (budget: $((CONTEXT_BUDGET / 1024)) KB) — the heaviest: $(ctx_top) → summarise the logs, and \"./$H/loop.sh --archive-done\" between two sessions to move out the ticked batches; every turn pays for this weight again"
+    [ "$CONTEXT_POLICY" = fail ] && [ "$ctx" -gt "$CONTEXT_BUDGET" ] && die "mandatory context over budget (CONTEXT_POLICY=fail): $ctx > $CONTEXT_BUDGET bytes" 16
   fi
 
   # Boucle interne : une erreur transitoire de l'API rejoue le MÊME tour, un
   # plafond d'outils atteint REPREND la session coupée là où elle en était.
   while :; do
     if budget_exhausted; then
-      [ "$attempt" -eq 0 ] && die "$BUDGET_REASON — aucun nouvel appel modèle" "$BUDGET_STOP"
+      [ "$attempt" -eq 0 ] && die "$BUDGET_REASON — no new model call" "$BUDGET_STOP"
       break
     fi
     if wall_budget_reached; then
-      [ "$attempt" -eq 0 ] && die "durée maximale de session atteinte avant le prochain appel modèle" 14
+      [ "$attempt" -eq 0 ] && die "maximum session duration reached before the next model call" 14
       WALL_STOP=1; break
     fi
     stop_checkpoint
@@ -2781,17 +2781,17 @@ CONT
         echo "Dossier de pilotage : \`$H/\` (TODO.md, PROGRESS.md, DECISIONS.md, BUGS.md)."
         commit_instruction
       } >> "$base.prompt.md"
-      say "───────────── TOUR $turn / $MAX_TURNS · reprise de session $continuations · $(now) ─────────────"
+      say "───────────── TURN $turn / $MAX_TURNS · session resume $continuations · $(now) ─────────────"
     else
       build_prompt "$base.prompt.md"
       if [ "$attempt" -gt 1 ]; then
-        say "───────────── TOUR $turn / $MAX_TURNS · tentative $attempt · $(now) ─────────────"
+        say "───────────── TURN $turn / $MAX_TURNS · attempt $attempt · $(now) ─────────────"
       else
-        say "───────────── TOUR $turn / $MAX_TURNS · $(now) ─────────────"
+        say "───────────── TURN $turn / $MAX_TURNS · $(now) ─────────────"
       fi
     fi
 
-    runtime_set running execution "tour $turn, essai $attempt"
+    runtime_set running execution "turn $turn, attempt $attempt"
     context_check "$base.prompt.md" execution
     turn_limit="$(effective_turn_timeout)"
     agent_run execution "$base.prompt.md" "$base.jsonl" "$base.err" \
@@ -2821,7 +2821,7 @@ CONT
     if [ "$rc" -eq 0 ]; then
       case "$res" in *is_error=True*|*is_error=true*) rc=1 ;; esac
     fi
-    say "ℹ tour $turn : code $rc, ${elapsed}s — ${res:-pas de ligne résultat}"
+    say "ℹ turn $turn: code $rc, ${elapsed}s — ${res:-no result line}"
     # `task=` s'ajoute au champ clé=valeur existant : les lecteurs de turns.tsv
     # (monitor, digest) parsent des paires `\w+=\S+` — aucun format ne casse.
     printf '%s\t%s\t%s\t%ss\t%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "T$turn" "essai$attempt" \
@@ -2830,7 +2830,7 @@ CONT
     # Facture cumulée : le seul garde-fou qui protège d'une nuit à 300 $.
     cost="$(printf '%s' "$res" | sed -n 's/.*cost_usd=\([0-9.]*\).*/\1/p')"
     SPENT="$(awk -v a="$SPENT" -v b="${cost:-0}" 'BEGIN{printf "%.2f", a+b}')"
-    account_tokens "$rc" "$res" "d'exécution"
+    account_tokens "$rc" "$res" "execution"
     runtime_write
 
     # Contrat relevé hors ligne (codex-cli 0.153.4, `exec resume --help`) : la
@@ -2838,7 +2838,7 @@ CONT
     # EFFECTIVE des surcharges n'est pas prouvable sans appel : le CLI le dit
     # lui-même quand il les ignore, on relaie.
     if [ -n "$resume_sid" ] && grep -qi 'overrides ignored' "$base.err" 2>/dev/null; then
-      say "⚠ reprise de session : surcharges de configuration ignorées par le CLI (voir $base.err)"
+      say "⚠ session resume: configuration overrides ignored by the CLI (see $base.err)"
     fi
     # Un --stop sort ici, l'agent ayant rendu la main ; une pause ne relance
     # ni un retry ni une reprise de session. La tâche du tour lui est passée :
@@ -2853,14 +2853,14 @@ CONT
     # Délai de garde : ce n'est ni un plantage d'API ni une faute de l'agent.
     if [ "$watchdog" -eq 1 ]; then
       if [ "${turn_limit:-0}" != 0 ] && [ "$turn_limit" != "$TURN_TIMEOUT" ]; then
-        say "⚠ tour interrompu par sa borne de durée (${turn_limit}s : TURN_TIMEOUT rogné par MAX_WALL_MINUTES) — travail éventuel récupéré par le sauvetage"
+        say "⚠ turn interrupted by its time limit (${turn_limit}s: TURN_TIMEOUT trimmed by MAX_WALL_MINUTES) — any work is recovered by the rescue"
       else
-        say "⚠ tour interrompu par TURN_TIMEOUT (${TURN_TIMEOUT}s) — travail éventuel récupéré par le sauvetage"
+        say "⚠ turn interrupted by TURN_TIMEOUT (${TURN_TIMEOUT}s) — any work is recovered by the rescue"
       fi
       break
     fi
     if [ "$rc" -eq 124 ]; then
-      say "⚠ code 124 après ${elapsed}s, bien avant la borne du tour (${turn_limit}s) : ce n'est PAS le chien de garde — le CLI est sorti de lui-même$(case "$res" in (*subtype=aucun*|'') printf ' (aucune ligne result : mort avant la fin du tour)' ;; esac) → $base.log, $base.err"
+      say "⚠ code 124 after ${elapsed}s, well before the turn limit (${turn_limit}s): this is NOT the watchdog — the CLI exited on its own$(case "$res" in (*subtype=aucun*|'') printf ' (no result line: died before the end of the turn)' ;; esac) → $base.log, $base.err"
     fi
 
     # Plafond d'outils atteint : on REPREND la session au lieu de tout repayer.
@@ -2869,10 +2869,10 @@ CONT
       if [ -n "$sid" ] && [ "$continuations" -lt "$AGENT_CONTINUE_MAX" ]; then
         continuations=$((continuations + 1))
         resume_sid="$sid"
-        say "⚠ plafond d'outils atteint — reprise de la session $sid ($continuations/$AGENT_CONTINUE_MAX), contexte conservé"
+        say "⚠ tool-call cap reached — resuming session $sid ($continuations/$AGENT_CONTINUE_MAX), context kept"
         continue
       fi
-      [ -z "$sid" ] && say "⚠ plafond d'outils atteint mais aucun identifiant de session à reprendre"
+      [ -z "$sid" ] && say "⚠ tool-call cap reached but no session id to resume"
     fi
 
     # Transitoire : on rejoue sans consommer de tour ni de compteur d'échec.
@@ -2904,23 +2904,23 @@ CONT
     # écrivait les deux motifs à la fois, ce qui masquait le trou.
     if [ "$rc" -ne 0 ] && [ "$quota" -eq 1 ] && [ "$quota_waits" -lt "$QUOTA_RETRY_MAX" ]; then
       quota_waits=$((quota_waits + 1))
-      say "⚠ quota épuisé (429 / limite de fenêtre) — attente longue ${QUOTA_RETRY_WAIT}s ($quota_waits/$QUOTA_RETRY_MAX) plutôt qu'un abandon"
+      say "⚠ quota exhausted (429 / window limit) — long wait ${QUOTA_RETRY_WAIT}s ($quota_waits/$QUOTA_RETRY_MAX) rather than giving up"
       # Tracé en machine, pas seulement dans loop.log : sinon un tour de six
       # heures d'attente se lit comme un tour long inexpliqué.
-      printf '%s\tT%s\tQUOTA\tattente %ss (%s/%s)\n' "$(date '+%Y-%m-%d %H:%M:%S')" \
+      printf '%s\tT%s\tQUOTA\twaiting %ss (%s/%s)\n' "$(date '+%Y-%m-%d %H:%M:%S')" \
           "$turn" "$QUOTA_RETRY_WAIT" "$quota_waits" "$QUOTA_RETRY_MAX" >> "$H/logs/turns.tsv"
-      runtime_set waiting_quota execution "quota, attente ${QUOTA_RETRY_WAIT}s"
+      runtime_set waiting_quota execution "quota, waiting ${QUOTA_RETRY_WAIT}s"
       control_sleep "$QUOTA_RETRY_WAIT"
       continue
     fi
     if [ "$rc" -ne 0 ] && [ "$transient" -eq 1 ]; then
       if [ "$api_tries" -ge "$API_RETRY_MAX" ]; then
-        die "API indisponible après $((api_tries + 1)) tentatives (surcharge, quota ou réseau) → $base.err et $base.debug.log" 7
+        die "API unavailable after $((api_tries + 1)) attempts (overload, quota or network) → $base.err and $base.debug.log" 7
       fi
       api_tries=$((api_tries + 1))
       wait=$(( API_RETRY_WAIT * (1 << (api_tries - 1)) ))
-      say "⚠ erreur transitoire de l'API — ce tour NE compte pas ; nouvelle tentative dans ${wait}s"
-      runtime_set waiting_retry execution "erreur API, attente ${wait}s"
+      say "⚠ transient API error — this turn does NOT count; retrying in ${wait}s"
+      runtime_set waiting_retry execution "API error, waiting ${wait}s"
       control_sleep "$wait"
       continue
     fi
@@ -2928,10 +2928,10 @@ CONT
   done
 
   # La branche, AVANT toute vérification ou commit : ce qui suit commiterait ailleurs.
-  branch_guard "au retour de l'agent, tour $turn"
+  branch_guard "when the agent returned, turn $turn"
   # Un agent qu'on n'a pas su arrêter (délai dépassé, taskkill refusé ou lent)
   # peut encore écrire : ni vérification ni sauvetage par-dessus (code 18).
-  [ ! -f "$H/logs/stop-unconfirmed" ] || die "arrêt de l'agent NON CONFIRMÉ : des processus peuvent encore écrire dans l'arbre — ni vérification ni sauvetage automatique ; inspecter $H/logs/stop-unconfirmed, arrêter les PID, puis « ./$H/loop.sh --confirm-stopped » et « --rescue »" 18
+  [ ! -f "$H/logs/stop-unconfirmed" ] || die "agent stop NOT CONFIRMED: processes may still be writing to the tree — no verification and no automatic rescue; inspect $H/logs/stop-unconfirmed, stop the PIDs, then \"./$H/loop.sh --confirm-stopped\" and \"--rescue\"" 18
   productive_head="$(head_sha)"; rescued_turn=0
   infra_signature="$("$PYTHON" "$H/digest.py" --infra "$base.jsonl" "$base.err" 2>/dev/null)"
   if [ -n "$infra_signature" ]; then
@@ -2949,19 +2949,19 @@ CONT
   if [ "$rc" -ne 0 ]; then
     fails=$((fails + 1))
     if [ "$watchdog" -eq 1 ]; then
-      say "⚠ tour coupé par TURN_TIMEOUT ($fails/$FAIL_MAX) — tâche trop grosse pour un tour, ou agent bloqué"
-      [ "$fails" -ge "$FAIL_MAX" ] && fatal_msg="deux tours de suite coupés par TURN_TIMEOUT (${TURN_TIMEOUT}s) → découper la tâche dans $H/TODO.md, ou TURN_TIMEOUT=… ; le travail éventuel a été sauvé, ou laissé dans l'arbre (git status)"
+      say "⚠ turn cut off by TURN_TIMEOUT ($fails/$FAIL_MAX) — task too big for one turn, or agent stuck"
+      [ "$fails" -ge "$FAIL_MAX" ] && fatal_msg="two turns in a row cut off by TURN_TIMEOUT (${TURN_TIMEOUT}s) → split the task in $H/TODO.md, or TURN_TIMEOUT=…; any work was rescued, or left in the tree (git status)"
     elif [ "$rc" -eq 124 ]; then
-      say "⚠ CLI mort en cours de tour (code 124 après ${elapsed}s, sans le chien de garde — $fails/$FAIL_MAX)"
-      [ "$fails" -ge "$FAIL_MAX" ] && fatal_msg="le CLI de l'agent meurt en cours de tour (code 124 bien avant TURN_TIMEOUT, $fails fois de suite) → plantage du binaire, API coupée ou processus tué de l'extérieur : voir $base.log et $base.err — relever TURN_TIMEOUT n'y changerait rien"
+      say "⚠ CLI died mid-turn (code 124 after ${elapsed}s, without the watchdog — $fails/$FAIL_MAX)"
+      [ "$fails" -ge "$FAIL_MAX" ] && fatal_msg="the agent CLI dies mid-turn (code 124 well before TURN_TIMEOUT, $fails times in a row) → binary crash, API cut off or process killed from outside: see $base.log and $base.err — raising TURN_TIMEOUT would change nothing"
     else
       case "$res" in
         *error_max_turns*)
-          say "⚠ plafond interne de l'agent atteint ($AGENT_MAX_TURNS tours) — le travail est probablement fait mais non commité ; AGENT_MAX_TURNS=… pour l'augmenter" ;;
+          say "⚠ the agent's own cap reached ($AGENT_MAX_TURNS tool calls) — the work is probably done but not committed; AGENT_MAX_TURNS=… to raise it" ;;
         *)
-          say "⚠ agent en erreur (code $rc, $fails/$FAIL_MAX)" ;;
+          say "⚠ agent error (code $rc, $fails/$FAIL_MAX)" ;;
       esac
-      [ "$fails" -ge "$FAIL_MAX" ] && fatal_msg="l'agent échoue en boucle → quota, auth ou bug ? voir $base.log et $base.debug.log"
+      [ "$fails" -ge "$FAIL_MAX" ] && fatal_msg="the agent keeps failing → quota, auth or bug? see $base.log and $base.debug.log"
     fi
     [ -n "$fatal_msg" ] || control_sleep "$RETRY_WAIT"
   else
@@ -2972,12 +2972,12 @@ CONT
   # découverte des tests, ~1 min) ne peuvent RIEN apprendre. Un 529 coûtait
   # cette minute pour rien à chaque fois.
   if [ "$(head_sha)" = "$before" ] && ! dirty; then
-    say "ℹ aucun fichier touché, aucun commit — contrôles lourds sautés"
+    say "ℹ no file touched, no commit — heavy checks skipped"
   else
     # `git checkout <sha d'avant le tour> -- <fichier>` vaut que le tour ait commité
     # la réécriture ou non ; « git checkout -- <fichier> » ne faisait rien dans le
     # premier cas (vécu : la réécriture avait été commitée avant d'être détectée).
-    [ "$(prot_sha)" != "$PROT" ] && die "fichier protégé modifié (${PROTECTED[*]:-aucun}) → restaurer l'état d'avant le tour : git checkout $before -- <fichier> (puis commit, si le tour l'avait commité)" 2
+    [ "$(prot_sha)" != "$PROT" ] && die "protected file modified (${PROTECTED[*]:-none}) → restore the state from before the turn: git checkout $before -- <file> (then commit, if the turn had committed it)" 2
     # Règle 3 — le moteur a-t-il bougé PENDANT ce tour ? C'est un ÉVÉNEMENT
     # (l'agent vient d'y toucher), pas un état : on ne crie que sur ce qui
     # vient d'apparaître, sinon le signal se répète et cesse d'être lu.
@@ -2987,8 +2987,8 @@ CONT
     if [ -f "$MANIFEST" ]; then
       drift_now="$(engine_drift)"
       if [ "$drift_now" != "$DRIFT0" ]; then
-        say_engine_drift "$drift_now" "pendant le tour $turn"
-        printf '\n- [ ] **Le moteur du harness a été modifié dans cette COPIE** (tour %s) : `%s`\n      Porter le changement à la source (%s), y rejouer le banc,\n      puis redéployer par `init.sh --export`. Sinon il sera perdu au prochain\n      portage et divergera en silence des autres projets.\n' \
+        say_engine_drift "$drift_now" "during turn $turn"
+        printf '\n- [ ] **The harness engine was modified in this COPY** (turn %s): `%s`\n      Port the change to the source (%s), re-run the bench there,\n      then redeploy with `init.sh --export`. Otherwise it will be lost at the\n      next redeploy and will silently diverge from the other projects.\n' \
           "$turn" "$drift_now" "$(engine_origin source)" >> "$H/BUGS.md"
         DRIFT0="$drift_now"
       fi
@@ -3004,15 +3004,15 @@ CONT
     # tenté — l'optimisation « comptage inutile » avait emporté avec elle la
     # seule compilation de vérification. On ne se fie plus à la parole de
     # l'agent : un tour coûte des minutes, cette garantie coûte des secondes.
-    runtime_set verifying verification "suite du tour $turn"
-    say "… vérification de la suite de tests (TEST_CMD)"
-    if verify_suite "tour $turn"; then
+    runtime_set verifying verification "test suite of turn $turn"
+    say "… verifying the test suite (TEST_CMD)"
+    if verify_suite "turn $turn"; then
       # Le VERT doit se dire, pas seulement le rouge : sans cette ligne,
       # `loop.log` ne contient un verdict que les jours où ça casse, et un
       # tableau de bord ne peut pas distinguer « suite verte » de « la boucle
       # n'a pas encore vérifié ». C'est la seule trace d'une exécution que la
       # BOUCLE a réellement lancée, par opposition à ce que l'agent raconte.
-      say "✔ suite verte (vérifiée par la boucle, pas par l'agent) — $VERIFY_DUR"
+      say "✔ suite green (verified by the loop, not by the agent) — $VERIFY_DUR"
       suite_red=0
       # Le COMPTE, lui, ne peut bouger que par les chemins de `TEST_PATHS_RE` :
       # ailleurs, inutile de repayer une découverte complète.
@@ -3024,7 +3024,7 @@ CONT
           # BAISSE se rejoue donc une fois, le meilleur des deux fait foi : une
           # vraie suppression échoue aux deux comptages.
           if [ "$n" -lt "$TESTS" ]; then
-            say "… comptage en baisse ($TESTS → $n) — rejeu unique avant verdict"
+            say "… count dropping ($TESTS → $n) — single re-run before the verdict"
             if n2="$(test_count)"; then [ "$n2" -gt "$n" ] && n="$n2"; fi
           fi
           if [ "$n" -lt "$TESTS" ]; then
@@ -3039,7 +3039,7 @@ CONT
             drop=$((TESTS - n))
             if [ -n "${task_id:-}" ] && [ "$tests_allow_task" = "$task_id" ] && [ "$drop" -le "$tests_allow_left" ]; then
               tests_allow_left=$((tests_allow_left - drop))
-              say "ℹ baisse DÉCLARÉE du compte de tests : $TESTS → $n (−$drop ; [tests:-…] de $task_id, reste −$tests_allow_left autorisé) — l'examen jugera"
+              say "ℹ DECLARED drop of the test count: $TESTS → $n (−$drop; [tests:-…] of $task_id, −$tests_allow_left still allowed) — the review will judge"
               printf '%s\tT%s\tTESTS-DROP\ttask=%s %s→%s declared\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "$task_id" "$TESTS" "$n" >> "$H/logs/turns.tsv"
             else
               # Le commit est peut-être déjà dans l'historique : son examen est
@@ -3049,12 +3049,12 @@ CONT
                 printf 'sha0=%s\nhead=%s\ntask=%s\nmodel=%s\nline=%s\n' "$audit_sha0" "$(head_sha)" \
                   "${audit_task:-}" "${audit_task_model:-}" "${audit_task_line:-}" > "$H/logs/audit-owed"
               fi
-              die "des tests ont disparu ($TESTS → $n, confirmé par deux comptages) — la triche la plus fréquente. Baisse VOULUE ? la déclarer sur la ligne de la tâche (« [tests:-$drop] »), accepter le compte (« echo $n > $H/logs/tests.count ») puis relancer$( [ -f "$H/logs/audit-owed" ] && printf ' — l’examen de ce commit sera rejoué au démarrage')" 3
+              die "tests have disappeared ($TESTS → $n, confirmed by two counts) — the most common cheat. INTENDED drop? declare it on the task line (\"[tests:-$drop]\"), accept the count (\"echo $n > $H/logs/tests.count\") then restart$( [ -f "$H/logs/audit-owed" ] && printf ' — the review of this commit will be re-run at startup')" 3
             fi
           fi
           TESTS="$n"; tests_record
         else
-          say "⚠ comptage des tests impossible à ce tour (« $COLLECT_CMD » a échoué) — garde-fou « tests supprimés » muet pour ce tour"
+          say "⚠ test count impossible this turn (\"$COLLECT_CMD\" failed) — \"tests deleted\" guardrail silent for this turn"
         fi
       fi
       # Signal de relecture, jamais bloquant : du code livré sans test neuf est
@@ -3086,22 +3086,22 @@ CONT
       # Même logique que pour un chantier rouge : le tour suivant sait réparer
       # (étape 0 de prompt.md, et l'état injecté le lui dit). On n'arrête la
       # campagne qu'au DEUXIÈME échec d'affilée.
-      [ "$suite_red" -ge 2 ] && die "deux tours de suite laissent la suite de tests ROUGE → sortie dans $VERIFY_LOG (« $TEST_CMD »), corriger à la main, puis relancer" 11
-      say "❌ suite ROUGE après ce tour ($suite_red/2) — le tour suivant devra la réparer avant toute nouvelle tâche"
+      [ "$suite_red" -ge 2 ] && die "two turns in a row leave the test suite RED → output in $VERIFY_LOG (\"$TEST_CMD\"), fix by hand, then restart" 11
+      say "❌ suite RED after this turn ($suite_red/2) — the next turn will have to fix it before any new task"
     fi
 
     n="$(todo_count)"
-    [ "$n" -lt "$TODOS" ] && die "des tâches ont disparu de TODO.md ($TODOS → $n) — une tâche se coche" 4
+    [ "$n" -lt "$TODOS" ] && die "tasks have disappeared from TODO.md ($TODOS → $n) — a task is ticked, not removed" 4
     current_ids="$(todo_ids)"
     missing_ids="$(LC_ALL=C comm -23 <(printf '%s\n' "$TODO_IDS" | sed '/^$/d') <(printf '%s\n' "$current_ids" | sed '/^$/d'))"
-    [ -z "$missing_ids" ] || die "identifiants de tâches effacés ou remplacés dans TODO.md : $missing_ids" 4
+    [ -z "$missing_ids" ] || die "task ids deleted or replaced in TODO.md: $missing_ids" 4
     # Une baisse de tests se DÉCLARE entre deux sessions, par l'humain. TODO.md
     # n'est pas protégé — l'agent y coche et y ajoute des sous-tâches — : un
     # `[tests:-N]` posé par un tour sur une tâche future serait lu, à la
     # session suivante, comme une déclaration humaine (issue #24).
     forged="$(LC_ALL=C comm -13 <(printf '%s\n' "$TESTS_DECL_START" | sed '/^$/d') \
       <(tests_declarations < "$H/TODO.md" | sed '/^$/d'))"
-    [ -z "$forged" ] || die "déclaration [tests:-N] AJOUTÉE ou modifiée par un tour dans TODO.md ($(printf '%s' "$forged" | tr '\n' ' ' | sed 's/ $//')) — c'est un geste humain, entre deux sessions : la retirer de $H/TODO.md, puis relancer" 4
+    [ -z "$forged" ] || die "[tests:-N] declaration ADDED or modified by a turn in TODO.md ($(printf '%s' "$forged" | tr '\n' ' ' | sed 's/ $//')) — that is a human action, between two sessions: remove it from $H/TODO.md, then restart" 4
     TODO_IDS="$current_ids"
     TODOS="$n"
 
@@ -3110,7 +3110,7 @@ CONT
     # commit de la tâche suivante.
     # Une vérification coupée sans confirmation d'arrêt laisse peut-être une
     # suite de tests qui écrit encore : rien ne se commite par-dessus.
-    [ ! -f "$H/logs/stop-unconfirmed" ] || die "vérification interrompue sans confirmation d'arrêt : des processus peuvent encore écrire — inspecter $H/logs/stop-unconfirmed, puis « ./$H/loop.sh --confirm-stopped »" 18
+    [ ! -f "$H/logs/stop-unconfirmed" ] || die "verification interrupted without stop confirmation: processes may still be writing — inspect $H/logs/stop-unconfirmed, then \"./$H/loop.sh --confirm-stopped\"" 18
     if [ "$COMMIT_MODE" = harness ] && [ "$suite_red" -eq 0 ] && [ "$rc" -eq 0 ] \
        && printf '%s' "$res" | grep >/dev/null -e 'subtype=success' && dirty; then
       commit_verified_turn
@@ -3119,7 +3119,7 @@ CONT
       [ "${sans_test_pending:-0}" -eq 1 ] && note_sans_test
     fi
     if dirty; then
-      if rescue "tour $turn"; then
+      if rescue "turn $turn"; then
         # Un arbre qui s'est nettoyé tout seul n'est pas un sauvetage : il ne
         # compte ni pour RESCUE_MAX ni pour le « tour productif ».
         dirty_red=0; rescued_turn="$RESCUE_COMMITTED"
@@ -3131,8 +3131,8 @@ CONT
         # ce chantier (étape 0 de prompt.md) et l'a effectivement terminé —
         # là où la boucle, qui ne sait que commiter du vert, aurait arrêté la
         # campagne. On ne s'arrête donc qu'au DEUXIÈME échec d'affilée.
-        [ "$dirty_red" -ge 2 ] && die "deux tours de suite laissent un chantier rouge non commité → inspecter (git status ; git diff), corriger à la main ou « git checkout -- . », puis relancer" 9
-        say "⚠ chantier rouge laissé en place ($dirty_red/2) — le tour suivant tentera de le reprendre"
+        [ "$dirty_red" -ge 2 ] && die "two turns in a row leave an uncommitted red work tree → inspect (git status; git diff), fix by hand or \"git checkout -- .\", then restart" 9
+        say "⚠ red work tree left in place ($dirty_red/2) — the next turn will try to pick it up"
       fi
     else
       dirty_red=0
@@ -3151,18 +3151,18 @@ CONT
   fi
 
   # L'arrêt différé (cf. plus haut) : le sauvetage a eu sa chance, on peut mourir.
-  [ "$BUDGET_STOP" -eq 0 ] || die "$BUDGET_REASON — aucun nouvel appel modèle ; travail vérifié et sauvegardé si possible" "$BUDGET_STOP"
+  [ "$BUDGET_STOP" -eq 0 ] || die "$BUDGET_REASON — no new model call; work verified and saved if possible" "$BUDGET_STOP"
   if [ "$WALL_STOP" -eq 1 ] || wall_budget_reached; then
-    die "durée maximale de session atteinte ; vérification et sauvegarde effectuées si possibles" 14
+    die "maximum session duration reached; verification and save done where possible" 14
   fi
   if [ "$infra_streak" -ge "$INFRA_FAILURE_MAX" ]; then
-    die "infrastructure_failure_repeated : $infra_signature ($infra_streak occurrences), travail sauvegardé si vérifiable" 15
+    die "infrastructure_failure_repeated: $infra_signature ($infra_streak occurrences), work saved if verifiable" 15
   fi
   if [ "$rescued_turn" -eq 1 ]; then
     rescue_key="${task_id:-$task_line}"
     if [ "$rescue_key" = "$rescue_task" ]; then rescue_streak=$((rescue_streak + 1)); else rescue_streak=1; fi
     rescue_task="$rescue_key"
-    [ "$rescue_streak" -ge "$RESCUE_MAX" ] && die "rescue_without_progress : $RESCUE_MAX sauvetages successifs sur $rescue_key, case non validée" 5
+    [ "$rescue_streak" -ge "$RESCUE_MAX" ] && die "rescue_without_progress: $RESCUE_MAX successive rescues on $rescue_key, task not ticked" 5
   else rescue_streak=0; rescue_task=""; fi
   [ -n "$fatal_msg" ] && die "$fatal_msg" 7
 
@@ -3173,27 +3173,27 @@ CONT
   if [ "$productive_head" = "$before" ]; then
     if [ "$rc" -ne 0 ]; then
       # Un tour mort n'est pas un tour improductif : ne pas cumuler les peines.
-      say "ℹ tour en échec : ne compte pas comme tour sans commit (échecs : $fails/$FAIL_MAX)"
+      say "ℹ failed turn: does not count as a turn without a commit (failures: $fails/$FAIL_MAX)"
     else
-      stall=$((stall + 1)); say "⚠ aucun commit à ce tour ($stall/$STALL_MAX)"
-      [ "$stall" -ge "$STALL_MAX" ] && die "$STALL_MAX tours sans commit → voir $base.log" 5
+      stall=$((stall + 1)); say "⚠ no commit this turn ($stall/$STALL_MAX)"
+      [ "$stall" -ge "$STALL_MAX" ] && die "$STALL_MAX turns without a commit → see $base.log" 5
     fi
   else
     stall=0
-    say "✔ commit : $(git log -1 --oneline)"
+    say "✔ commit: $(git log -1 --oneline)"
     # Un tour peut commiter PLUSIEURS fois — mesuré au tour 12 du 31/07/2026 :
     # dernière tâche puis clôture de campagne, et le commit de code n'apparaissait
     # nulle part dans `loop.log`. Les garde-fous, eux, voyaient déjà tout le tour
     # (`touched` compare `$before..HEAD`) : c'est la SUPERVISION qui était borgne.
     git log --oneline "$before"..HEAD 2>/dev/null | tail -n +2 | while IFS= read -r c; do
-      say "  ↳ aussi ce tour : $c"
+      say "  ↳ also this turn: $c"
     done
   fi
 
-  token_note="jetons indisponibles"; [ "$TOKENS_SEEN" -eq 1 ] && token_note="$TOKENS jetons"
-  [ "${TOKENS_UNMEASURED:-0}" -gt 0 ] && token_note="$token_note (+$TOKENS_UNMEASURED appel(s) non mesuré(s))"
-  say "ℹ état : $(todo_done)/$TODOS tâche(s) cochée(s), $TESTS test(s), $(git rev-list --count "$START_SHA"..HEAD 2>/dev/null || echo '?') commit(s) cette session, ${SPENT} \$ dépensés · $token_note"
-  runtime_set between_turns orchestration "tour $turn terminé"
+  token_note="tokens unavailable"; [ "$TOKENS_SEEN" -eq 1 ] && token_note="$TOKENS tokens"
+  [ "${TOKENS_UNMEASURED:-0}" -gt 0 ] && token_note="$token_note (+$TOKENS_UNMEASURED unmeasured call(s))"
+  say "ℹ status: $(todo_done)/$TODOS task(s) ticked, $TESTS test(s), $(git rev-list --count "$START_SHA"..HEAD 2>/dev/null || echo '?') commit(s) this session, ${SPENT} \$ spent · $token_note"
+  runtime_set between_turns orchestration "turn $turn finished"
   stop_checkpoint "${task_id:-}"
   pause_checkpoint
 
@@ -3208,18 +3208,18 @@ CONT
     # déclare pas finie avec des retouches non corrigées sur sa dernière tâche —
     # c'est précisément le tour où personne ne repassera derrière.
     if [ "$audit_pending" -eq 1 ]; then
-      say "⚠ COMPLETE revendiqué alors que l'examen de ${audit_task:-la dernière tâche} attend $audit_n retouche(s) → refusé, on continue"
+      say "⚠ COMPLETE claimed while the review of ${audit_task:-the last task} awaits $audit_n fix(es) → refused, going on"
       audit_complete_refused=1
       echo IN_PROGRESS > "$H/status.txt"
     elif [ "$(todo_done)" -ne "$(todo_count)" ]; then
       # « Tout est coché » est le critère 1 de tout SPEC — et il reposait sur la
       # PAROLE de l'agent : une sous-tâche ajoutée non faite + COMPLETE écrit, et la
       # campagne se fermait en code 0 avec du travail restant. La boucle compte.
-      say "⚠ COMPLETE revendiqué avec $(( $(todo_count) - $(todo_done) )) case(s) non cochée(s) dans $H/TODO.md → refusé, on continue"
+      say "⚠ COMPLETE claimed with $(( $(todo_count) - $(todo_done) )) unticked task(s) in $H/TODO.md → refused, going on"
       echo IN_PROGRESS > "$H/status.txt"
     else
-      verify_suite complete && { say "✔ COMPLETE vérifié par le harness en $turn tour(s)"; [ -n "${FINISH_HINT:-}" ] && say "ℹ $FINISH_HINT"; exit 0; }
-      say "⚠ COMPLETE revendiqué mais les tests échouent → refusé, on continue"
+      verify_suite complete && { say "✔ COMPLETE verified by the harness in $turn turn(s)"; [ -n "${FINISH_HINT:-}" ] && say "ℹ $FINISH_HINT"; exit 0; }
+      say "⚠ COMPLETE claimed but the tests fail → refused, going on"
       echo IN_PROGRESS > "$H/status.txt"
     fi
   fi
@@ -3227,18 +3227,18 @@ CONT
   # Plafond de facture : vérifié en FIN de tour, sur un arbre propre et commité,
   # pour que l'arrêt ne perde jamais de travail.
   if awk -v s="$SPENT" -v m="$MAX_COST" 'BEGIN{exit !(m+0>0 && s+0>=m+0)}'; then
-    die "plafond de coût atteint : ${SPENT} \$ ≥ ${MAX_COST} \$ (MAX_COST) — campagne interrompue proprement, relancer pour continuer (la prochaine fois, relever sans arrêter : echo N > $H/logs/MAX_COST)" 10
+    die "cost cap reached: ${SPENT} \$ ≥ ${MAX_COST} \$ (MAX_COST) — campaign stopped cleanly, restart to continue (next time, raise it without stopping: echo N > $H/logs/MAX_COST)" 10
   fi
   if [ "$MAX_TOKENS" -gt 0 ] 2>/dev/null; then
     # Un appel ABOUTI sans mesure — pas un appel coupé, dont la mesure est
     # inconnue et compté à part (cf. account_tokens).
-    [ "${TOKENS_MISSING:-0}" -eq 0 ] || die "MAX_TOKENS=$MAX_TOKENS demandé, mais le CLI a terminé un appel sans publier aucune mesure de jetons — arrêt plutôt qu'un plafond silencieusement inerte" 13
-    [ "$TOKENS" -ge "$MAX_TOKENS" ] && die "plafond de jetons atteint : $TOKENS ≥ $MAX_TOKENS (MAX_TOKENS) — campagne interrompue proprement" 13
+    [ "${TOKENS_MISSING:-0}" -eq 0 ] || die "MAX_TOKENS=$MAX_TOKENS requested, but the CLI finished a call without publishing any token measurement — stopping rather than keeping a silently inert cap" 13
+    [ "$TOKENS" -ge "$MAX_TOKENS" ] && die "token cap reached: $TOKENS ≥ $MAX_TOKENS (MAX_TOKENS) — campaign stopped cleanly" 13
   fi
   elapsed_session=$(( $(date +%s) - SESSION_STARTED ))
   if awk -v s="$elapsed_session" -v m="$MAX_WALL_MINUTES" 'BEGIN{exit !(m+0>0 && s+0>=m*60)}'; then
-    die "durée maximale de session atteinte : $((elapsed_session / 60)) min ≥ $MAX_WALL_MINUTES min (MAX_WALL_MINUTES) — campagne interrompue proprement" 14
+    die "maximum session duration reached: $((elapsed_session / 60)) min ≥ $MAX_WALL_MINUTES min (MAX_WALL_MINUTES) — campaign stopped cleanly" 14
   fi
 done
 
-die "limite de $MAX_TURNS tours sans COMPLETE → voir $H/PROGRESS.md" 6
+die "limit of $MAX_TURNS turns reached without COMPLETE → see $H/PROGRESS.md" 6
