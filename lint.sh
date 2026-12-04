@@ -225,6 +225,10 @@ check '(match\(|~ */)[^#]*\{[0-9]+,[0-9]*\}' 'intervalle {n,m} dans un regex awk
 # de disponibilité légitime) : il faut passer par la fonction sha256() et son
 # repli `shasum`, sinon le harness ne tourne pas sur un Mac.
 check '(^|[;&|][[:space:]]*)sha256sum[[:space:]]' 'sha256sum appelé en direct : passer par la fonction sha256() (repli shasum sous macOS)'
+# Dans un $(…), bash 3.2 prend le ) d'un motif de case pour la fin de la
+# substitution : `bash -n` passe, puis l'exécution écrit une erreur et un
+# message tronqué. Vérifié sous un vrai bash 3.2.57.
+check '\$\(case .* in [^(]'              'case dans $(…) sans ( devant le motif : bash 3.2 coupe la substitution → (motif) commande ;;'
 # lint-ignore-end
 
 # Le tableau VIDE sous `set -u` fait échouer bash 3.2 : "${a[@]}" doit s'écrire

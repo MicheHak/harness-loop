@@ -2858,7 +2858,7 @@ CONT
       break
     fi
     if [ "$rc" -eq 124 ]; then
-      say "⚠ code 124 après ${elapsed}s, bien avant la borne du tour (${turn_limit}s) : ce n'est PAS le chien de garde — le CLI est sorti de lui-même$(case "$res" in *subtype=aucun*|'') printf ' (aucune ligne result : mort avant la fin du tour)' ;; esac) → $base.log, $base.err"
+      say "⚠ code 124 après ${elapsed}s, bien avant la borne du tour (${turn_limit}s) : ce n'est PAS le chien de garde — le CLI est sorti de lui-même$(case "$res" in (*subtype=aucun*|'') printf ' (aucune ligne result : mort avant la fin du tour)' ;; esac) → $base.log, $base.err"
     fi
 
     # Plafond d'outils atteint : on REPREND la session au lieu de tout repayer.
