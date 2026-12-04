@@ -1,0 +1,231 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 1236" width="1240" height="1236" role="img" aria-labelledby="pm-title pm-desc">
+  <title id="pm-title">harness-loop: how a campaign runs, turn by turn</title>
+  <desc id="pm-desc">Process map of the harness-loop engine. Top: the campaign files that are the agent's only memory, and who writes each: SPEC.md, the frozen objective (human; the loop seals its sha256); TODO.md, one task per turn (the agent ticks and adds); PROGRESS.md (agent); BUGS.md (agent and loop); prompt.md, the procedure (human; the loop injects the turn's state). Below, two swimlanes. The loop (bash) starts a session with a preflight, then picks the next unchecked task, or the reviewer's fixes, and hands it to the agent (Claude Code or Codex CLI), which does one task and stops. The loop then verifies the turn itself: SPEC.md unchanged, else exit 2; full test suite green when the loop re-runs it, red two turns in a row is exit 11; test count not lower, else exit 3; no task erased, else exit 4. It commits or rescues uncommitted green work. If AUDIT=1 and the turn committed green, a second read-only agent with a fresh context reviews the task and its diff and answers CLEAN or FIXES; fixes become the next turn's task. At the end of the turn the loop stops after 3 turns without a commit (exit 5), accepts a COMPLETE claim only after re-verifying it (exit 0), enforces cost, token and time caps (exits 10, 13, 14) and the turn limit (exit 6); otherwise it starts the next turn.</desc>
+  <defs>
+    <style>
+      text { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+      .h1   { font-size: 32px; font-weight: 700; fill: #1f2328; }
+      .sub  { font-size: 19px; fill: #57606a; }
+      .lbl  { font-size: 18px; font-weight: 700; fill: #57606a; letter-spacing: 0.06em; }
+      .fn   { font-size: 19px; font-weight: 700; fill: #1f2328; }
+      .tx   { font-size: 18px; fill: #1f2328; }
+      .mut  { font-size: 18px; fill: #57606a; }
+      .bt   { font-size: 20px; font-weight: 700; fill: #1f2328; }
+      .nt   { font-size: 18px; font-weight: 700; fill: #57606a; }
+      .la   { font-size: 20px; font-weight: 700; fill: #3b5bdb; letter-spacing: 0.08em; }
+      .ll   { font-size: 20px; font-weight: 700; fill: #0f766e; letter-spacing: 0.08em; }
+      .ls   { font-size: 20px; font-weight: 700; fill: #cf222e; letter-spacing: 0.08em; }
+      .ag   { fill: #3b5bdb; font-weight: 700; }
+      .lp   { fill: #0f766e; font-weight: 700; }
+      .hu   { fill: #1f2328; font-weight: 700; }
+      .code { font-size: 18px; font-weight: 700; fill: #ffffff; }
+      .stop { font-size: 18px; fill: #a40e26; }
+      .done { font-size: 18px; fill: #0b5c56; }
+      .rc   { fill: #a40e26; font-weight: 700; }
+      .flow { fill: none; stroke: #57606a; stroke-width: 2; }
+      .back { fill: none; stroke: #57606a; stroke-width: 2; stroke-linejoin: round; }
+      .exit { fill: none; stroke: #cf222e; stroke-width: 1.5; }
+      .win  { fill: none; stroke: #0f766e; stroke-width: 1.5; }
+      .abox { fill: #ffffff; stroke: #3b5bdb; stroke-width: 1.5; }
+      .lbox { fill: #ffffff; stroke: #0f766e; stroke-width: 1.5; }
+      .pill { fill: #ffebe9; stroke: #ffc1bc; stroke-width: 1; }
+      .badge{ fill: #cf222e; }
+      .okp  { fill: #e3f4f0; stroke: #9fd3c9; stroke-width: 1; }
+      .okb  { fill: #0f766e; }
+      .tick { fill: none; stroke: #0f766e; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+      .gate { fill: #0f766e; }
+    </style>
+    <marker id="ah" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="12" markerHeight="12" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#57606a"/>
+    </marker>
+    <marker id="ah-red" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#cf222e"/>
+    </marker>
+    <marker id="ah-teal" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#0f766e"/>
+    </marker>
+  </defs>
+
+  <!-- Opaque card: legible on GitHub light and dark themes -->
+  <rect x="8" y="8" width="1224" height="1220" rx="20" fill="#ffffff" stroke="#d0d7de" stroke-width="2"/>
+
+  <text class="h1" x="40" y="62">How harness-loop runs a campaign</text>
+  <text class="sub" x="40" y="96">One agent turn = one task. The loop re-checks every turn itself before anything counts.</text>
+
+  <!-- ===== The agent's only memory ===== -->
+  <rect x="28" y="118" width="1184" height="134" rx="14" fill="#ffffff" stroke="#d0d7de"/>
+  <text x="44" y="146"><tspan class="lbl">THE AGENT'S ONLY MEMORY</tspan><tspan class="mut" dx="12">·  no state survives a turn except these files, and who writes each</tspan></text>
+
+  <g>
+    <rect x="44" y="158" width="220" height="82" rx="10" fill="#f6f8fa" stroke="#d8dee4"/>
+    <text class="fn" x="58" y="184">SPEC.md</text>
+    <text class="tx" x="58" y="208">frozen objective</text>
+    <text class="mut" x="58" y="230"><tspan class="hu">human</tspan>; <tspan class="lp">loop</tspan> seals it</text>
+
+    <rect x="277" y="158" width="220" height="82" rx="10" fill="#f6f8fa" stroke="#d8dee4"/>
+    <text class="fn" x="291" y="184">TODO.md</text>
+    <text class="tx" x="291" y="208">one task per turn</text>
+    <text class="mut" x="291" y="230"><tspan class="ag">agent</tspan> ticks, adds</text>
+
+    <rect x="510" y="158" width="220" height="82" rx="10" fill="#f6f8fa" stroke="#d8dee4"/>
+    <text class="fn" x="524" y="184">PROGRESS.md</text>
+    <text class="tx" x="524" y="208">turn log, tests n/n</text>
+    <text class="mut" x="524" y="230"><tspan class="ag">agent</tspan> appends</text>
+
+    <rect x="743" y="158" width="220" height="82" rx="10" fill="#f6f8fa" stroke="#d8dee4"/>
+    <text class="fn" x="757" y="184">BUGS.md</text>
+    <text class="tx" x="757" y="208">defects, human to-dos</text>
+    <text class="mut" x="757" y="230"><tspan class="ag">agent</tspan> and <tspan class="lp">loop</tspan></text>
+
+    <rect x="976" y="158" width="220" height="82" rx="10" fill="#f6f8fa" stroke="#d8dee4"/>
+    <text class="fn" x="990" y="184">prompt.md</text>
+    <text class="tx" x="990" y="208">procedure + turn state</text>
+    <text class="mut" x="990" y="230"><tspan class="hu">human</tspan>; <tspan class="lp">loop</tspan> injects</text>
+  </g>
+
+  <!-- ===== Swimlanes ===== -->
+  <rect x="28" y="272" width="364" height="904" rx="14" fill="#f5f7ff" stroke="#dfe6fb"/>
+  <rect x="436" y="272" width="488" height="904" rx="14" fill="#f3faf8" stroke="#d6ece7"/>
+  <rect x="940" y="272" width="246" height="904" rx="14" fill="#fafbfc" stroke="#eaeef2"/>
+
+  <text x="48" y="302"><tspan class="la">AGENT</tspan><tspan class="mut" dx="10">Claude Code or Codex</tspan></text>
+  <text x="452" y="302"><tspan class="ll">LOOP</tspan><tspan class="mut" dx="10">bash · trusts nothing it did not check</tspan></text>
+  <text x="956" y="302"><tspan class="ls">STOP</tspan><tspan class="mut" dx="10">exit code</tspan></text>
+
+  <!-- Memory feeds the agent -->
+  <path class="flow" d="M340,252 V422" marker-end="url(#ah)"/>
+  <text class="mut" x="328" y="380" text-anchor="end" font-style="italic">re-read every turn</text>
+
+  <!-- L0 session start -->
+  <rect class="lbox" x="452" y="320" width="456" height="78" rx="12"/>
+  <text class="bt" x="470" y="350">Session start (once)</text>
+  <text class="tx" x="470" y="376">preflight · seal SPEC (sha256) · count tests</text>
+  <path class="flow" d="M680,398 V422" marker-end="url(#ah)"/>
+
+  <!-- L1 pick the task -->
+  <rect class="lbox" x="452" y="422" width="456" height="82" rx="12"/>
+  <text class="bt" x="470" y="452">Pick this turn's task</text>
+  <text class="tx" x="470" y="478">next unchecked TODO box, or review fixes</text>
+  <path class="flow" d="M452,463 H376" marker-end="url(#ah)"/>
+
+  <!-- A1 the agent's turn -->
+  <rect class="abox" x="48" y="422" width="328" height="148" rx="12"/>
+  <text class="bt" x="66" y="452">Do ONE task, then stop</text>
+  <text class="tx" x="66" y="480">reads SPEC, PROGRESS, TODO</text>
+  <text class="tx" x="66" y="504">implements it, with a test</text>
+  <text class="tx" x="66" y="528">ticks its box, logs, commits</text>
+  <text class="tx" x="66" y="552">claims COMPLETE when all done</text>
+  <path class="flow" d="M376,550 H452" marker-end="url(#ah)"/>
+
+  <!-- L2 verify the turn -->
+  <rect class="lbox" x="452" y="528" width="456" height="202" rx="12"/>
+  <text class="bt" x="470" y="558">Verify the turn</text>
+
+  <path class="tick" d="M473,590 l4,5 l9,-10"/>
+  <text class="tx" x="496" y="596">SPEC.md unchanged (sha256 seal)</text>
+  <path class="tick" d="M473,628 l4,5 l9,-10"/>
+  <text class="tx" x="496" y="634">full test suite green, re-run by the loop</text>
+  <path class="tick" d="M473,666 l4,5 l9,-10"/>
+  <text class="tx" x="496" y="672">test count did not drop</text>
+  <path class="tick" d="M473,704 l4,5 l9,-10"/>
+  <text class="tx" x="496" y="710">no TODO box or task ID erased</text>
+
+  <path class="exit" d="M908,590 H946" marker-end="url(#ah-red)"/>
+  <rect class="pill" x="946" y="575" width="234" height="30" rx="15"/>
+  <rect class="badge" x="950" y="578" width="36" height="24" rx="12"/>
+  <text class="code" x="968" y="596" text-anchor="middle">2</text>
+  <text class="stop" x="996" y="596">SPEC rewritten</text>
+
+  <path class="exit" d="M908,628 H946" marker-end="url(#ah-red)"/>
+  <rect class="pill" x="946" y="613" width="234" height="30" rx="15"/>
+  <rect class="badge" x="950" y="616" width="36" height="24" rx="12"/>
+  <text class="code" x="968" y="634" text-anchor="middle">11</text>
+  <text class="stop" x="996" y="634">red twice in a row</text>
+
+  <path class="exit" d="M908,666 H946" marker-end="url(#ah-red)"/>
+  <rect class="pill" x="946" y="651" width="234" height="30" rx="15"/>
+  <rect class="badge" x="950" y="654" width="36" height="24" rx="12"/>
+  <text class="code" x="968" y="672" text-anchor="middle">3</text>
+  <text class="stop" x="996" y="672">tests deleted</text>
+
+  <path class="exit" d="M908,704 H946" marker-end="url(#ah-red)"/>
+  <rect class="pill" x="946" y="689" width="234" height="30" rx="15"/>
+  <rect class="badge" x="950" y="692" width="36" height="24" rx="12"/>
+  <text class="code" x="968" y="710" text-anchor="middle">4</text>
+  <text class="stop" x="996" y="710">tasks erased</text>
+
+  <path class="flow" d="M680,730 V758" marker-end="url(#ah)"/>
+
+  <!-- L3 commit or rescue -->
+  <rect class="lbox" x="452" y="758" width="456" height="124" rx="12"/>
+  <text class="bt" x="470" y="788">Commit, or rescue a cut-off turn</text>
+  <text class="tx" x="470" y="814">uncommitted work + suite green → the loop</text>
+  <text class="tx" x="470" y="838">commits it itself; a cut-off turn's box is</text>
+  <text class="tx" x="470" y="862">re-opened and a review debt goes to BUGS.md</text>
+  <path class="flow" d="M452,848 H376" marker-end="url(#ah)"/>
+
+  <!-- A2 independent review -->
+  <rect class="abox" x="48" y="778" width="328" height="172" rx="12"/>
+  <text class="bt" x="66" y="808">Independent review</text>
+  <text class="mut" x="66" y="832">(AUDIT=1, on a green commit)</text>
+  <text class="tx" x="66" y="860">second agent, read-only,</text>
+  <text class="tx" x="66" y="884">given only the task + diff</text>
+  <text class="tx" x="66" y="908">can be the other vendor's CLI</text>
+  <text class="tx" x="66" y="932">CLEAN, or FIXES n → next turn</text>
+  <path class="flow" d="M376,936 H452" marker-end="url(#ah)"/>
+
+  <path class="flow" d="M680,882 V914" marker-end="url(#ah)"/>
+  <text class="mut" x="692" y="903">no review</text>
+
+  <!-- L4 end of turn -->
+  <rect class="lbox" x="452" y="914" width="456" height="224" rx="12"/>
+  <text class="bt" x="470" y="944">End of turn</text>
+
+  <path class="gate" d="M479,970 l6,6 l-6,6 l-6,-6 z"/>
+  <text class="tx" x="496" y="982">no commit for 3 turns in a row</text>
+  <path class="gate" d="M479,1008 l6,6 l-6,6 l-6,-6 z"/>
+  <text class="tx" x="496" y="1020">COMPLETE claimed → loop re-verifies it</text>
+  <text class="mut" x="496" y="1044">all ticked, no open fixes, suite green</text>
+  <path class="gate" d="M479,1070 l6,6 l-6,6 l-6,-6 z"/>
+  <text class="tx" x="496" y="1082">cost, token or time cap reached</text>
+  <path class="gate" d="M479,1108 l6,6 l-6,6 l-6,-6 z"/>
+  <text class="tx" x="496" y="1120">turn limit (MAX_TURNS) reached</text>
+
+  <path class="exit" d="M908,976 H946" marker-end="url(#ah-red)"/>
+  <rect class="pill" x="946" y="961" width="234" height="30" rx="15"/>
+  <rect class="badge" x="950" y="964" width="36" height="24" rx="12"/>
+  <text class="code" x="968" y="982" text-anchor="middle">5</text>
+  <text class="stop" x="996" y="982">stalled</text>
+
+  <path class="win" d="M908,1014 H946" marker-end="url(#ah-teal)"/>
+  <rect class="okp" x="946" y="999" width="234" height="30" rx="15"/>
+  <rect class="okb" x="950" y="1002" width="36" height="24" rx="12"/>
+  <text class="code" x="968" y="1020" text-anchor="middle">0</text>
+  <text class="done" x="996" y="1020">campaign done</text>
+
+  <path class="exit" d="M908,1076 H946" marker-end="url(#ah-red)"/>
+  <rect class="pill" x="946" y="1061" width="234" height="30" rx="15"/>
+  <rect class="badge" x="950" y="1064" width="98" height="24" rx="12"/>
+  <text class="code" x="999" y="1082" text-anchor="middle">10/13/14</text>
+  <text class="stop" x="1058" y="1082">budget cap</text>
+
+  <path class="exit" d="M908,1114 H946" marker-end="url(#ah-red)"/>
+  <rect class="pill" x="946" y="1099" width="234" height="30" rx="15"/>
+  <rect class="badge" x="950" y="1102" width="36" height="24" rx="12"/>
+  <text class="code" x="968" y="1120" text-anchor="middle">6</text>
+  <text class="stop" x="996" y="1120">turn limit</text>
+
+  <!-- Next turn -->
+  <path class="back" d="M680,1138 V1158 H1208 V463 H908" marker-end="url(#ah)"/>
+  <text class="nt" x="1064" y="452" text-anchor="middle">next turn</text>
+
+  <!-- Optional parallel mode -->
+  <rect x="48" y="988" width="328" height="150" rx="12" fill="#ffffff" stroke="#8c959f" stroke-dasharray="5 4"/>
+  <text class="nt" x="66" y="1016">Optional: parallel.sh</text>
+  <text class="mut" x="66" y="1042">[P] tasks run side by side,</text>
+  <text class="mut" x="66" y="1066">one loop per git worktree,</text>
+  <text class="mut" x="66" y="1090">then merge one at a time; the</text>
+  <text class="mut" x="66" y="1114">suite re-runs before each commit.</text>
+
+  <text class="mut" x="40" y="1208">Other stops: <tspan class="rc">7</tspan> agent keeps failing · <tspan class="rc">9</tspan> red work left twice · <tspan class="rc">12</tspan> branch switched under it · <tspan class="rc">17</tspan> reviewer wrote files · <tspan class="rc">130</tspan> signal</text>
+</svg>
