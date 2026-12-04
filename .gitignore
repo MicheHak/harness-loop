@@ -1,0 +1,4 @@
+# Runtime state the engine writes next to itself
+logs/
+.lock/
+__pycache__/
