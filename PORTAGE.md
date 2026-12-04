@@ -16,8 +16,9 @@ L'essentiel de ce portage consiste à le remplir juste, et à le prouver.
 
 Et il s'améliore par ce que tu vas trouver ici : **règle 4 — tout défaut,
 échec ou comportement inattendu DU MOTEUR (pas de ton projet) ouvre une issue
-GitHub sur MicheHak/skill_agent_harness-**, tout de suite, avant même d'essayer de le
-contourner. Le corriger sur place serait perdu au prochain portage (règle 3).
+GitHub sur MicheHak/harness-loop**, tout de suite, avant même d'essayer de le
+contourner. Ce dépôt est public : l'issue décrit le défaut du moteur, jamais ton
+projet (ni nom, ni code, ni donnée). Le corriger sur place serait perdu au prochain portage (règle 3).
 Un portage réel est le meilleur banc du moteur : c'est là qu'on découvre ce
 qu'aucun test ne montre. Ce que tu remontes est corrigé à la source et revient
 dans ton projet à la mise à jour suivante.

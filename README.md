@@ -23,8 +23,10 @@ humain comme par un agent.
 <!-- # lint-ignore-begin : la règle 4 DOIT nommer le dépôt du moteur — c'est son adresse de remontée, pas une dépendance au projet hôte. -->
 >
 > **RÈGLE 4 — REMONTÉE.** Tout défaut, échec, erreur ou comportement inattendu
-> **du moteur** — pas du projet — ouvre une **issue GitHub sur MicheHak/skill_agent_harness-**,
-> tout de suite, avant même de chercher à le corriger. `BUGS.md` porte la dette
+> **du moteur** — pas du projet — ouvre une **issue GitHub sur MicheHak/harness-loop**,
+> tout de suite, avant même de chercher à le corriger. Ce dépôt est **public** :
+> l'issue décrit le défaut du moteur, jamais le projet hôte (ni nom, ni code, ni
+> donnée). `BUGS.md` porte la dette
 > **du projet** ; l'issue porte le défaut **du moteur** : les deux ne se
 > remplacent pas. C'est ce qui referme la boucle — chaque campagne, sur
 > n'importe quel projet, améliore le moteur de la suivante. Un défaut corrigé
