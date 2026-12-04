@@ -1538,6 +1538,8 @@ if [ "$FILTER" = "" ] || case "export" in *"$FILTER"*) true ;; *) false ;; esac;
     ko "export-kit-neuf : VERSION illisible (« $(head -1 "$kit/VERSION" 2>/dev/null) »)"
   elif ! grep -q 'NEW KIT' "$ROOT/kit.out"; then
     ko "export-kit-neuf : le mode traité n'est pas annoncé"
+  elif ! grep -qF '<project>/harness/' "$ROOT/kit.out"; then
+    ko "export-kit-neuf : la suite n'indique pas <project>/harness/ (#15)"
   else
     ok "export-kit-neuf (moteur seul, aucune campagne, v$(head -1 "$kit/VERSION"))"
   fi
@@ -1679,6 +1681,9 @@ if [ "$FILTER" = "" ] || case "export" in *"$FILTER"*) true ;; *) false ;; esac;
     ko "export-maj-remplace-le-moteur : loop.sh n'a pas été remplacé"
   elif ! grep -q 'UPDATE' "$ROOT/maj.out"; then
     ko "export-maj : le mode traité n'est pas annoncé"
+  elif ! grep -qF './harness/lint.sh' "$ROOT/maj.out"; then
+    # Le banc tourne depuis un dossier qui n'est pas `harness` : l'ancien message le nommait (#15)
+    ko "export-maj : la suite nomme le dossier source au lieu de harness/ (#15)"
   else
     ok "export-maj (moteur remplacé, project.sh + campagne + logs intacts)"
   fi
