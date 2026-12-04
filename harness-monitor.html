@@ -1675,7 +1675,7 @@ function render(){
   const bars = turns.map(t => {
     const k = t.isError ? (t.subtype === 'error_max_turns' ? 'maxturns' : 'err') : '';
     return `<div class="bar ${k}${t.attempt > 1 ? ' retry' : ''}" style="height:${4+Math.round(46*t.sec/maxSec)}px"
-      title="T${t.turn}${t.task ? ' [' + t.task + ']' : ''} essai${t.attempt} · ${secs(t.sec)} · ${t.cost.toFixed(2)}$ · ${t.agentTurns} tours agent · ${t.subtype}"></div>`;
+      title="T${t.turn}${t.task ? ' [' + esc(t.task) + ']' : ''} essai${t.attempt} · ${secs(t.sec)} · ${t.cost.toFixed(2)}$ · ${t.agentTurns} tours agent · ${esc(t.subtype)}"></div>`;
   });
   if (!finished && liveSec != null)
     bars.push(`<div class="bar live" style="height:${4+Math.round(46*liveSec/maxSec)}px" title="T${turnNo} en cours · ${secs(liveSec)}"></div>`);
