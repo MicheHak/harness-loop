@@ -61,9 +61,30 @@ class MonitorHandler(SimpleHTTPRequestHandler):
 
     def end_headers(self):
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
         super().end_headers()
 
+    def refused(self):
+        # A foreign Host means a page from elsewhere reached us (DNS rebinding);
+        # a link resolving outside the root would serve any file on the disk.
+        port = self.server.server_port
+        if self.headers.get("Host", "") not in ("127.0.0.1:%d" % port, "localhost:%d" % port):
+            self.send_error(403)
+            return True
+        root = Path(self.directory).resolve()
+        target = Path(self.translate_path(self.path)).resolve()
+        if target != root and root not in target.parents:
+            self.send_error(404)
+            return True
+        return False
+
+    def do_HEAD(self):
+        if not self.refused():
+            super().do_HEAD()
+
     def do_GET(self):
+        if self.refused():
+            return
         if self.path.split("?", 1)[0] == "/monitor-state.json":
             root = Path(self.directory)
             payload = json.dumps({
