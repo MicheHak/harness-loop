@@ -23,6 +23,8 @@ The engine moves to its own public repository.
 - `templates/prompt.md` follows the host repository's language instead of
   imposing French (#7).
 - A `Killed … heartbeat` line no longer ends every session (#10).
+- The verification message no longer claims a build: the loop runs `TEST_CMD`
+  only (#12).
 
 ### Changed
 - The French operating manual is now `MANUAL.md`; `README.md` is an English

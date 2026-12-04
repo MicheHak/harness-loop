@@ -3005,7 +3005,7 @@ CONT
     # seule compilation de vérification. On ne se fie plus à la parole de
     # l'agent : un tour coûte des minutes, cette garantie coûte des secondes.
     runtime_set verifying verification "suite du tour $turn"
-    say "… vérification de la suite (build + tests)"
+    say "… vérification de la suite de tests (TEST_CMD)"
     if verify_suite "tour $turn"; then
       # Le VERT doit se dire, pas seulement le rouge : sans cette ligne,
       # `loop.log` ne contient un verdict que les jours où ça casse, et un

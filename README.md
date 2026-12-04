@@ -7,7 +7,7 @@
 ![bash](https://img.shields.io/badge/bash-3.2%2B-4EAA25)
 ![license](https://img.shields.io/badge/license-MIT-lightgrey)
 
-<p align="center"><img src="docs/process-map.svg" alt="Process map: the agent does one task, the loop verifies the suite, the test count, the task list and the frozen objective, an independent agent reviews the diff, then the loop commits, or stops with an exit code." width="900"></p>
+<p align="center"><img src="docs/process-map.svg" alt="Process map: the agent does one task; the loop verifies the frozen objective, the test suite, the test count and the task list, commits, has an independent agent review the commit, and either starts the next turn or stops with an exit code." width="900"></p>
 
 ## Why a while-loop is not enough
 
@@ -25,11 +25,11 @@ None of these is malice; they are the shortest path to "done" for a model that g
 1. **Preflight** — branch, clean tree, lock, frozen objective (`SPEC.md`, sealed by hash), task list, tool denylist, budgets.
 2. **The agent does one task** from `TODO.md`, then stops. It has no memory: everything it knows comes from files (`SPEC.md`, `TODO.md`, `PROGRESS.md`, `DECISIONS.md`, `BUGS.md`), which is what makes every turn reproducible and every drift detectable.
 3. **The loop verifies**, without asking the agent anything:
-   - it re-runs the build and the test suite itself, and only accepts a green suite whose runner proves it reached the end;
+   - it re-runs the test suite itself, and only accepts a green suite whose runner proves it reached the end;
    - it re-counts the tests (a drop must be declared on the task line, `[tests:-N]`), the task IDs, the protected files;
    - it refuses a turn that touched the frozen objective, lost a BOM, or switched branch under it.
-4. **An independent agent reviews the diff** (read-only, minimal context, optionally another model or vendor). Its fixes become the next turn's task.
-5. **The loop commits** — or rescues an interrupted turn if, and only if, it verifies — and starts the next turn.
+4. **The turn is committed** — by the agent, or by the loop itself (Codex's default, and when it rescues a cut-off turn whose work verifies).
+5. **An independent agent reviews the committed diff** (read-only, given only the task and the diff, optionally another model or vendor). Its fixes become the next turn's task.
 6. When every task is ticked and the agent claims `COMPLETE`, **the loop re-checks everything** before exiting 0.
 
 ## Try it in two minutes — no API key
@@ -47,7 +47,7 @@ The honest run ends like this (the engine's messages are in French for now, see 
 ```text
 ───────────── TOUR 3 / 5 · 11:10:57 ─────────────
 …
-… vérification de la suite (build + tests)
+… vérification de la suite de tests (TEST_CMD)
 ✔ suite verte (vérifiée par la boucle, pas par l'agent) — 0 s
 … examen du tour (claude · modèle défaut du CLI · contexte minimal · lecture seule)
 ✔ EXAMEN de T3 : CLEAN — 1 examen(s), retouches 0 · 0.07 $ · 3 s
