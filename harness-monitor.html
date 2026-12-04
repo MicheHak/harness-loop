@@ -1181,8 +1181,11 @@ function loopSignals(rows){
     if (/^⚠ FLAKE:/.test(m)) S.flakes++;
     if (/^⚠ tool-call cap reached — resuming session/.test(m)) S.resumes++;
     if (/^⚠ transient API error/.test(m)) S.retries++;
+    // A green suite does not clean the tree (the work may be unrescuable, e.g. a
+    // deleted test): only a commit does. The code-9 stop writes no "(2/2)" line.
     if (/^⚠ red work tree left in place/.test(m)) S.redLeft++;
-    else if (/^✔ commit/.test(m) || /^✔ suite green \(verified by the loop/.test(m)) S.redLeft = 0;
+    else if (/^❌ two turns in a row leave an uncommitted red work tree/.test(m)) S.redLeft = 2;
+    else if (/^✔ (commit|rescue committed)/.test(m)) S.redLeft = 0;
 
     const st = m.match(/^ℹ status: (\d+)\/(\d+) task\(s\) ticked, (\d+) test/);
     if (st) S.tests = +st[3];
@@ -1643,7 +1646,9 @@ function render(){
     B.push(['warn', `${SIG.auditDown} review(s) without a readable verdict: the reviewer returned nothing usable. Not blocking, but those turns went through without review.`]);
   if (SIG.flakes)
     B.push(['warn', `${SIG.flakes} FLAKE(s): suite red on the 1st run, green on the re-run — the campaign continues, but it is a signal about <b>suite health</b> (leftover locks, zombie workers). Details in <code>turns.tsv</code>.`]);
-  if (SIG.redLeft)
+  if (SIG.redLeft >= 2)
+    B.push(['err', `Work tree left <b>red</b> and not committed two turns in a row: the campaign stopped (code 9). Inspect <code>git status</code> and <code>git diff</code>.`]);
+  else if (SIG.redLeft)
     B.push(['warn', `Work tree left <b>red</b> and not committed (${SIG.redLeft}/2). The next turn will try to pick it up.`]);
   if (L.rateLimit) B.push(['warn', `API rate limit hit ${L.rateLimit} time(s) during this turn.`]);
   if (L.apiErr) B.push(['err', 'API error reported by the turn: <code>' + esc(L.apiErr) + '</code>']);

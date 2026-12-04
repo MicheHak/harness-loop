@@ -324,6 +324,20 @@ const SIGG = T.loopSignals(T.parseLoopLog([
 chk('SIG : 3 garde-fous inertes (timeout, python, 0 test)',
     SIGG.guards.length === 3 && SIGG.guards.every(g => g.k === 'warn'), SIGG.guards);
 chk('SIG : chantier rouge laissé en place', SIGG.redLeft === 1, SIGG.redLeft);
+// A green suite does not clean an unrescuable tree; the code-9 stop must show.
+const SIGR = T.loopSignals(T.parseLoopLog([
+  '═══ session x ═══',
+  '2026-08-03 09:10:00\t⚠ red work tree left in place (1/2) — the next turn will try to pick it up',
+  '2026-08-03 09:20:00\t✔ suite green (verified by the loop, not by the agent) — 2 s',
+  '2026-08-03 09:20:01\t❌ two turns in a row leave an uncommitted red work tree → inspect (git status; git diff), fix by hand or "git checkout -- .", then restart',
+].join('\n')).rows);
+chk('SIG : arrêt code 9 sur chantier rouge, même après une suite verte', SIGR.redLeft === 2, SIGR.redLeft);
+const SIGC = T.loopSignals(T.parseLoopLog([
+  '═══ session x ═══',
+  '2026-08-03 09:10:00\t⚠ red work tree left in place (1/2) — the next turn will try to pick it up',
+  '2026-08-03 09:20:01\t✔ rescue committed: 0a35324 harness: rescued work from a cut-off turn (turn 2)',
+].join('\n')).rows);
+chk('SIG : un sauvetage commité nettoie le chantier rouge', SIGC.redLeft === 0, SIGC.redLeft);
 // « COMPLETE verified » est lu par le rendu, hors de la partie pure : on prend
 // son motif dans le source et on l'éprouve sur la phrase de loop.sh.
 const completeSrc = (body.match(/find\(r => (\/\^✔ COMPLETE[^\n]*?\/)\.test\(r\.msg\)\)/) || [])[1];

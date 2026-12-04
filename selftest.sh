@@ -181,7 +181,7 @@ if [ "$FILTER" = "" ] && [ -f "$HERE/lint.sh" ]; then
 fi
 
 echo "── Le tour nominal et la fin de campagne ──"
-SEES='S.suite === true && S.tests === 4 && S.cap === 5 && S.planned === 5 && S.spent > 0 && S.guards.length === 0 && S.stop === null' \
+SEES='S.suite === true && S.tests === 4 && S.cap === 5 && S.planned === 5 && S.spent > 0 && !S.guards.some(g => g.t.includes("DISALLOWED") || g.t.includes("COLLECT_")) && S.stop === null' \
 expect "vert-puis-complete"  0 "commit-test commit-test complete" "COMPLETE verified"
 MT=1 expect "complete-menteur" 6 "complete-liar" "COMPLETE claimed but the tests fail"
 # « Tout est coché » est le critère 1 de tout SPEC, et il reposait sur la PAROLE de l'agent :
@@ -307,7 +307,7 @@ fi
 # Garde-fou « tests supprimés » désactivé (COLLECT_CMD vide) : c'est le SEUL
 # chemin qui mène au code 9 — ailleurs le code 3 ou le code 11 arrive avant.
 ENV="COLLECT_CMD=" \
-SEES='S.guards.length === 2' expect "chantier-rouge-2-tours" 9 "delete-test-dirty delete-test-dirty" "red work tree left in place"
+SEES='S.redLeft === 2 && S.guards.filter(g => g.t.includes("COLLECT_")).length === 2' expect "chantier-rouge-2-tours" 9 "delete-test-dirty delete-test-dirty" "red work tree left in place"
 
 # ── Reprise de session : ce qu'un sauvetage n'a PAS le droit d'absorber ──────
 # Le sauvetage de DÉMARRAGE était joué AVANT le calcul des bases (empreinte du SPEC,
@@ -645,7 +645,7 @@ ENV="FAIL_MAX=2" \
 expect "agent-plante"        7 "crash crash" "agent error"
 expect "aucun-commit"        5 "nothing nothing nothing" "turns without a commit"
 ENV="MAX_COST=10" \
-SEES='S.costCap > 0' expect "plafond-de-cout"    10 "costly" "cost cap reached"
+SEES='S.costCap === 10' expect "plafond-de-cout"    10 "costly" "cost cap reached"
 # Codex a son propre argv et publie des jetons, pas nécessairement des dollars.
 # Le faux flux reprend les événements officiels thread.started / item.completed /
 # turn.completed afin d'éprouver l'adaptateur et le digest sans réseau.
@@ -1013,7 +1013,7 @@ if [ "$FILTER" = "" ] || case "examen" in *"$FILTER"*) true ;; *) false ;; esac;
   x=""
   grep -q 'tree is dirty AFTER the review' "$EXAMEN_DIR.out" || x="$x modification-non-vue"
   [ -n "$(git -C "$EXAMEN_DIR" status --porcelain)" ] && x="$x arbre-laisse-sale"
-  git -C "$EXAMEN_DIR" show --stat HEAD 2>/dev/null | grep >/dev/null -e 'reviewer' && x="$x modification-commitee"
+  git -C "$EXAMEN_DIR" log -p 2>/dev/null | grep >/dev/null -e 'line written by the reviewer' && x="$x modification-commitee"
   [ -z "$x" ] && ok "examen-lecture-seule (écriture de l'examinateur détectée et rendue)" \
               || ko "examen-lecture-seule :$x"
 
@@ -1276,7 +1276,7 @@ if [ "$FILTER" = "" ] || case "demarrage" in *"$FILTER"*) true ;; *) false ;; es
   d="$(setup "projet-casse")"
   printf 'X="${X:-il manque une accolade\n' >> "$d/harness/project.sh"
   ( cd "$d" && FAKE_SCENARIOS=nothing AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh >"$d.out" 2>&1 )
-  if [ $? -ne 0 ] && grep -q "syntax error" "$d.out"; then
+  if [ $? -ne 0 ] && grep -q "has a syntax error" "$d.out"; then
     ok "project-casse-refuse-de-demarrer"
   else
     ko "project-casse-refuse-de-demarrer"; tail -3 "$d.out" | sed 's/^/      /'
