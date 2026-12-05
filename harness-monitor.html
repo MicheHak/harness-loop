@@ -839,7 +839,7 @@ function totalSpent(turns, result){
 }
 
 /* Échappement HTML. Il vit ICI, dans la zone PURE, et non avec les helpers de
-   rendu : le banc (monitor-test.cjs) n'évalue que ce qui précède la bannière de
+   rendu : le banc (monitor-selftest.cjs) n'évalue que ce qui précède la bannière de
    rendu, donc toute fonction testable qui compose du balisage a besoin de lui
    au-dessus. `esc`, plus bas, n'en est que l'alias historique. */
 const escHtml = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));

@@ -52,7 +52,7 @@ entre `# lint-ignore-begin : <raison>` et `# lint-ignore-end`.
 | `project.sh` | tout ce que le moteur sait du projet hôte | personne |
 | `loop.sh`, `digest.py`, `init.sh` | le moteur — **ne nomme aucun projet** | personne |
 | `lint.sh` | fait respecter les deux règles absolues | personne |
-| `fake-agent.sh`, `selftest.sh`, `monitor-test.cjs` | banc de validation, sans quota | personne |
+| `fake-agent.sh`, `selftest.sh`, `monitor-selftest.cjs` | banc de validation, sans quota | personne |
 | `logs/` | traces de chaque tour (hors git) | la boucle |
 
 ## Lancer

@@ -139,7 +139,7 @@ gone() { ! kill -0 "$1" 2>/dev/null; }
 # This ties a real run's log to what the monitor reads. No node: not checked.
 monitor_sees() {
   command -v node >/dev/null 2>&1 || return 0
-  node "$HERE/monitor-test.cjs" --sees "$1" "$2"
+  node "$HERE/monitor-selftest.cjs" --sees "$1" "$2"
 }
 
 # expect <nom> <code attendu> <scénarios> [motif attendu dans la sortie]
@@ -1527,7 +1527,7 @@ if [ "$FILTER" = "" ] || case "export" in *"$FILTER"*) true ;; *) false ;; esac;
   kit="$ROOT/kit"
   ( cd "$HERE/.." && bash "$HERE/init.sh" --export "$kit" >"$ROOT/kit.out" 2>&1 )
   manque=""; fuite=""
-  for f in loop.sh digest.py init.sh lint.sh fake-agent.sh selftest.sh monitor-test.cjs \
+  for f in loop.sh digest.py init.sh lint.sh fake-agent.sh selftest.sh monitor-selftest.cjs \
            harness-monitor.html README.md MANUAL.md PORTAGE.md LICENSE VERSION; do
     [ -f "$kit/$f" ] || manque="$manque $f"
   done
@@ -1803,7 +1803,7 @@ if [ "$FILTER" = "" ] || case "lint" in *"$FILTER"*) true ;; *) false ;; esac; t
     local d="$ROOT/$1" got
     mkdir -p "$d/harness"
     cp "$HERE"/lint.sh "$HERE"/loop.sh "$HERE"/digest.py "$d/harness/" 2>/dev/null
-    for x in init.sh fake-agent.sh monitor-test.cjs harness-monitor.html; do
+    for x in init.sh fake-agent.sh monitor-selftest.cjs harness-monitor.html; do
       [ -f "$HERE/$x" ] && cp "$HERE/$x" "$d/harness/"
     done
     cp -r "$HERE/templates" "$d/harness/" 2>/dev/null
@@ -1905,26 +1905,35 @@ fi
 
 # ── Le tableau de bord ── il lit cinq formats produits par le moteur : c'est un
 # contrat, et quand le moteur change une phrase le front devient muet SANS
-# erreur. `monitor-test.cjs` éprouve cette logique sans navigateur.
+# erreur. `monitor-selftest.cjs` éprouve cette logique sans navigateur.
 if [ "$FILTER" = "" ] || case "monitor" in *"$FILTER"*) true ;; *) false ;; esac; then
   echo "── Tableau de bord (harness-monitor.html) ──"
   if ! command -v node >/dev/null 2>&1; then
     SKIP=$((SKIP+1)); printf '  · node absent — logique du front non éprouvée\n'
-  elif [ ! -f "$HERE/monitor-test.cjs" ]; then
-    SKIP=$((SKIP+1)); printf '  · monitor-test.cjs absent\n'
+  elif [ ! -f "$HERE/monitor-selftest.cjs" ]; then
+    SKIP=$((SKIP+1)); printf '  · monitor-selftest.cjs absent\n'
   else
     # Joué sous un package.json en « "type": "module" », comme chez un hôte qui
     # en a un : node y lisait un `.js` comme module ES, `require` y mourait (#2).
     m="$ROOT/hote-esm/harness"; mkdir -p "$m"
     printf '{"type":"module"}\n' > "$ROOT/hote-esm/package.json"
-    cp "$HERE/monitor-test.cjs" "$HERE/harness-monitor.html" "$m/"
-    if out="$(node "$m/monitor-test.cjs" 2>&1)"; then
+    cp "$HERE/monitor-selftest.cjs" "$HERE/harness-monitor.html" "$m/"
+    if out="$(node "$m/monitor-selftest.cjs" 2>&1)"; then
       ok "monitor-logique ($(printf '%s' "$out" | grep -c '^  ok') vérifications, hôte en module ES)"
     else
       # node mort avant le premier test n'écrit aucune ligne KO : sa sortie dit pourquoi.
       kos="$(printf '%s\n' "$out" | grep '^  KO')"
       ko "monitor-logique"; printf '%s\n' "${kos:-$(printf '%s\n' "$out" | grep -v '^  ok' | head -8)}" | sed 's/^/    /'
     fi
+    # Un hôte Node lance souvent `node --test` sans argument : ses motifs par
+    # défaut (`*-test.cjs`…) faisaient tourner le banc du moteur dans la suite
+    # de l'hôte (#26).
+    n="$(cd "$ROOT/hote-esm" && node --test --test-reporter=tap 2>/dev/null | sed -n 's/^# tests //p')"
+    case "$n" in
+      0)  ok "monitor-hors-suite-hote (node --test n'attrape aucun fichier du moteur)" ;;
+      '') SKIP=$((SKIP+1)); printf '  · node --test indisponible ici\n' ;;
+      *)  ko "monitor-hors-suite-hote : node --test lance $n fichier(s) du moteur dans la suite de l'hôte (#26)" ;;
+    esac
   fi
 fi
 
