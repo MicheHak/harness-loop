@@ -1333,6 +1333,14 @@ rescue() {   # $1 = étiquette pour le message de commit
   local unticked="" rescue_id="rescue-$(date '+%Y%m%d%H%M%S')-$$"
   RESCUE_COMMITTED=0
   dirty || return 0
+  # Le tour a commité son travail PUIS écrit COMPLETE, dans l'ordre de la
+  # consigne (étapes 7 et 8) : status.txt seul n'est pas un tour coupé (#25).
+  if [ "$(git status --porcelain | cut -c4-)" = "$H/status.txt" ] \
+     && git add -- "$H/status.txt" \
+     && git commit -q -m "$COMMIT_PREFIX: campaign status $(tr -d '[:space:]' < "$H/status.txt")"; then
+    say "✔ status committed: $(git log -1 --oneline)"
+    return 0
+  fi
   say "⚠ dirty work tree (turn cut off?) — contents:"
   git status --porcelain
   # Un fichier de TEST supprimé ⇒ jamais de commit automatique : ce serait

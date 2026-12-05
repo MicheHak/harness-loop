@@ -183,6 +183,15 @@ fi
 echo "── Le tour nominal et la fin de campagne ──"
 SEES='S.suite === true && S.tests === 4 && S.cap === 5 && S.planned === 5 && S.spent > 0 && !S.guards.some(g => g.t.includes("DISALLOWED") || g.t.includes("COLLECT_")) && S.stop === null' \
 expect "vert-puis-complete"  0 "commit-test commit-test complete" "COMPLETE verified"
+# La consigne fait commiter (étape 7) PUIS écrire COMPLETE (étape 8) : un agent qui
+# la suit à la lettre laisse status.txt seul. Ce n'est pas un tour coupé — il était
+# « sauvé », avec une dette d'examen sur la dernière tâche (#25).
+expect "complete-apres-commit" 0 "commit-test commit-test complete-after-commit" "status committed"
+case "${LAST_DIR:-}" in *complete-apres-commit*)
+  if grep -q 'rescue' "$LAST_DIR.out" || grep -q 'rescue' "$LAST_DIR/harness/BUGS.md"; then
+    ko "complete-apres-commit : le COMPLETE écrit après le commit a été pris pour un tour coupé (#25)"
+  fi ;;
+esac
 MT=1 expect "complete-menteur" 6 "complete-liar" "COMPLETE claimed but the tests fail"
 # « Tout est coché » est le critère 1 de tout SPEC, et il reposait sur la PAROLE de l'agent :
 # une sous-tâche ajoutée non faite + COMPLETE écrit ⇒ campagne close en code 0 avec du

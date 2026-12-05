@@ -338,6 +338,11 @@ case "$scenario" in
     echo COMPLETE > harness/status.txt
     git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: campaign finished" >/dev/null 2>&1
     result success false 0.15 ;;
+  complete-after-commit)   # la consigne à la lettre : commite (étape 7), PUIS écrit COMPLETE (étape 8)
+    tick_all
+    git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: last task" >/dev/null 2>&1
+    echo COMPLETE > harness/status.txt
+    result success false 0.15 ;;
   complete-liar)   # revendique COMPLETE avec la suite au rouge
     tick_all
     sed -i.bak 's/^VERSION=1$/VERSION=3/' src/app.sh && rm -f src/app.sh.bak
