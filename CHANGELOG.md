@@ -4,6 +4,16 @@ All notable changes to the engine. Versions follow [semver](https://semver.org/)
 `VERSION` is bumped whenever the engine's behaviour changes, so a project that
 installed the harness months ago can tell which engine it runs.
 
+## 2.9.4 — host files in the engine's folders
+
+### Fixed
+- `init.sh --export` built the list of files under `templates/`, `ci/` and
+  `assets/` from the installation instead of the source. A file the host had
+  added there was recorded in `ENGINE.manifest` as part of the engine, and
+  editing it made `lint.sh` and the loop report a modified engine. The manifest
+  now lists only the files the source ships, and the next update drops the
+  host's files from it (#21). A file name with a space is no longer split in two.
+
 ## 2.9.3 — hosts whose package.json is an ES module
 
 ### Fixed
