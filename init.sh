@@ -137,7 +137,7 @@ write_manifest() {   # $1 = destination, $2 = version exportée
 # plutôt qu'une exclusion : une exclusion oublie le fichier qu'on vient
 # d'ajouter et laisse fuir une campagne ; une inclusion ne livre au pire qu'un
 # kit incomplet, et `loop.sh` le dit à la première seconde.
-ENGINE_FILES="loop.sh parallel.sh digest.py init.sh lint.sh fake-agent.sh selftest.sh regression-tests.sh monitor-test.js monitor-server.py monitor-server-test.py harness-monitor.html README.md MANUAL.md PORTAGE.md LICENSE VERSION .gitattributes"
+ENGINE_FILES="loop.sh parallel.sh digest.py init.sh lint.sh fake-agent.sh selftest.sh regression-tests.sh monitor-test.cjs monitor-server.py monitor-server-test.py harness-monitor.html README.md MANUAL.md PORTAGE.md LICENSE VERSION .gitattributes"
 ENGINE_DIRS="templates ci assets"
 # Jamais exportés : ils appartiennent à la CAMPAGNE du projet d'origine. Un kit
 # qui les embarque fait échouer le préflight du projet d'accueil sur un fichier
@@ -149,7 +149,7 @@ ENGINE_DIRS="templates ci assets"
 CAMPAIGN_FILES="SPEC.md TODO.md PROGRESS.md DECISIONS.md BUGS.md CLAUDE.md prompt.md project.sh status.txt LESSONS.md .project-id"
 
 do_export() {   # $1 = dossier de destination
-  local dest="$1" mode f d ver sha copied="" left="" n=0 host_dir
+  local dest="$1" mode f d ver sha copied="" left="" n=0 host_dir old_sha retired=""
   [ -n "$dest" ] || die "--export expects a folder: ./$H/init.sh --export ../harness-kit"
   # Un chemin RELATIF se résout depuis le dossier où la commande a été tapée —
   # pas depuis la racine du dépôt, où le `cd` du démarrage nous a menés.
@@ -193,6 +193,31 @@ do_export() {   # $1 = dossier de destination
     copied="$copied $d/"
   done
 
+  # Ce que l'export précédent avait posé et que la source ne livre plus
+  # (monitor-test.js devenu .cjs, #2) resterait, hors manifeste, à côté de son
+  # remplaçant. Ne part que ce qui est intact depuis cet export : une retouche
+  # locale reste, signalée. Le manifeste lu ici est encore l'ANCIEN. Un chemin
+  # qui sort du dossier n'est jamais suivi, et sans sha256 rien ne se compare.
+  if [ -f "$dest/ENGINE.manifest" ]; then
+    while read -r old_sha f; do
+      case "$old_sha" in ''|*[!0-9a-f]*) continue ;; esac
+      case "$f" in ''|/*|*..*) continue ;; esac
+      case " $CAMPAIGN_FILES " in *" $f "*) continue ;; esac
+      case "$f" in
+        */*) [ -f "$HERE/$f" ] && continue ;;
+        *)   case " $ENGINE_FILES " in *" $f "*) continue ;; esac ;;
+      esac
+      [ -f "$dest/$f" ] || continue
+      if [ "$(file_sha "$dest/$f")" = "$old_sha" ]; then
+        rm -f "$dest/$f" && retired="$retired $f"
+      else
+        echo "   ⚠ $f is no longer part of the engine, but was edited here: left in place" >&2
+      fi
+    done <<MANIFEST
+$(grep -v '^#' "$dest/ENGINE.manifest" | tr -d '\r')
+MANIFEST
+  fi
+
   # Le bit exécutable ne survit ni à un `git clone` sous Windows ni à certaines
   # copies réseau : on le repose systématiquement.
   for f in loop.sh init.sh lint.sh selftest.sh fake-agent.sh digest.py; do
@@ -234,6 +259,7 @@ do_export() {   # $1 = dossier de destination
     echo "▶ UPDATE of an existing installation — engine v$ver"
     echo "   → $dest"
     note "✔ replaced:$copied"
+    [ -n "$retired" ] && note "✔ removed, no longer part of the engine:$retired"
     if [ -n "$left" ]; then
       note "· left UNTOUCHED (they belong to the host project):$left"
     else

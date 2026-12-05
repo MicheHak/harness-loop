@@ -4,6 +4,20 @@ All notable changes to the engine. Versions follow [semver](https://semver.org/)
 `VERSION` is bumped whenever the engine's behaviour changes, so a project that
 installed the harness months ago can tell which engine it runs.
 
+## 2.9.3 — hosts whose package.json is an ES module
+
+### Fixed
+- In a host project whose `package.json` declares `"type": "module"`, node read
+  `monitor-test.js` as an ES module: `require` failed, the monitor check went
+  red without a single `KO` line, and every `SEES` check blamed the log. The
+  file is now `monitor-test.cjs`, which node always reads as CommonJS, and the
+  bench runs it under such a `package.json`. When node dies before its first
+  check, the bench prints node's own output (#2).
+- `init.sh --export` on an existing installation removes the files the previous
+  export installed and the engine no longer ships, such as the old
+  `monitor-test.js`. Only a file still identical to that export is removed; an
+  edited one is left in place, with a warning.
+
 ## 2.9.2 — reused PIDs on Windows
 
 ### Fixed

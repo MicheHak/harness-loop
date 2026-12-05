@@ -84,7 +84,7 @@ ls harness/
 **Preuve à donner** : la sortie de `ls harness/`. Il doit rester exactement le
 moteur — la liste `ENGINE_FILES` d'`init.sh` — `loop.sh`, `parallel.sh`,
 `digest.py`, `init.sh`, `lint.sh`, `fake-agent.sh`, `selftest.sh`,
-`regression-tests.sh`, `monitor-test.js`, `monitor-server.py`,
+`regression-tests.sh`, `monitor-test.cjs`, `monitor-server.py`,
 `monitor-server-test.py`, `harness-monitor.html`, `README.md`, `MANUAL.md`,
 `PORTAGE.md`, `LICENSE`, `VERSION`, `.gitattributes` — et les dossiers
 `templates/`, `ci/` et `assets/` — et rien d'autre.
