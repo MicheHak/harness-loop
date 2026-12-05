@@ -1669,13 +1669,16 @@ if [ "$FILTER" = "" ] || case "export" in *"$FILTER"*) true ;; *) false ;; esac;
   mkdir -p "$inst/harness/logs" && printf 'trace-a-garder\n' > "$inst/harness/logs/turns.tsv"
   printf '# marqueur-a-ecraser\n' >> "$inst/harness/loop.sh"
   # Des fichiers que le moteur ne livre plus (#2) : intact, il part ; retouché,
-  # il reste ; hors du dossier, il n'est jamais suivi. Même empreinte que LICENSE.
+  # il reste ; hors du dossier, il n'est jamais suivi ; dans un dossier, il peut
+  # être à l'hôte (le manifeste relève la destination), il reste. Même
+  # empreinte que LICENSE.
   lic="$(awk '$2 == "LICENSE" {print $1}' "$inst/harness/ENGINE.manifest")"
   cp "$inst/harness/LICENSE" "$inst/harness/ancien-moteur.js"
   printf 'retouche locale\n' > "$inst/harness/ancien-retouche.js"
   cp "$inst/harness/LICENSE" "$inst/hors-du-moteur.txt"
+  cp "$inst/harness/LICENSE" "$inst/harness/templates/ajout-de-l-hote.md"
   printf '%s  %s\n' "$lic" ancien-moteur.js "$lic" ancien-retouche.js "$lic" ../hors-du-moteur.txt \
-    >> "$inst/harness/ENGINE.manifest"
+    "$lic" templates/ajout-de-l-hote.md >> "$inst/harness/ENGINE.manifest"
   # `cksum` plutôt qu'une empreinte : POSIX, présent partout, et la fonction
   # sha256() du moteur n'est pas disponible ici.
   before="$(cksum "$inst/harness/project.sh" "$inst/harness/TODO.md" \
@@ -1689,8 +1692,9 @@ if [ "$FILTER" = "" ] || case "export" in *"$FILTER"*) true ;; *) false ;; esac;
     ko "export-maj-remplace-le-moteur : loop.sh n'a pas été remplacé"
   elif [ -z "$lic" ] || [ -f "$inst/harness/ancien-moteur.js" ]; then
     ko "export-maj-retire : un fichier que le moteur ne livre plus est resté (#2)"
-  elif [ ! -f "$inst/harness/ancien-retouche.js" ] || [ ! -f "$inst/hors-du-moteur.txt" ]; then
-    ko "export-maj-retire : un fichier retouché, ou hors du dossier, a été supprimé"
+  elif [ ! -f "$inst/harness/ancien-retouche.js" ] || [ ! -f "$inst/hors-du-moteur.txt" ] \
+       || [ ! -f "$inst/harness/templates/ajout-de-l-hote.md" ]; then
+    ko "export-maj-retire : un fichier retouché, hors du dossier ou dans templates/ a été supprimé"
   elif ! grep -q 'UPDATE' "$ROOT/maj.out"; then
     ko "export-maj : le mode traité n'est pas annoncé"
   elif ! grep -qF './harness/lint.sh' "$ROOT/maj.out"; then

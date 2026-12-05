@@ -14,9 +14,11 @@ installed the harness months ago can tell which engine it runs.
   bench runs it under such a `package.json`. When node dies before its first
   check, the bench prints node's own output (#2).
 - `init.sh --export` on an existing installation removes the files the previous
-  export installed and the engine no longer ships, such as the old
+  export installed at its root and the engine no longer ships, such as the old
   `monitor-test.js`. Only a file still identical to that export is removed; an
-  edited one is left in place, with a warning.
+  edited one is left in place, with a warning. Files under `templates/`, `ci/`
+  and `assets/` are never removed: the manifest may list the host's own files
+  there (#21).
 
 ## 2.9.2 — reused PIDs on Windows
 
