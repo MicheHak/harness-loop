@@ -123,7 +123,8 @@ eval "$(sed -n '/^verify_script()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^test_count()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^dirty()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^tests_declarations()/,/^}/p' "$H/loop.sh")"
-for fn in stop_agent_tree bounded_run verify_script test_count dirty tests_declarations; do
+eval "$(sed -n '/^campaign_name()/p' "$H/loop.sh")"
+for fn in stop_agent_tree bounded_run verify_script test_count dirty tests_declarations campaign_name; do
   [ "$(type -t "$fn")" = function ] || {
     echo "❌ cannot extract \"$fn\" from $H/loop.sh (engine modified?) — re-run ./$H/lint.sh" >&2
     exit 1
@@ -737,9 +738,13 @@ fi
 # uniquement par parallel.sh, sans « loop.sh --check »), le chef le POSE —
 # sinon les fichiers gelés ne seraient jamais gardés entre deux sessions.
 if [ -n "$PROTECTED_FILES" ] && [ ! -s "$H/logs/gel.sha" ]; then
+  # Campagne et liste écrites comme loop.sh les relit : un sceau qui portait
+  # PROJECT_NAME passait, pour loop.sh, pour celui d'une AUTRE campagne, et un
+  # objectif retouché ensuite était re-scellé au lieu d'arrêter en code 2 (#24).
   # shellcheck disable=SC2086 — découpage sur les espaces voulu
   PROT_NOW="$(sha256 $PROTECTED_FILES 2>/dev/null | sha256 | cut -d' ' -f1)"
-  printf 'sha=%s\ncampagne=%s\nfichiers=%s\ndepuis=%s\n' "$PROT_NOW" "$PROJECT_NAME" "$PROTECTED_FILES" "$(date '+%Y-%m-%d %H:%M:%S')" > "$H/logs/gel.sha"
+  # shellcheck disable=SC2086
+  printf 'sha=%s\ncampagne=%s\nfichiers=%s\ndepuis=%s\n' "$PROT_NOW" "$(campaign_name)" "$(echo $PROTECTED_FILES)" "$(date '+%Y-%m-%d %H:%M:%S')" > "$H/logs/gel.sha"
   say "ℹ frozen objective sealed by the coordinator ($PROTECTED_FILES)"
 fi
 
