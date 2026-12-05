@@ -695,6 +695,11 @@ if [ "$FILTER" = "" ] || case "identifiant-sous-tache" in *"$FILTER"*) true ;; *
 fi
 ENV="AGENT_PROVIDER=codex FAKE_STREAM_PROVIDER=codex MAX_TOKENS=500" \
 expect "plafond-de-jetons-codex" 13 "costly" "token cap reached"
+# Claude compte son cache À PART de input_tokens : 600 + 100 écrits + 200 lus + 100
+# en sortie font 1000, dont 700 seulement étaient vus — le plafond de 950 ne
+# mordait pas au premier tour (#27).
+ENV="MAX_TOKENS=950" MT=1 \
+expect "plafond-de-jetons-claude-cache" 13 "costly" "token cap reached"
 ENV="MAX_TOKENS=500 FAKE_OMIT_USAGE=1" \
 expect "plafond-de-jetons-indisponible" 13 "costly" "(no|any) token measurement"
 ENV="MAX_WALL_MINUTES=0.0001" \
