@@ -1064,6 +1064,10 @@ if [ "$FILTER" = "" ] || case "examen" in *"$FILTER"*) true ;; *) false ;; esac;
   x=""
   [ "$EXAMEN_RC" -eq 0 ] || x="$x code=$EXAMEN_RC"
   grep -q 'review unavailable' "$EXAMEN_DIR.out" || x="$x panne-non-signalee"
+  # La cause, et le bilan en fin de campagne : sans eux, une campagne entière
+  # pouvait finir en code 0 sans un examen, sans le dire (#28).
+  grep -q '↳ reviewer: ' "$EXAMEN_DIR.out" || x="$x cause-muette"
+  grep -q '1 of 2 review(s) this session were unavailable' "$EXAMEN_DIR.out" || x="$x bilan-muet"
   monitor_sees "$EXAMEN_DIR/harness/logs/loop.log" 'S.auditDown >= 1 && S.audits >= 1' || x="$x monitor-aveugle"
   [ -z "$x" ] && ok "examen-indisponible-ne-bloque-pas" || ko "examen-indisponible-ne-bloque-pas :$x"
 

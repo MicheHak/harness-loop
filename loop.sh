@@ -1867,7 +1867,14 @@ run_audit_one() { # sha fournisseur binaire suffixe
         [ "$review_dirty" -eq 1 ] && say "⚠ fixes kept even though the reviewer wrote to the tree: they list defects, they approve nothing"
       else say "⚠ verdict \"RETOUCHES 0\" refused (contract: CLEAN, or RETOUCHES n ≥ 1) → review unavailable"; fi ;;
     *)
-      say "⚠ review without a readable verdict (code $rc) → $abase.log" ;;
+      say "⚠ review without a readable verdict (code $rc) → $abase.log"
+      # La cause ne vivait que dans ce journal : trois campagnes ont tourné sans
+      # un seul examen, avec « code 1 » pour toute explication (#28). Codex : la
+      # ligne « ! » du digest ; Claude : sa réponse finale.
+      local why
+      why="$(grep '^!  ' "$abase.log" 2>/dev/null | head -1 | cut -c4-243)"
+      [ -n "$why" ] || why="$(awk '/^final answer:/ { getline; print; exit }' "$abase.log" 2>/dev/null | cut -c1-240)"
+      [ -n "$why" ] && say "  ↳ reviewer: $why" ;;
   esac
   audit_report "$abase" > "$abase.rapport.md"
   # Un verdict « retouches » sans rapport lisible ne se transmet pas : le tour de
@@ -1948,9 +1955,12 @@ audit_conclude() {
   local audit_s=$(( $(date +%s) - ${audit_t0:-$(date +%s)} ))
   audit_reviewers="$REVIEW_PROVIDER_RESOLVED"
   [ "$COLLAB_MODE" = dual-review ] && audit_reviewers="$REVIEW_PROVIDER_RESOLVED+$PROVIDER"
+  REVIEWS_RUN=$(( ${REVIEWS_RUN:-0} + 1 ))
   if [ "$audit_state" = indisponible ]; then
     # Jamais bloquant : une panne de l'examinateur ne doit pas arrêter une
-    # campagne, ni consommer le budget d'assèchement de la tâche.
+    # campagne, ni consommer le budget d'assèchement de la tâche. Mais compté :
+    # la fin de campagne dit combien de tours personne n'a examinés (#28).
+    REVIEWS_UNAVAILABLE=$(( ${REVIEWS_UNAVAILABLE:-0} + 1 ))
     say "⚠ review unavailable for this turn ($audit_cost \$, $audit_s s) — not blocking, the campaign goes on"
     printf '%s\tT%s\t%s\texamen=—\tretouches=—\tverdict=indisponible\treviewers=%s\tcost_usd=%s\n' \
       "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "${audit_task:-?}" "$audit_reviewers" "$audit_cost" >> "$H/logs/audit.tsv"
@@ -3258,7 +3268,10 @@ CONT
       say "⚠ COMPLETE claimed with $(( $(todo_count) - $(todo_done) )) unticked task(s) in $H/TODO.md → refused, going on"
       echo IN_PROGRESS > "$H/status.txt"
     else
-      verify_suite complete && { say "✔ COMPLETE verified by the harness in $turn turn(s)"; [ -n "${FINISH_HINT:-}" ] && say "ℹ $FINISH_HINT"; exit 0; }
+      verify_suite complete && {
+        say "✔ COMPLETE verified by the harness in $turn turn(s)"
+        [ "${REVIEWS_UNAVAILABLE:-0}" -gt 0 ] && say "⚠ $REVIEWS_UNAVAILABLE of ${REVIEWS_RUN:-0} review(s) this session were unavailable: those turns were NOT reviewed — causes in $H/logs/audit.tsv and the audit-*.log files"
+        [ -n "${FINISH_HINT:-}" ] && say "ℹ $FINISH_HINT"; exit 0; }
       say "⚠ COMPLETE claimed but the tests fail → refused, going on"
       echo IN_PROGRESS > "$H/status.txt"
     fi
