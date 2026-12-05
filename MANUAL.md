@@ -417,7 +417,8 @@ PowerShell.
   intact), pas relancé de zéro.
 - **Les ressources sont bornées** en fin de tour, sur un arbre propre.
   `MAX_COST` borne les dollars quand le CLI en publie un coût fiable ;
-  `MAX_TOKENS` borne les jetons cumulés (entrée + sortie, examens compris), et
+  `MAX_TOKENS` borne les jetons cumulés (entrée, cache de Claude compris, + sortie,
+  examens compris), et
   `MAX_WALL_MINUTES` borne la durée de la session. Une limite demandée dont la
   mesure n'est pas publiée arrête la session en le disant au lieu de compter
   silencieusement zéro. Sous un abonnement Codex, les dollars ne sont pas une

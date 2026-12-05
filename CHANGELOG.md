@@ -4,6 +4,33 @@ All notable changes to the engine. Versions follow [semver](https://semver.org/)
 `VERSION` is bumped whenever the engine's behaviour changes, so a project that
 installed the harness months ago can tell which engine it runs.
 
+## 2.10.0 — first real campaigns
+
+Three real campaigns on throwaway projects (a Python CLI, an ES-module Node
+library, a parallel campaign in a folder whose name has a space; Claude doing the
+work, Codex reviewing) found what the fake-agent bench could not.
+
+### Fixed
+- After a campaign started with `parallel.sh`, an edited objective went through
+  the next `loop.sh` launch instead of stopping with exit code 2: the
+  coordinator sealed it under the project name, which `loop.sh` took for another
+  campaign's seal (#24).
+- An agent that follows the prompt commits, then writes `COMPLETE`. The loop
+  took the lone `status.txt` change for a cut-off turn: a "rescued work" commit,
+  a review debt in `BUGS.md`, and a monitor warning on every finished campaign.
+  It is now committed as a status commit (#25).
+- `monitor-test.cjs` is now `monitor-selftest.cjs`: in a Node host whose suite is
+  `node --test`, the old name ran the engine's monitor bench inside the host's
+  suite. An update removes the old file (#26).
+
+### Changed
+- `MAX_TOKENS` counts Claude's cache tokens, which `digest.py` ignored: a Claude
+  turn reported about 1 % of its tokens. Token totals of Claude campaigns grow
+  accordingly, and a cap sized on the old figures stops much sooner (#27).
+- An unavailable review now prints the reviewer's own error in `loop.log`, and a
+  completed campaign says how many of its turns were not reviewed. The review
+  still never blocks a campaign (#28).
+
 ## 2.9.4 — host files in the engine's folders
 
 ### Fixed
