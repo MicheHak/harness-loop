@@ -295,6 +295,33 @@ ARGS
   # un `unbound variable`, sans un mot du vrai coupable. Mesuré.
   ARGS_DIR="$d"
 
+  # Codex récent : la config de l'opérateur est écartée par ce que CE CLI sait
+  # faire, sondé au préflight — jamais une fonction qu'il ne liste pas, un
+  # --disable inconnu ferait échouer chaque appel. La liste par serveur ne passe
+  # plus : nommer un serveur non chargé casse la configuration (#31).
+  d="$(setup isolation-codex)"
+  printf 'CODEX_DISABLED_MCP_SERVERS=(test_server)\n' >> "$d/harness/project.sh"
+  ( cd "$d" && git add harness/project.sh && git commit -qm 'banc : isolation codex' ) >/dev/null 2>&1
+  ENV="AGENT_PROVIDER=codex FAKE_STREAM_PROVIDER=codex FAKE_CODEX_FEATURES=plugins,apps,hooks,browser_use" MT=1 run_loop "$d" parent-ready; got=$?
+  x=""
+  grep -qxF -- '--ignore-user-config' "$d/harness/logs/.fake-argv" || x="$x config"
+  for f in plugins apps hooks; do grep -A1 -xF -- '--disable' "$d/harness/logs/.fake-argv" | grep -qxF "$f" || x="$x $f"; done
+  grep -qxF browser_use "$d/harness/logs/.fake-argv" && x="$x fonction-non-demandee"
+  grep -q 'test_server' "$d/harness/logs/.fake-argv" && x="$x serveur-nomme"
+  grep -q 'operator config set aside for codex' "$d.out" || x="$x preflight-muet"
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  [ -z "$x" ] && ok "isolation-codex (config de l'opérateur écartée selon ce que le CLI liste)" || ko "isolation-codex :$x"
+
+  # Un nom que codex ne déclare pas (serveur apporté par un plugin) lui fait
+  # refuser SA configuration à chaque appel : le préflight l'éprouve, gratis.
+  d="$(setup isolation-codex-nom-inconnu)"
+  printf 'CODEX_DISABLED_MCP_SERVERS=(serveur_de_plugin)\n' >> "$d/harness/project.sh"
+  ( cd "$d" && git add harness/project.sh && git commit -qm 'banc : nom inconnu' ) >/dev/null 2>&1
+  ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh AGENT_PROVIDER=codex FAKE_MCP_LIST_RC=1 \
+      bash harness/loop.sh --check > "$d.out" 2>&1 ); got=$?
+  { [ "$got" -ne 0 ] && grep -q 'codex refuses its configuration' "$d.out"; } \
+    && ok "isolation-codex-nom-inconnu (refusé au préflight)" || ko "isolation-codex-nom-inconnu code=$got : $(tail -1 "$d.out")"
+
   # `off` coupe l'injection ; un réglage explicite du projet la remplace au lieu
   # de s'y ajouter — sinon le nôtre, venant APRÈS dans argv, écraserait le sien.
   d="$(setup safe-directory-reglable)"

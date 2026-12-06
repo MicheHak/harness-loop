@@ -220,6 +220,13 @@ PROVIDER_PREFLIGHT="${PROVIDER_PREFLIGHT:-auto}" # auto | strict | off
 # Charger un serveur MCP coûte, même si son usage est refusé (cf. provider_args).
 # auto : refuser de les charger dès que DISALLOWED refuse un outil `mcp__*`.
 CLAUDE_STRICT_MCP="${CLAUDE_STRICT_MCP:-auto}" # auto | on | off
+# La configuration PERSONNELLE de l'opérateur (hooks, plugins, skills, serveurs
+# MCP de son poste) n'a rien à faire dans un tour ni dans un examen : mesuré,
+# une centaine de skills, dix hooks et vingt serveurs MCP chargés à chaque appel,
+# et un examinateur « en lecture seule » qui lisait le SKILL.md d'un plugin
+# (#31). isolate les tient à l'écart ; inherit les laisse entrer.
+OPERATOR_CONFIG="${OPERATOR_CONFIG:-isolate}" # isolate | inherit
+CODEX_ISOLATION_ARGS=()
 FAIL_MAX="${FAIL_MAX:-2}"            # plantages non transitoires d'affilée avant abandon
 RETRY_WAIT="${RETRY_WAIT:-10}"       # pause après un plantage non transitoire
 API_RETRY_MAX="${API_RETRY_MAX:-3}"  # tentatives SUPPLÉMENTAIRES d'un même tour (erreur transitoire)
@@ -482,8 +489,14 @@ provider_args() { # fournisseur rôle ; résultat dans PROVIDER_ARGS
       done
       [ "$own" -eq 1 ] || PROVIDER_ARGS+=( -c 'shell_environment_policy.set={GIT_CONFIG_COUNT="1",GIT_CONFIG_KEY_0="safe.directory",GIT_CONFIG_VALUE_0="*"}' )
     fi
+    if codex_isolated; then
+      PROVIDER_ARGS+=( ${CODEX_ISOLATION_ARGS[@]+"${CODEX_ISOLATION_ARGS[@]}"} )
+    fi
     for server in ${CODEX_DISABLED_MCP_SERVERS[@]+"${CODEX_DISABLED_MCP_SERVERS[@]}"}; do
       case "$server" in ''|*[!A-Za-z0-9_-]*) echo "invalid MCP server name: $server" >&2; return 1 ;; esac
+      # Config de l'opérateur écartée : ses serveurs ne sont pas chargés, et
+      # un `-c` qui nomme un serveur absent fait échouer CHAQUE appel.
+      codex_ignores_user_config && continue
       # ⚠ Clé TOML NUE, jamais entre guillemets. La ligne ci-dessus garantit
       # déjà un nom qui est une clé nue valide, donc les guillemets n'ajoutent
       # aucune sécurité — et ils CASSENT tout : le CLI les prend à la lettre,
@@ -521,6 +534,15 @@ provider_args() { # fournisseur rôle ; résultat dans PROVIDER_ARGS
   # moitié de sa propre règle : il bloquait l'usage, il payait le chargement.
   # `--strict-mcp-config` est la seule prise côté Claude ; le CLI n'a pas
   # d'équivalent par serveur du `-c mcp_servers.X.enabled=false` de Codex.
+  # Hooks, plugins et skills de l'opérateur viennent de SES réglages
+  # (~/.claude) : `project,local` garde ceux du projet hôte, et rien d'autre.
+  if [ "$1" != codex ] && [ "${OPERATOR_CONFIG:-isolate}" = isolate ]; then
+    own=0
+    for server in ${PROVIDER_ARGS[@]+"${PROVIDER_ARGS[@]}"}; do
+      case "$server" in --setting-sources*) own=1 ;; esac
+    done
+    [ "$own" -eq 1 ] || PROVIDER_ARGS+=( --setting-sources project,local )
+  fi
   if [ "$1" != codex ] && claude_strict_mcp; then
     own=0
     for server in ${PROVIDER_ARGS[@]+"${PROVIDER_ARGS[@]}"}; do
@@ -540,9 +562,36 @@ claude_strict_mcp() {
   case "${CLAUDE_STRICT_MCP:-auto}" in
     on)  return 0 ;;
     off) return 1 ;;
-    auto) case "${DISALLOWED:-} ${DISALLOWED_PATTERNS:-}" in *mcp__*) return 0 ;; *) return 1 ;; esac ;;
+    # Les connecteurs du COMPTE de l'opérateur se chargent sans aucun réglage :
+    # seul --strict-mcp-config les écarte, isolation comprise.
+    auto) [ "${OPERATOR_CONFIG:-isolate}" = isolate ] && return 0
+          case "${DISALLOWED:-} ${DISALLOWED_PATTERNS:-}" in *mcp__*) return 0 ;; *) return 1 ;; esac ;;
     *) return 1 ;;
   esac
+}
+# Ce que CE codex sait tenir à l'écart, sondé au préflight sur `exec resume
+# --help` — la reprise est la plus stricte (0.153.4 y refusait
+# --ignore-user-config) et rejoue les mêmes arguments — puis sur `features
+# list` : un --disable inconnu fait échouer CHAQUE appel. Mesuré sur 0.162.1 :
+# --ignore-user-config seul laissait 5 serveurs MCP sur 7, `apps` les portait.
+codex_isolation_probe() { # binaire ; résultat dans CODEX_ISOLATION_ARGS
+  local help f
+  CODEX_ISOLATION_ARGS=()
+  help="$(bounded_run "${PREFLIGHT_TIMEOUT:-20}" "$1" exec resume --help </dev/null 2>/dev/null)" || return 0
+  case "$help" in *--ignore-user-config*) CODEX_ISOLATION_ARGS+=( --ignore-user-config ) ;; esac
+  case "$help" in *--disable*) ;; *) return 0 ;; esac
+  for f in $(bounded_run "${PREFLIGHT_TIMEOUT:-20}" "$1" features list </dev/null 2>/dev/null \
+             | awk '$1=="plugins" || $1=="apps" || $1=="hooks" {print $1}'); do
+    CODEX_ISOLATION_ARGS+=( --disable "$f" )
+  done
+}
+# `[*]+x` : vrai seulement si le tableau a un élément — sûr sous set -u même
+# quand la tranche est sourcée seule, sans la déclaration de tête (banc).
+codex_isolated() { [ "${OPERATOR_CONFIG:-isolate}" = isolate ] && [ -n "${CODEX_ISOLATION_ARGS[*]+x}" ]; }
+codex_ignores_user_config() {
+  codex_isolated || return 1
+  case " ${CODEX_ISOLATION_ARGS[*]} " in *" --ignore-user-config "*) return 0 ;; esac
+  return 1
 }
 
 # La borne EFFECTIVE d'un appel : TURN_TIMEOUT, rognée par ce qui reste de
@@ -2141,6 +2190,38 @@ build_prompt() {   # $1 = fichier de consigne à écrire
 # Sans git, sans agent ni suite jouable, la boucle tourne 40 fois à vide sans
 # rien dire. Chaque refus nomme l'outil ET la manière de s'en sortir : un
 # préflight qui dit « Git Bash requis » sur un Mac n'aide personne.
+# La config de l'opérateur, écartée ou non, se dit au préflight (#31) ; la
+# liste CODEX_DISABLED_MCP_SERVERS s'éprouve sans appel de modèle : un nom
+# que Codex ne déclare pas (serveur apporté par un plugin) lui fait refuser
+# SA configuration à chaque examen, quand le préflight disait ok.
+operator_config_preflight() {
+  local codex_bin="" s err
+  local -a mcp_off=()
+  if [ "$PROVIDER" = codex ]; then codex_bin="$AGENT_BIN"
+  elif [ "$AUDIT" != 0 ] && [ "$REVIEW_PROVIDER_RESOLVED" = codex ]; then codex_bin="$REVIEW_AGENT_BIN_RESOLVED"; fi
+  [ "${RESCUE_ONLY:-0}" = 1 ] && return 0
+  # Binaire absent : le préflight le dit plus loin, sans sonde trompeuse ici.
+  [ -n "$codex_bin" ] && ! command -v "$codex_bin" >/dev/null 2>&1 && codex_bin=""
+  if [ "$OPERATOR_CONFIG" = isolate ]; then
+    if [ "$PROVIDER" = claude ] || { [ "$AUDIT" != 0 ] && [ "$REVIEW_PROVIDER_RESOLVED" = claude ]; }; then
+      say "ℹ operator config set aside for Claude: --setting-sources project,local --strict-mcp-config (OPERATOR_CONFIG=inherit brings its hooks, plugins, skills and MCP servers back)"
+    fi
+    if [ -n "$codex_bin" ]; then
+      codex_isolation_probe "$codex_bin"
+      if codex_isolated; then say "ℹ operator config set aside for codex: ${CODEX_ISOLATION_ARGS[*]}"
+      else say "⚠ this codex cannot set aside the operator's config (no --ignore-user-config on \"exec resume\"): its MCP servers, plugins and hooks load in every call — update codex, or list servers in CODEX_DISABLED_MCP_SERVERS"; fi
+    fi
+  fi
+  [ -n "$codex_bin" ] && [ "${#CODEX_DISABLED_MCP_SERVERS[@]}" -gt 0 ] || return 0
+  if codex_ignores_user_config; then
+    say "ℹ CODEX_DISABLED_MCP_SERVERS not passed: the operator's config is not loaded, so neither are its servers"
+    return 0
+  fi
+  for s in ${CODEX_DISABLED_MCP_SERVERS[@]+"${CODEX_DISABLED_MCP_SERVERS[@]}"}; do mcp_off+=( -c "mcp_servers.$s.enabled=false" ); done
+  err="$(bounded_run "$PREFLIGHT_TIMEOUT" "$codex_bin" ${mcp_off[@]+"${mcp_off[@]}"} mcp list </dev/null 2>&1 >/dev/null)" \
+    || die "CODEX_DISABLED_MCP_SERVERS: codex refuses its configuration with these names ($(printf '%s' "$err" | grep -v '^ *$' | tr '\n' ' ' | cut -c1-160)) — list only servers declared under [mcp_servers.*] in its config.toml, not those a plugin brings"
+}
+
 provider_preflight() { # fournisseur binaire rôle
   local provider="$1" bin="$2" role="$3" help rc check_cmd
   [ "$PROVIDER_PREFLIGHT" = off ] && return 0
@@ -2241,6 +2322,8 @@ preflight() {
   case "$PROVIDER_PREFLIGHT" in auto|strict|off) ;; *) die "invalid PROVIDER_PREFLIGHT" ;; esac
   case "$CONTEXT_POLICY" in warn|fail) ;; *) die "invalid CONTEXT_POLICY (warn | fail)" ;; esac
   case "$CLAUDE_STRICT_MCP" in auto|on|off) ;; *) die "invalid CLAUDE_STRICT_MCP (auto | on | off)" ;; esac
+  case "$OPERATOR_CONFIG" in isolate|inherit) ;; *) die "invalid OPERATOR_CONFIG (isolate | inherit)" ;; esac
+  operator_config_preflight
   provider_args "$PROVIDER" execution || die "invalid provider arguments"
     if [ "$PROVIDER" = codex ]; then
     bounded_run "$PREFLIGHT_TIMEOUT" "$AGENT_BIN" exec --help >/dev/null 2>&1 || die "$AGENT_BIN does not provide \"exec\" or timed out: incompatible Codex CLI"
@@ -2294,7 +2377,7 @@ preflight() {
   # d'être monté et maintenu pendant tout le tour, et facturé en contexte.
   if [ "$PROVIDER" = claude ] || [ "$REVIEW_PROVIDER_RESOLVED" = claude ]; then
     if claude_strict_mcp; then
-      say "ℹ MCP servers not loaded for Claude (--strict-mcp-config)$( [ "$CLAUDE_STRICT_MCP" = auto ] && printf ' — inferred from DISALLOWED; CLAUDE_STRICT_MCP=off to bring them back')"
+      say "ℹ MCP servers not loaded for Claude (--strict-mcp-config)$( [ "$CLAUDE_STRICT_MCP" = auto ] && printf ' — inferred from %s; CLAUDE_STRICT_MCP=off to bring them back' "$( [ "$OPERATOR_CONFIG" = isolate ] && echo OPERATOR_CONFIG=isolate || echo DISALLOWED)")"
     else
       case "$DISALLOWED $DISALLOWED_PATTERNS" in
         *mcp__*) say "⚠ DISALLOWED refuses mcp__* tools but CLAUDE_STRICT_MCP=off: the servers will be mounted and kept up during every turn AND every review — usage is blocked, loading is paid for" ;;

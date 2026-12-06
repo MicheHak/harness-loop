@@ -24,6 +24,21 @@ if [ "${1:-}" = auth ] || [ "${1:-}" = login ]; then
   [ "${2:-}" = status ] && exit "${FAKE_AUTH_STATUS:-0}"
 fi
 
+# Sondes de l'isolation (#31) : ni scénario ni quota. FAKE_CODEX_FEATURES
+# (séparées par des virgules) imite un codex récent, qui accepte
+# --ignore-user-config à la reprise et liste ses fonctions ; vide, un codex
+# 0.153.4, qui ne l'accepte pas.
+if [ "${1:-}" = features ] && [ "${2:-}" = list ]; then
+  for f in $(printf '%s' "${FAKE_CODEX_FEATURES:-}" | tr ',' ' '); do printf '%s  stable  true\n' "$f"; done
+  exit 0
+fi
+if [ "${1:-}" = exec ] && [ "${2:-}" = resume ] && [ "${3:-}" = --help ]; then
+  printf 'Usage: codex exec resume [OPTIONS]\n  -c, --config <key=value>\n'
+  [ -n "${FAKE_CODEX_FEATURES:-}" ] && printf '      --enable <FEATURE>\n      --disable <FEATURE>\n      --ignore-user-config\n'
+  exit 0
+fi
+case " $* " in *" mcp list "*) exit "${FAKE_MCP_LIST_RC:-0}" ;; esac
+
 # Le préflight Codex vérifie l'existence du sous-commande `exec`. Cette sonde ne
 # doit consommer ni scénario ni quota du faux agent.
 if [ "${1:-}" = exec ] && [ "${2:-}" = --help ]; then
@@ -45,6 +60,7 @@ if [ "${1:-}" = exec ] && [ "${2:-}" = resume ]; then
     case "$a" in
       -c|--config|-m|--model|-i|--image|--enable|--disable|--thread-source) expect_value=1 ;;
       -|--json|--last|--all|--strict-config|--skip-git-repo-check|--ephemeral|--dangerously-*|-c*|-m*) ;;
+      --ignore-user-config) [ -n "${FAKE_CODEX_FEATURES:-}" ] || { echo "error: unexpected argument '$a' found" >&2; exit 2; } ;;
       --*|-?) echo "error: unexpected argument '$a' found" >&2; exit 2 ;;
     esac
   done

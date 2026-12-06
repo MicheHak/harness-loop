@@ -534,7 +534,7 @@ if [ "$FILTER" = "" ] || case "argv-denylist" in *"$FILTER"*) true ;; *) false ;
   grep -q 'MCP servers not loaded' "$d.out" || x="$x preflight-muet"
   d="$(setup "argv-strict-mcp-sans-mcp")"
   ( cd "$d" && FAKE_SCENARIOS=nothing AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \
-      DISALLOWED="WebFetch" bash ./harness/loop.sh >"$d.out" 2>&1 )
+      DISALLOWED="WebFetch" OPERATOR_CONFIG=inherit bash ./harness/loop.sh >"$d.out" 2>&1 )
   grep -qxF -- '--strict-mcp-config' "$d/harness/logs/.fake-argv" 2>/dev/null && x="$x pose-sans-raison"
   d="$(setup "argv-strict-mcp-off")"
   ( cd "$d" && FAKE_SCENARIOS=nothing AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \
@@ -543,6 +543,23 @@ if [ "$FILTER" = "" ] || case "argv-denylist" in *"$FILTER"*) true ;; *) false ;
   grep -q 'loading is paid for' "$d.out" || x="$x off-sans-avertissement"
   [ -z "$x" ] && ok "argv-strict-mcp (posé si DISALLOWED refuse un mcp__*, jamais sinon, off annoncé)" \
               || ko "argv-strict-mcp :$x"
+
+  # La config PERSONNELLE de l'opérateur (hooks, plugins, skills, MCP) reste
+  # hors des tours et des examens par défaut ; inherit la ramène (#31).
+  d="$(setup "argv-isolation")"
+  ( cd "$d" && FAKE_SCENARIOS=nothing AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \
+      DISALLOWED="WebFetch" bash ./harness/loop.sh >"$d.out" 2>&1 )
+  x=""
+  grep -A1 -xF -- '--setting-sources' "$d/harness/logs/.fake-argv" 2>/dev/null | grep -qxF 'project,local' || x="$x reglages-de-l-operateur"
+  grep -qxF -- '--strict-mcp-config' "$d/harness/logs/.fake-argv" 2>/dev/null || x="$x mcp-du-compte"
+  grep -q 'operator config set aside for Claude' "$d.out" || x="$x preflight-muet"
+  d="$(setup "argv-isolation-inherit")"
+  ( cd "$d" && FAKE_SCENARIOS=nothing AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \
+      DISALLOWED="WebFetch" OPERATOR_CONFIG=inherit bash ./harness/loop.sh >"$d.out" 2>&1 )
+  grep -qxF -- '--setting-sources' "$d/harness/logs/.fake-argv" 2>/dev/null && x="$x inherit-ignore"
+  [ -f "$d/harness/logs/.fake-argv" ] || x="$x inherit-sans-tour"
+  [ -z "$x" ] && ok "argv-isolation (réglages et MCP de l'opérateur écartés, inherit les ramène)" \
+              || ko "argv-isolation :$x"
 
   # Les motifs À ESPACES (Bash(git push:*)…) : impossibles dans DISALLOWED
   # (découpé sur les espaces), ils passent par DISALLOWED_PATTERNS séparés par

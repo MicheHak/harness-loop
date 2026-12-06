@@ -726,6 +726,12 @@ PROVIDER_PREFLIGHT="\${PROVIDER_PREFLIGHT:-auto}"
 # Secondes accordées à l'arrêt d'un arbre de processus et à sa confirmation ;
 # au-delà, code 18 et marqueur logs/stop-unconfirmed (cf. --confirm-stopped).
 STOP_TIMEOUT="\${STOP_TIMEOUT:-10}"
+# La configuration PERSONNELLE de l'opérateur — hooks, plugins, skills et
+# serveurs MCP de son poste — reste hors des tours et des examens :
+# \`isolate\` (le défaut). \`inherit\` la laisse entrer : à réserver au projet
+# qui a besoin d'un serveur MCP ou d'un fournisseur réglé dans cette config.
+# En isolate, Codex prend son modèle par défaut à lui : fixe MODEL et AUDIT_MODEL.
+OPERATOR_CONFIG="\${OPERATOR_CONFIG:-isolate}"
 AGENT_PREFLIGHT_CMD="\${AGENT_PREFLIGHT_CMD:-}"
 REVIEW_PREFLIGHT_CMD="\${REVIEW_PREFLIGHT_CMD:-}"
 # Le bac à sable de Codex peut exécuter l'agent sous un AUTRE compte que le
@@ -891,7 +897,9 @@ DISALLOWED="\${DISALLOWED:-WebFetch WebSearch Artifact CronCreate CronList CronD
 # espaces), séparés par « | ». Par défaut : la PUBLICATION est refusée
 # MÉCANIQUEMENT — la boucle travaille, l'humain livre après relecture. Un agent
 # de clôture a déjà poussé et ouvert une PR sur la foi d'un fichier du projet.
-DISALLOWED_PATTERNS="\${DISALLOWED_PATTERNS:-Bash(git push:*)|Bash(gh pr create:*)|Bash(gh pr merge:*)|Bash(gh release:*)}"
+# Les issues aussi : la règle 4 de CLAUDE.md s'adresse à l'humain, pas à
+# l'agent (#31). Un projet qui veut que l'agent en ouvre le décide ici.
+DISALLOWED_PATTERNS="\${DISALLOWED_PATTERNS:-Bash(git push:*)|Bash(gh pr create:*)|Bash(gh pr merge:*)|Bash(gh release:*)|Bash(gh issue create:*)|Bash(gh api:*)}"
 EOF
   note "✔ $H/project.sh written"
 fi
