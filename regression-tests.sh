@@ -996,6 +996,14 @@ if [ "$FILTER" = "" ] || case "parallele" in *"$FILTER"*) true ;; *) false ;; es
   ( cd "$d" && bash ./harness/parallel.sh 1 --check > "$d.check.out" 2>&1 ); got=$?
   { [ "$got" -ne 0 ] && grep -q 'dirty' "$d.check.out"; } \
     && ok "par-arbre-sale (préflight refuse)" || ko "par-arbre-sale code=$got"
+  # Les capacités du projet ne sont tenues que par loop.sh : refusées ici.
+  d="$(setup par-capacites)"
+  par_todo "$d" '- [ ] **[T1]** [P] première'
+  printf "TEST_CMD_FROM=('T1=true')\n" >> "$d/harness/project.sh"
+  ( cd "$d" && git add -A && git commit -qm 'banc : capacité' ) >/dev/null 2>&1
+  ( cd "$d" && bash ./harness/parallel.sh 1 --check > "$d.check.out" 2>&1 ); got=$?
+  { [ "$got" -eq 1 ] && grep -q 'not supported by parallel.sh' "$d.check.out"; } \
+    && ok "par-capacites (TEST_CMD_FROM refusé : loop.sh seul les tient)" || ko "par-capacites code=$got"
 
   # ── VERIFY_RETRIES au chef, aligné sur verify_suite (#34) ──
   # Suite rouge chez le CHEF seulement (l'ouvrier n'a pas de logs/parallel), runs
