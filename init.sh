@@ -17,7 +17,7 @@
 #   ./harness/init.sh --export <folder>
 #   ./harness/init.sh --commands-only
 #   known stacks: dotnet node python go rust maven gradle make
-#                 flutter dart php autre
+#                 flutter dart php other
 #
 # `--commands-only` regenerates `.claude/commands/` from the templates — the
 # missing ones AND the ones that already exist — without touching a single
@@ -72,6 +72,7 @@ while [ $# -gt 0 ]; do
     *) die "unknown option: $1" ;;
   esac
 done
+[ "$STACK" = autre ] && STACK=other   # l'ancien nom, toujours accepté
 
 [ -d "$HERE/templates" ] || die "$H/templates/ missing: the harness copy is incomplete"
 
@@ -388,7 +389,9 @@ detect_stack() {
   { [ -f build.gradle ] || [ -f build.gradle.kts ]; } && { echo gradle; return; }
   { [ -f pyproject.toml ] || [ -f setup.py ] || [ -f requirements.txt ]; } && { echo python; return; }
   [ -f Makefile ]          && { echo make;   return; }
-  echo autre
+  # Un projet Python sans manifeste (scripts et tests seuls) existe (#30).
+  git ls-files -- '*.py' 2>/dev/null | grep -q . && { echo python; return; }
+  echo other
 }
 [ -n "$STACK" ] || STACK="$(detect_stack)"
 
@@ -424,7 +427,7 @@ stack_defaults() {   # $1 = pile
     T_BUILD=''
     T_COLLECT="git grep -hoE '(^|[^a-zA-Z])(it|test)(\.[a-z]+)?[[:space:]]*\(' -- '*.test.*' '*.spec.*'"
     T_PATTERN='\('
-    T_TESTPATHS='(^|/)(test|tests|__tests__|spec)/|\.(test|spec)\.[jt]sx?$'
+    T_TESTPATHS='(^|/)(test|tests|__tests__|spec)/|\.(test|spec)\.[cm]?[jt]sx?$'
     T_CODEPATHS='\.(js|jsx|ts|tsx|mjs|cjs|vue|svelte)$' ;;
   python)
     T_TEST='python -m pytest -q'
@@ -551,7 +554,7 @@ sig_stack() {   # $1 = chemin d'un fichier-signature → nom de pile
     go.mod)         echo go ;;
     Cargo.toml)     echo rust ;;
     *.csproj)       echo dotnet ;;
-    *)              echo autre ;;
+    *)              echo other ;;
   esac
 }
 

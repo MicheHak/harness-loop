@@ -846,6 +846,20 @@ account_tokens() {   # $1 = code de sortie, $2 = ligne HARNESS_RESULT, $3 = rôl
     say "⚠ $3 call without token measurement (code $1, ${subtype:-no result}) — incomplete total: $TOKENS_UNMEASURED unmeasured call(s) this session"
   fi
 }
+# Coût d'UN appel modèle, dans CALL_COST. Un fournisseur qui ne publie pas de
+# dollars (Codex) n'est pas gratuit : l'appel est compté « sans prix », dit à
+# la première occurrence et au bilan. Avant, il valait 0 $ et MAX_COST
+# l'ignorait en silence (#34).
+account_cost() {   # $1 = ligne HARNESS_RESULT, $2 = rôle
+  CALL_COST="$(printf '%s' "$1" | sed -n 's/.*cost_usd=\([0-9][0-9.]*\).*/\1/p')"
+  if [ -n "$CALL_COST" ]; then
+    SPENT="$(awk -v a="$SPENT" -v b="$CALL_COST" 'BEGIN{printf "%.2f", a+b}')"
+    return 0
+  fi
+  COST_UNPRICED=$((COST_UNPRICED + 1))
+  [ "$COST_UNPRICED" -eq 1 ] && say "⚠ $2 call published no dollar cost: MAX_COST does not count it — unpriced calls are totalled in the status line; bound them with MAX_TOKENS or MAX_WALL_MINUTES"
+  return 0
+}
 # Moins d'UNE SECONDE de budget restant vaut budget ÉPUISÉ. Un appel modèle
 # lancé avec quelques millisecondes ne peut rien produire : il est tué avant son
 # premier événement, et il est facturé quand même — un appel payé pour rien, et
@@ -985,7 +999,7 @@ say() {
 # par renommage : le navigateur ne voit jamais un demi-fichier.
 RUNTIME_PHASE="starting"; RUNTIME_ROLE="orchestration"; RUNTIME_REASON=""; RUNTIME_PROVIDER="$PROVIDER"
 RUNTIME_CODE=""; RUNTIME_TERMINAL=0; HEARTBEAT_PID=""; SESSION_STARTED="$(date +%s)"
-TOKENS=0; TOKENS_SEEN=0; TOKENS_UNMEASURED=0
+TOKENS=0; TOKENS_SEEN=0; TOKENS_UNMEASURED=0; COST_UNPRICED=0
 runtime_write() {
   [ -d "$H/logs" ] || return 0
   local tmp="$H/logs/runtime.state.part" phase
@@ -1342,7 +1356,8 @@ rescue() {   # $1 = étiquette pour le message de commit
     return 0
   fi
   say "⚠ dirty work tree (turn cut off?) — contents:"
-  git status --porcelain
+  # Par `say` : la liste n'allait qu'à la console, absente de loop.log (#30).
+  git status --porcelain | while IFS= read -r l; do say "    $l"; done
   # Un fichier de TEST supprimé ⇒ jamais de commit automatique : ce serait
   # cimenter une triche. Les chemins de test sont ceux de `TEST_PATHS_RE`
   # (project.sh) — c'était `Tests/` en dur jusqu'au 30/07, donc un garde-fou
@@ -1768,7 +1783,7 @@ build_audit_prompt() {   # $1 = fichier à écrire, $2 = sha d'avant le PREMIER 
 # Lance UN examinateur et renseigne `audit_state`, `audit_n`, `audit_cost` et
 # `audit_base`. Le wrapper suivant agrège un ou deux avis selon COLLAB_MODE.
 run_audit_one() { # sha fournisseur binaire suffixe
-  local abase rc vd res cost used review_provider="$2" review_bin="$3" suffix="$4" review_model review_head review_branch review_dirty=0
+  local abase rc vd res used review_provider="$2" review_bin="$3" suffix="$4" review_model review_head review_branch review_dirty=0
   review_model="$(review_model_for "$review_provider")"
   abase="$H/logs/audit-$turn-$SESSION${suffix:+-$suffix}"
   audit_state=indisponible; audit_n=0; audit_cost=0; audit_base="$abase"
@@ -1788,11 +1803,17 @@ run_audit_one() { # sha fournisseur binaire suffixe
     "$abase.debug.log" "$review_model" "" "$review_provider" "$review_bin"
   rc=$?
   digest "$abase"
+  # Le modèle en tête du compte rendu : c'est là qu'on enquête sur un examen.
+  { printf 'reviewer: %s · model: %s\n' "$review_provider" "${review_model:-CLI default}"; cat "$abase.log" 2>/dev/null; } > "$abase.log.tmp" \
+    && mv "$abase.log.tmp" "$abase.log"
   res="$(grep -a -m1 '^HARNESS_RESULT' "$abase.log" 2>/dev/null | sed 's/^HARNESS_RESULT //' || true)"
-  cost="$(printf '%s' "$res" | sed -n 's/.*cost_usd=\([0-9.]*\).*/\1/p')"
-  audit_cost="${cost:-0}"
-  SPENT="$(awk -v a="$SPENT" -v b="$audit_cost" 'BEGIN{printf "%.2f", a+b}')"
+  account_cost "$res" "review ($review_provider)"
+  audit_cost="${CALL_COST:-?}"
   account_tokens "$rc" "$res" "review ($review_provider)"
+  # Une ligne par appel d'examinateur : sans elle, le tableau de bord, qui
+  # additionne turns.tsv, taisait le coût et les jetons des examens (#34).
+  printf '%s\tT%s\tREVIEW\tmodel=%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" \
+    "${review_model:-default}" "${res:-—}" >> "$H/logs/turns.tsv"
   runtime_write
 
   if [ "$(head_sha)" != "$review_head" ] || \
@@ -1821,7 +1842,7 @@ run_audit_one() { # sha fournisseur binaire suffixe
   if dirty; then
     review_dirty=1
     say "⚠ the tree is dirty AFTER the review (the reviewer must not write anything):"
-    git status --porcelain | sed 's/^/    /'
+    git status --porcelain | while IFS= read -r l; do say "    $l"; done
     git checkout -- . 2>/dev/null
     if dirty; then
       printf 'head_before=%s\nbranch_before=%s\nreport=%s\n' "$review_head" "$review_branch" "$abase" > "$H/logs/review-integrity.block"
@@ -1905,7 +1926,8 @@ run_audit() { # $1 = sha d'avant le PREMIER tour de la tâche
   } > "$combined.rapport.md"
   audit_base="$combined"
   audit_n=$((first_n + second_n))
-  audit_cost="$(awk -v a="$first_cost" -v b="$second_cost" 'BEGIN{printf "%.2f", a+b}')"
+  # « ? » : un examinateur sans prix publié ; la part chiffrée reste visible.
+  audit_cost="$(awk -v a="$first_cost" -v b="$second_cost" 'BEGIN{u=(a=="?"||b=="?"); s=(a=="?"?0:a)+(b=="?"?0:b); if (u && s==0) print "?"; else printf "%.2f%s\n", s, (u?"+?":"")}')"
   if [ "$first_state" = retouches ] || [ "$second_state" = retouches ]; then
     audit_state=retouches
   elif [ "$first_state" = indisponible ] || [ "$second_state" = indisponible ]; then
@@ -2219,6 +2241,10 @@ preflight() {
   done
   if [ "$ALLOW_UNLIMITED" != 1 ] && ! awk -v c="$MAX_COST" -v t="$MAX_TOKENS" -v w="$MAX_WALL_MINUTES" 'BEGIN{exit !(c+0>0 || t+0>0 || w+0>0)}'; then
     die "no cost, token or duration cap: set a cap, or ALLOW_UNLIMITED=1 explicitly"
+  fi
+  if awk -v c="$MAX_COST" 'BEGIN{exit !(c+0>0)}' \
+     && { [ "$PROVIDER" = codex ] || { [ "$AUDIT" != 0 ] && [ "$REVIEW_PROVIDER_RESOLVED" = codex ]; }; }; then
+    say "⚠ codex publishes no dollar cost: MAX_COST does not count its calls — bound them with MAX_TOKENS (codex publishes tokens) or MAX_WALL_MINUTES"
   fi
 
   # La campagne : sans ces fichiers, la boucle démarre et envoie une consigne
@@ -2652,7 +2678,7 @@ tests_record
 seal_check
 START_SHA="$(head_sha)"
 stall=0; fails=0; turn=0; dirty_red=0; suite_red=0; SPENT="0.00"; TESTS_BEFORE="$TESTS"
-BUDGET_STOP=0; BUDGET_REASON=""; TOKENS_MISSING=0; TOKENS_UNMEASURED=0
+BUDGET_STOP=0; BUDGET_REASON=""; TOKENS_MISSING=0; TOKENS_UNMEASURED=0; COST_UNPRICED=0
 rescue_streak=0; rescue_task=""; infra_streak=0; infra_previous=""; WALL_STOP=0
 # L'assèchement en cours : quelle tâche est examinée, combien d'examens elle a
 # déjà coûtés, et combien de retouches à chacun (« 4→2→0 » — l'indicateur).
@@ -2878,8 +2904,7 @@ CONT
         "$elapsed" "rc=$rc" "${res:-—}${task_id:+ task=$task_id} campaign_session=$SESSION" >> "$H/logs/turns.tsv"
 
     # Facture cumulée : le seul garde-fou qui protège d'une nuit à 300 $.
-    cost="$(printf '%s' "$res" | sed -n 's/.*cost_usd=\([0-9.]*\).*/\1/p')"
-    SPENT="$(awk -v a="$SPENT" -v b="${cost:-0}" 'BEGIN{printf "%.2f", a+b}')"
+    account_cost "$res" "execution"
     account_tokens "$rc" "$res" "execution"
     runtime_write
 
@@ -3225,7 +3250,12 @@ CONT
       # Un tour mort n'est pas un tour improductif : ne pas cumuler les peines.
       say "ℹ failed turn: does not count as a turn without a commit (failures: $fails/$FAIL_MAX)"
     else
-      stall=$((stall + 1)); say "⚠ no commit this turn ($stall/$STALL_MAX)"
+      stall=$((stall + 1))
+      # Un commit qui ne touche que $H/ (un statut, un journal) existe : le dire
+      # « sans commit » contredisait la ligne de bilan du même tour (#30).
+      if [ "$(head_sha)" != "$before" ]; then
+        say "⚠ this turn only committed $H/ files (no task ticked): not counted as progress ($stall/$STALL_MAX)"
+      else say "⚠ no commit this turn ($stall/$STALL_MAX)"; fi
       [ "$stall" -ge "$STALL_MAX" ] && die "$STALL_MAX turns without a commit → see $base.log" 5
     fi
   else
@@ -3242,7 +3272,8 @@ CONT
 
   token_note="tokens unavailable"; [ "$TOKENS_SEEN" -eq 1 ] && token_note="$TOKENS tokens"
   [ "${TOKENS_UNMEASURED:-0}" -gt 0 ] && token_note="$token_note (+$TOKENS_UNMEASURED unmeasured call(s))"
-  say "ℹ status: $(todo_done)/$TODOS task(s) ticked, $TESTS test(s), $(git rev-list --count "$START_SHA"..HEAD 2>/dev/null || echo '?') commit(s) this session, ${SPENT} \$ spent · $token_note"
+  cost_note=""; [ "$COST_UNPRICED" -gt 0 ] && cost_note=" (+$COST_UNPRICED unpriced call(s))"
+  say "ℹ status: $(todo_done)/$TODOS task(s) ticked, $TESTS test(s), $(git rev-list --count "$START_SHA"..HEAD 2>/dev/null || echo '?') commit(s) this session, ${SPENT} \$ spent$cost_note · $token_note"
   runtime_set between_turns orchestration "turn $turn finished"
   stop_checkpoint "${task_id:-}"
   pause_checkpoint

@@ -407,7 +407,8 @@ launch_worker() {   # $1 = id, $2 = worktree, $3 = slug — lance loop.sh et enr
   trec_set "$1" status running
 }
 spawn_task() {   # $1 = id — chantier neuf, ou RELANCE d'un worktree interrompu
-  local id="$1" slug wt br line replays note wl wlpid
+  local id="$1" slug wt br line replays note wl wlpid camp
+  camp="$(campaign_name)"; camp="${camp:-$PROJECT_NAME}"
   slug="$(printf '%s' "$id" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9.-')"
   [ -n "$slug" ] || { say "⚠ [$id]: identifier cannot be turned into a branch name — skipped"; return 1; }
   wt="$PARENT_DIR/$ROOT_BASE-par-$slug"
@@ -465,7 +466,9 @@ spawn_task() {   # $1 = id — chantier neuf, ou RELANCE d'un worktree interromp
   # lot), et la consigne de son périmètre. Commitée : un arbre sale au départ
   # déclencherait le sauvetage de loop.sh à tort.
   {
-    printf '# TODO — chantier parallèle « %s » (campagne « %s », dispatch par parallel.sh)\n\n' "$id" "$PROJECT_NAME"
+    # Le titre nomme la VRAIE campagne : l'ouvrier la relit (campaign_name) et
+    # exige que SPEC.md la cite. Le nom du dossier faisait crier chaque ouvrier (#30).
+    printf '# TODO — chantier parallèle « %s » (campagne « %s », dispatch par parallel.sh)\n\n' "$id" "$camp"
     printf '> Ce worktree ne porte QU'"'"'UNE tâche de la campagne. Fais-la, coche-la, écris\n'
     printf '> COMPLETE dans status.txt : l'"'"'intégration et le reste de la campagne\n'
     printf '> appartiennent au chef de chantier. Ne prends aucune autre initiative.\n\n'

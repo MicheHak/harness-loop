@@ -424,6 +424,19 @@ chk('coût : tour en cours pas encore écrit, ajouté',
     T.totalSpent(trs, {session_id:'autre', total_cost_usd:2.5}));
 chk('coût : aucun tour en cours', T.totalSpent(trs, null) === 10.04, T.totalSpent(trs, null));
 
+// Les examens sont des appels payés : leur ligne REVIEW s'ajoute au tour
+// qu'ils examinent. Sans elle, la campagne taisait environ 30 % des jetons (#34).
+const trRev = T.parseTurns([
+  '2026-12-05 10:00:00\tT1\tessai1\t60s\trc=0\tsubtype=success is_error=False cost_usd=0.40 session=t1 total_tokens=1000',
+  '2026-12-05 10:01:00\tT1\tREVIEW\tmodel=gpt-6-luna subtype=success cost_usd=? session=r1 provider=openai total_tokens=500',
+  '2026-12-05 10:02:00\tT1\tREVIEW\tmodel=default subtype=success cost_usd=0.10 session=r2 total_tokens=200',
+].join('\n')).filter(x => x.kind === 'turn');
+chk('examens : coût et jetons ajoutés au tour', trRev[0].totalTokens === 1700 && Math.abs(trRev[0].cost - 0.5) < 1e-9, trRev[0]);
+chk('examens : un prix absent est compté, pas gratuit', trRev[0].unpriced === 1, trRev[0].unpriced);
+chk('examens : l\'examen déjà écrit ne compte pas deux fois en direct',
+    Math.abs(T.totalSpent(trRev, {session_id:'r2', total_cost_usd:0.10}) - 0.5) < 1e-9,
+    T.totalSpent(trRev, {session_id:'r2', total_cost_usd:0.10}));
+
 // ── Budget : dépensé, projeté, plafond ─────────────────────────────────────
 // La question à laquelle le graphe doit répondre : au rythme actuel, est-ce
 // qu'on passe sous le plafond ? Trois tours à 2 $ sur 10 prévus ⇒ 20 $ projetés.

@@ -735,6 +735,9 @@ function parseTurns(raw){
         isError: kv.is_error === 'True',
         agentTurns: +kv.num_turns || 0,
         cost: parseFloat(kv.cost_usd || 0) || 0,
+        // Un appel sans prix publié (Codex, tour coupé) n'est pas gratuit : compté.
+        unpriced: /^\d/.test(kv.cost_usd || '') ? 0 : 1,
+        reviewSessions: [],
         inputTokens: +kv.input_tokens || 0,
         cachedTokens: +kv.cached_tokens || 0,
         outputTokens: +kv.output_tokens || 0,
@@ -750,9 +753,25 @@ function parseTurns(raw){
       // au 1er run, verte au rejeu) et QUOTA (attente longue de réouverture de
       // fenêtre : ce qui explique un tour de plusieurs heures).
       const m = (c[3] || '').match(/^([0-9a-f]{7,40})\s+(.*)$/);
-      out.push({kind: 'note', ts: c[0], turn: +(c[1] || '').replace(/^T/, ''),
-                tag: (c[2] || '').trim(), sha: m ? m[1] : '',
-                note: m ? m[2] : (c[3] || '')});
+      const note = {kind: 'note', ts: c[0], turn: +(c[1] || '').replace(/^T/, ''),
+                    tag: (c[2] || '').trim(), sha: m ? m[1] : '',
+                    note: m ? m[2] : (c[3] || '')};
+      out.push(note);
+      // REVIEW : un appel d'examinateur, payé comme un tour. Son coût et ses
+      // jetons s'ajoutent au tour qu'il examine, le dernier écrit (#34).
+      if (note.tag === 'REVIEW'){
+        const kv = {};
+        for (const x of note.note.matchAll(/(\w+)=([^\s]+)/g)) kv[x[1]] = x[2];
+        for (let i = out.length - 1; i >= 0; i--){
+          const t = out[i];
+          if (t.kind !== 'turn') continue;
+          t.cost += parseFloat(kv.cost_usd || 0) || 0;
+          t.unpriced += /^\d/.test(kv.cost_usd || '') ? 0 : 1;
+          t.totalTokens += +kv.total_tokens || 0;
+          if (kv.session) t.reviewSessions.push(kv.session);
+          break;
+        }
+      }
     }
   }
   return out;
@@ -831,10 +850,15 @@ function costChartSvg(t, sessionCap){
   </svg>`;
 }
 
+/* Un appel déjà écrit dans turns.tsv : un tour, ou un examen rattaché à son tour. */
+function sessionCounted(turns, id){
+  return !!id && turns.some(t => t.session === id || (t.reviewSessions || []).includes(id));
+}
+
 function totalSpent(turns, result){
   const base = turns.reduce((s, t) => s + t.cost, 0);
   if (!result) return base;
-  if (result.session_id && turns.some(t => t.session === result.session_id)) return base;
+  if (sessionCounted(turns, result.session_id)) return base;
   return base + (result.total_cost_usd || 0);
 }
 
@@ -1529,7 +1553,7 @@ function render(){
   const finished = !!L.result || S.liveExitCode != null;
   const turnTokens = turns.reduce((n,t) => n + t.totalTokens, 0);
   const liveTokens = L.result && L.result.total_tokens ? +L.result.total_tokens : 0;
-  const liveCounted = L.result && turns.some(t => t.session === L.result.session_id);
+  const liveCounted = L.result && sessionCounted(turns, L.result.session_id);
   const totalTokens = S.scope === 'session' && R.tokens != null && R.tokens !== '' ? +R.tokens : turnTokens + (liveCounted ? 0 : liveTokens);
 
   /* Les lots archivés viennent EN TÊTE : on n'archive que du entièrement coché,
@@ -1593,6 +1617,13 @@ function render(){
   // dans loop.log. Le seul « T3 » ne disait pas s'il restait un tour ou trente.
   kpi('turn',  turnNo ? 'T' + turnNo + (LL.cap ? ' / ' + LL.cap : '') : null);
   kpi('spent', spent ? spent.toFixed(2) + ' $' : null);
+  const unpriced = turns.reduce((n, t) => n + (t.unpriced || 0), 0);
+  if (unpriced > 0){
+    const k = $('k-spent');
+    k.textContent = (k.textContent === '—' ? '?' : k.textContent) + ' +' + unpriced + '?';
+    k.title = unpriced + ' call(s) published no dollar cost (Codex, or cut off): total incomplete';
+    $('w-spent').hidden = false;
+  }
   kpi('tokens', totalTokens ? (totalTokens < 1000 ? String(totalTokens) : (totalTokens/1000).toLocaleString('en-GB',{maximumFractionDigits:1}) + 'k') : null);
   /* Cumul INCOMPLET : des appels coupés ou en échec n'ont publié aucune mesure.
      Le moteur les compte (tokens_unmeasured) et ne les efface jamais dans la

@@ -917,12 +917,19 @@ if [ "$FILTER" = "" ] || case "examen" in *"$FILTER"*) true ;; *) false ;; esac;
   # fournisseur pour l'examen et le runtime expose son logo pendant ce rôle.
   run_examen "examen-croise" "commit-test complete" "audit-clean audit-clean" 3 \
              COLLAB_MODE=cross-review REVIEW_AGENT_BIN=./harness/fake-agent.sh \
-             MAX_TOKENS=10000
+             MAX_TOKENS=10000 MAX_COST=50
   x=""
   [ "$EXAMEN_RC" -eq 0 ] || x="$x code=$EXAMEN_RC"
   ls "$EXAMEN_DIR"/harness/logs/audit-1-*-codex.log >/dev/null 2>&1 || x="$x avis-codex-absent"
   grep -q 'provider=openai' "$EXAMEN_DIR"/harness/logs/audit-1-*-codex.log 2>/dev/null || x="$x flux-reviewer-incorrect"
   grep -q 'collaboration: cross-review.*main=claude.*reviewer=codex' "$EXAMEN_DIR.out" || x="$x roles-non-annonces"
+  # Codex ne publie pas de dollars : son examen n'est pas gratuit pour autant (#34).
+  grep -q 'codex publishes no dollar cost: MAX_COST does not count' "$EXAMEN_DIR.out" || x="$x preflight-muet"
+  grep -q 'review (codex) call published no dollar cost' "$EXAMEN_DIR.out" || x="$x cout-tu"
+  grep -q 'unpriced call(s))' "$EXAMEN_DIR.out" || x="$x bilan-sans-appels-non-chiffres"
+  grep -q 'cost_usd=?' "$EXAMEN_DIR/harness/logs/audit.tsv" 2>/dev/null || x="$x faux-zero-dans-audit.tsv"
+  grep -qE '	REVIEW	model=.*cost_usd=\?.*total_tokens=[0-9]' "$EXAMEN_DIR/harness/logs/turns.tsv" 2>/dev/null || x="$x examen-absent-de-turns.tsv"
+  grep -q '^reviewer: codex · model: ' "$EXAMEN_DIR"/harness/logs/audit-1-*-codex.log 2>/dev/null || x="$x modele-absent-du-compte-rendu"
   [ -z "$x" ] && ok "examen-croise (Claude rédige, Codex examine)" \
               || ko "examen-croise :$x"
 
@@ -1421,7 +1428,7 @@ if [ "$FILTER" = "" ] || case "demarrage" in *"$FILTER"*) true ;; *) false ;; es
   # et le garde-fou anti-triche devient inerte. Chaque pile est donc sourcée et
   # ses réglages relus. Mesuré : node, go, maven et gradle sortaient mutilés.
   stack_ko=""
-  for s in dotnet node python go rust maven gradle make flutter dart php autre; do
+  for s in dotnet node python go rust maven gradle make flutter dart php other; do
     sd="$ROOT/stack-$s"; mkdir -p "$sd/harness"
     ( cd "$sd" && git init -q . && cp -r "$HERE/templates" harness/ \
         && cp "$HERE/init.sh" harness/ && bash harness/init.sh --stack "$s" >/dev/null 2>&1 )
@@ -1450,9 +1457,9 @@ if [ "$FILTER" = "" ] || case "demarrage" in *"$FILTER"*) true ;; *) false ;; es
     # chaque tour sans rien vérifier, et personne ne le verrait.
     tc="$(cd "$sd" && bash -c '. harness/project.sh; printf "%s" "$TEST_CMD"')"
     tc_utile="$(printf '%s' "$tc" | sed 's/^true; *//')"
-    if [ "$s" = autre ] && [ -n "$tc_utile" ]; then
-      stack_ko="$stack_ko autre(TEST_CMD non vide : « $tc »)"
-    elif [ "$s" != autre ] && [ -z "$tc_utile" ]; then
+    if [ "$s" = other ] && [ -n "$tc_utile" ]; then
+      stack_ko="$stack_ko other(TEST_CMD non vide : « $tc »)"
+    elif [ "$s" != other ] && [ -z "$tc_utile" ]; then
       stack_ko="$stack_ko $s(TEST_CMD vide)"
     fi
   done
