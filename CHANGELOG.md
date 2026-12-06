@@ -4,6 +4,35 @@ All notable changes to the engine. Versions follow [semver](https://semver.org/)
 `VERSION` is bumped whenever the engine's behaviour changes, so a project that
 installed the harness months ago can tell which engine it runs.
 
+## Unreleased — project capabilities
+
+### Added
+- Project capabilities, set in `project.sh` and all off by default: a project
+  that sets none of them gets the same instruction as before, byte for byte.
+  When one is set, the loop injects a "Capacités de ce projet" section after
+  `prompt.md` on every turn; `prompt.md` is not edited.
+  - `ALLOWED_HOSTS`: a local egress proxy (`egress-proxy.py`, new engine file)
+    that lets the agent's commands reach only the listed hosts, answers 403 to
+    the others, logs every attempt to `logs/egress.log`, and reports refused
+    hosts after the turn. A guard rail, not a barrier: MANUAL.md says what
+    bypasses it and what a VM egress firewall takes.
+  - `DOCKER_MODE` (`off` · `harness` · `agent`), `DOCKER_IMAGES`,
+    `DOCKER_ALLOW_NON_VM`: Docker requires a machine detected as a virtual
+    machine unless a human sets `DOCKER_ALLOW_NON_VM=1`; `harness` refuses the
+    agent's `docker` commands, `agent` refuses `docker push`, `docker login`
+    and `docker system prune`.
+  - `PAID_API_TASKS`, `PAID_API_SCRIPTS`, `PAID_API_MAX_TOKENS`: the loop
+    re-executes itself without `ANTHROPIC_API_KEY` and hands it, as
+    `HARNESS_ANTHROPIC_API_KEY`, only to the agent of the listed tasks. A key
+    printed by an agent is redacted from the logs; a key written into the
+    repository stops the campaign (new exit code 21). A campaign-wide token cap,
+    measured by `project_paid_api_tokens`, stops it with exit code 13.
+  - `BLOCKERS_SECTION`: an agent that declares its task blocked in
+    `PROGRESS.md` stops the campaign (new exit code 19), and a restart is
+    refused until the entry is removed.
+  - `TEST_CMD_FROM`: commands added to `TEST_CMD` from a given task on.
+- `parallel.sh` refuses these settings.
+
 ## 2.10.0 — first real campaigns
 
 Three real campaigns on throwaway projects (a Python CLI, an ES-module Node
