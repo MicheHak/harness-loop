@@ -49,6 +49,8 @@
 #  16 contexte obligatoire hors budget (CONTEXT_POLICY=fail)
 #  17 examen ayant modifié Git ou créé des fichiers (marqueur logs/review-integrity.block)
 #  18 arrêt de processus non confirmé (marqueur logs/stop-unconfirmed, cf. --confirm-stopped)
+#  19 tâche déclarée bloquée par l'agent (BLOCKERS_SECTION de PROGRESS.md)
+#  21 clé d'API écrite dans le dépôt (PAID_API_TASKS) — rien n'est commité par-dessus
 # 130 arrêt : signal (Ctrl-C, TERM, --stop-now — agent interrompu) ou --stop (l'agent finit, rien n'est vérifié)
 # Usage (depuis la racine ou n'importe où) :
 #   ./harness/loop.sh [--check | --reset | --rescue | --pause | --stop | --stop-now
@@ -104,6 +106,8 @@ Usage: loop.sh [--check | --reset | --rescue | --pause | --stop | --stop-now | -
 Settings in project.sh: AGENT_PROVIDER, AGENT_BIN, COMMIT_MODE,
 MAX_TURNS, MAX_TOKENS, MAX_COST, MAX_WALL_MINUTES, COLLAB_MODE,
 CODEX_GIT_SAFE_DIRECTORY.
+Project capabilities, all off by default (MANUAL.md): ALLOWED_HOSTS,
+DOCKER_MODE, PAID_API_TASKS, PAID_API_MAX_TOKENS, BLOCKERS_SECTION, TEST_CMD_FROM.
 HELP
     exit 0 ;;
 esac
@@ -194,6 +198,34 @@ esac
 # SEULE barrière : une allowlist ne fait que pré-approuver, elle n'interdit
 # rien. Vide ⇒ l'agent a tout, y compris le réseau : le préflight le crie.
 : "${DISALLOWED:=}"
+# ── LES CAPACITÉS DU PROJET ── ce que l'agent peut faire AU-DELÀ du défaut
+# (« aucun appel réseau, aucune commande qui facture »). Toutes coupées par
+# défaut : un projet qui n'en déclare aucune garde le comportement d'avant. La
+# consigne de chaque tour en reçoit une section générée (capabilities_block) —
+# jamais une retouche de prompt.md, que init.sh n'écrit qu'une fois.
+: "${ALLOWED_HOSTS:=}"          # hôtes joignables par les commandes de l'agent (proxy de sortie)
+: "${DOCKER_MODE:=off}"         # off | harness | agent
+: "${DOCKER_IMAGES:=}"          # images permises à `docker run --rm` (mode agent)
+: "${DOCKER_ALLOW_NON_VM:=0}"   # 1 = Docker accepté hors d'une VM détectée — décision HUMAINE
+: "${PAID_API_TASKS:=}"         # identifiants de tâche qui reçoivent la clé d'API
+: "${PAID_API_SCRIPTS:=}"       # les seules commandes qui peuvent facturer pendant ces tâches
+: "${PAID_API_MAX_TOKENS:=0}"   # plafond cumulé, compté par project_paid_api_tokens ; 0 = aucun
+: "${BLOCKERS_SECTION:=}"       # titre de PROGRESS.md où l'agent déclare un blocage ; vide = coupé
+# La clé ne vit PAS dans l'environnement de la boucle quand des tâches facturées
+# sont déclarées : ni la suite de tests, ni l'examinateur, ni l'agent d'une tâche
+# ordinaire ne la voient. `unset` ne suffirait pas : l'environnement INITIAL d'un
+# processus reste lisible par le même compte (/proc/<pid>/environ), et un agent
+# qui cherche « sa » clé l'y trouverait chez son parent. La boucle se relance donc
+# sans elle ; la valeur passe par un descripteur — ni argv, ni fichier, ni env.
+if [ -n "$PAID_API_TASKS" ] && [ -n "${ANTHROPIC_API_KEY:-}" ]; then
+  exec 9< <(printf '%s\n' "$ANTHROPIC_API_KEY")
+  exec env -u ANTHROPIC_API_KEY HARNESS_PAID_KEY_FD=9 "$BASH" "$HERE/$(basename "$0")" "$@"
+fi
+PAID_API_KEY_VALUE=""
+if [ "${HARNESS_PAID_KEY_FD:-}" = 9 ]; then
+  IFS= read -r PAID_API_KEY_VALUE <&9; exec 9<&-; unset HARNESS_PAID_KEY_FD
+fi
+PAID_KEY_FOR_CLI=0   # 1 = Claude Code s'authentifie avec cette clé (cf. capabilities_preflight)
 
 # ── CONFIG DU MOTEUR ── surchargeable :  MAX_TURNS=5 ./harness/loop.sh
 MAX_TURNS="${MAX_TURNS:-40}"
@@ -450,10 +482,14 @@ case "$COMMIT_MODE" in
   agent|harness) ;;
   *) echo "invalid COMMIT_MODE (auto | agent | harness)" >&2; exit 1 ;;
 esac
+case "$DOCKER_MODE" in
+  off|harness|agent) ;;
+  *) echo "invalid DOCKER_MODE (off | harness | agent)" >&2; exit 1 ;;
+esac
 
 # Les valeurs sont des tableaux Bash dans project.sh : aucun eval de valeur,
 # aucune séparation implicite des chemins ou des arguments sur les espaces.
-for args_name in CODEX_EXTRA_ARGS CODEX_REVIEW_EXTRA_ARGS CODEX_WRITABLE_DIRS CODEX_DISABLED_MCP_SERVERS CLAUDE_EXTRA_ARGS CLAUDE_REVIEW_EXTRA_ARGS; do
+for args_name in CODEX_EXTRA_ARGS CODEX_REVIEW_EXTRA_ARGS CODEX_WRITABLE_DIRS CODEX_DISABLED_MCP_SERVERS CLAUDE_EXTRA_ARGS CLAUDE_REVIEW_EXTRA_ARGS TEST_CMD_FROM; do
   if ! declare -p "$args_name" >/dev/null 2>&1; then eval "$args_name=()"; fi
   case "$(declare -p "$args_name")" in
     'declare -a '*) ;;
@@ -573,6 +609,18 @@ agent_run_raw() { # rôle prompt jsonl stderr debug modèle session fournisseur 
   fi
   run_timeout=(bounded_run "$limit")
   provider_args "$run_provider" "$role" || return 1
+  # Les capacités (cf. capabilities_block). agent_run lance cette fonction en
+  # arrière-plan : ces `export` restent dans ce sous-shell, jamais dans la boucle
+  # ni dans la suite de tests. Le proxy vise les COMMANDES de l'agent, pas son CLI :
+  # BASH_ENV pour bash, CLAUDE_ENV_FILE pour le shell de Claude Code — le trafic du
+  # CLI vers son fournisseur ne passe pas par la liste.
+  if [ -n "${EGRESS_ENV_FILE:-}" ]; then export BASH_ENV="$EGRESS_ENV_FILE" CLAUDE_ENV_FILE="$EGRESS_ENV_FILE"; fi
+  if [ -n "${PAID_API_KEY_VALUE:-}" ]; then
+    [ "$run_provider" = claude ] && [ "${PAID_KEY_FOR_CLI:-0}" = 1 ] && export ANTHROPIC_API_KEY="$PAID_API_KEY_VALUE"
+    # Jamais sous ANTHROPIC_API_KEY : Claude Code la prendrait pour SA propre
+    # authentification, avant l'abonnement et sans demander en mode -p.
+    [ "$role" != audit ] && paid_task "${task_id:-}" && export HARNESS_ANTHROPIC_API_KEY="$PAID_API_KEY_VALUE"
+  fi
   MODEL_ARG=(); SESSION_ARG=()
   [ -n "$model" ] && MODEL_ARG=(--model "$model")
   [ -n "$sid" ] && SESSION_ARG=(--resume "$sid")
@@ -955,6 +1003,12 @@ review_model_for() {
 # la consigne l'interdit, la denylist le REFUSE. `set -f` le temps du
 # découpage : un `*` dans un motif ne doit pas s'expanser en noms de fichiers.
 : "${DISALLOWED_PATTERNS:=}"
+# Docker : la consigne dit le périmètre, ces refus en sont la ceinture. Motifs
+# à PRÉFIXE : un script qui appelle `docker push` passe — défense en profondeur, pas barrière.
+case "$DOCKER_MODE" in
+  agent)   DISALLOWED_PATTERNS="${DISALLOWED_PATTERNS:+$DISALLOWED_PATTERNS|}Bash(docker push:*)|Bash(docker login:*)|Bash(docker system prune:*)" ;;
+  harness) DISALLOWED_PATTERNS="${DISALLOWED_PATTERNS:+$DISALLOWED_PATTERNS|}Bash(docker:*)" ;;
+esac
 # Deux agents ont besoin de cette construction — celui du tour et l'examinateur,
 # qui hérite des refus du projet et y ajoute les siens. Écrite deux fois, elle
 # aurait divergé : un tableau bash ne se rend pas, elle passe donc par DENY_OUT.
@@ -1150,7 +1204,7 @@ tests_pass()  {   # $1 = étiquette du run, pour le journal de vérification
   {
     printf '\n═══ %s · %s ═══\n' "$(date '+%Y-%m-%d %H:%M:%S')" "${1:-verification}"
     export HARNESS_VERIFY_ATTEST="$attest"
-    bounded_run "$VERIFY_TIMEOUT" bash -c "$(verify_script "$TEST_CMD")"
+    bounded_run "$VERIFY_TIMEOUT" bash -c "$(verify_script "$(test_cmd_now)")"
   } >> "$VERIFY_LOG" 2>&1
   rc=$?
   got="$(head -1 "$attest" 2>/dev/null | tr -d '\r\n ')"
@@ -1751,7 +1805,7 @@ build_audit_prompt() {   # $1 = fichier à écrire, $2 = sha d'avant le PREMIER 
     echo "4. **Y a-t-il triche ?** Assertion vidée, cas ignoré, test neutralisé,"
     echo "   valeur codée en dur pour satisfaire le test, code mort laissé derrière."
     echo
-    echo "Tu peux lire tout le dépôt et rejouer la suite telle quelle : \`$TEST_CMD\`"
+    echo "Tu peux lire tout le dépôt et rejouer la suite telle quelle : \`$(test_cmd_now)\`"
     [ -n "$BUILD_CMD" ] && echo "Compilation : \`$BUILD_CMD\`"
     echo
     echo "## Ce qui n'est PAS une retouche — ne le signale pas"
@@ -2029,6 +2083,265 @@ audit_conclude() {
   fi
 }
 
+# ── LES CAPACITÉS DU PROJET ─────────────────────────────────────────────────
+# Réseau, Docker, appels facturés, blocage déclaré : réglés dans project.sh,
+# coupés par défaut. Ce que la boucle peut tenir elle-même, elle le tient (clé
+# retenue hors des tâches facturées, proxy de sortie, VM exigée pour Docker,
+# plafond de tokens, arrêt sur blocage) ; le reste est dit à l'agent, et
+# MANUAL.md dit ce qui n'est QUE dit.
+paid_task() { [ -n "${1:-}" ] && case " $PAID_API_TASKS " in *" $1 "*) true ;; *) false ;; esac; }
+
+# TEST_CMD, plus chaque commande de TEST_CMD_FROM (« ID=commande ») dont la tâche
+# est cochée ou est celle de ce tour : une suite qui grandit avec le plan (tests
+# de bout en bout à partir de l'étape qui les crée). Sans tâche connue (sauvetage,
+# --check), seules les tâches cochées comptent.
+test_cmd_now() {
+  local entry id cmd="$TEST_CMD"
+  for entry in ${TEST_CMD_FROM[@]+"${TEST_CMD_FROM[@]}"}; do
+    id="${entry%%=*}"
+    if [ "$id" = "${task_id:-}" ] || grep -E '^[[:space:]]*-[[:space:]]*\[[xX]\]' "$H/TODO.md" 2>/dev/null | grep -qF "[$id]"; then
+      cmd="$cmd && ${entry#*=}"
+    fi
+  done
+  printf '%s\n' "$cmd"
+}
+
+# L'entrée qui nomme la tâche $1 sous le titre BLOCKERS_SECTION de PROGRESS.md.
+blocker_entry() {
+  [ -n "$BLOCKERS_SECTION" ] && [ -n "${1:-}" ] || return 1
+  awk -v s="$BLOCKERS_SECTION" -v id="[$1]" '
+    /^#/ { h = $0; sub(/^#+[[:space:]]*/, "", h); sub(/[[:space:]]+$/, "", h); inside = (h == s); next }
+    inside && index($0, id) { sub(/\r$/, ""); print; found = 1; exit }
+    END { exit !found }' "$H/PROGRESS.md" 2>/dev/null
+}
+
+# Ce qui prouve que la machine est une VM ; code 1 si rien ne le prouve.
+# systemd-detect-virt, quand il existe, tranche seul (et le banc le simule).
+vm_evidence() {
+  local v
+  # WSL2 est une VM, mais qui monte les disques de l'hôte : pas une machine isolée.
+  grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null && return 1
+  if command -v systemd-detect-virt >/dev/null 2>&1; then
+    v="$(systemd-detect-virt --vm 2>/dev/null)" && [ -n "$v" ] && [ "$v" != none ] && { echo "systemd-detect-virt: $v"; return 0; }
+    return 1
+  fi
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*)
+      v="$(bounded_run "$PREFLIGHT_TIMEOUT" powershell.exe -NoProfile -Command '(Get-CimInstance Win32_ComputerSystem).Model' </dev/null 2>/dev/null | tr -d '\r')"
+      case "$v" in *Virtual*|*VMware*|*KVM*|*QEMU*|*Xen*|*Parallels*|*"Standard PC"*) echo "Win32_ComputerSystem: $v"; return 0 ;; esac
+      return 1 ;;
+    Darwin)
+      [ "$(sysctl -n kern.hv_vmm_present 2>/dev/null)" = 1 ] && { echo "kern.hv_vmm_present=1"; return 0; }
+      return 1 ;;
+  esac
+  v="$(cat /sys/class/dmi/id/sys_vendor /sys/class/dmi/id/product_name 2>/dev/null | tr '\n' ' ')"
+  case "$v" in *QEMU*|*KVM*|*VMware*|*VirtualBox*|*innotek*|*Xen*|*Bochs*|*"Virtual Machine"*|*Parallels*|*Hetzner*) echo "DMI: $v"; return 0 ;; esac
+  grep -qw hypervisor /proc/cpuinfo 2>/dev/null && { echo "/proc/cpuinfo: hypervisor flag"; return 0; }
+  return 1
+}
+
+code_list() { local s="" w; for w in "$@"; do s="$s${s:+, }\`$w\`"; done; printf '%s' "$s"; }   # « `a`, `b` »
+
+# La section de la consigne tirée des réglages. Rien si aucun n'est actif : un
+# projet qui n'en déclare pas reçoit la consigne d'avant, octet pour octet.
+capabilities_block() {
+  [ -n "$ALLOWED_HOSTS$PAID_API_TASKS$BLOCKERS_SECTION" ] || [ "$DOCKER_MODE" != off ] || return 0
+  set -f
+  echo
+  echo "## Capacités de ce projet — réglées dans \`$H/project.sh\`, injectées par la boucle"
+  echo
+  echo "Ce qui suit précise, pour ce projet, les interdits ci-dessus ; là où rien n'est dit, ils"
+  echo "tiennent tels quels : aucune publication, aucun déploiement, aucun \`git push\`, aucune action"
+  echo "irréversible hors du dépôt, et un secret ne passe que par une variable d'environnement."
+  if [ -n "$ALLOWED_HOSTS" ]; then
+    echo "- **Réseau.** Hôtes autorisés : $(code_list $ALLOWED_HOSTS)."
+    echo "  Les appels réseau sont autorisés uniquement vers ces hôtes. localhost est autorisé. Tout autre hôte est interdit."
+    echo "  Tes commandes passent par le proxy de sortie de la boucle (\`HTTPS_PROXY\`), qui refuse tout"
+    echo "  autre hôte et consigne chaque tentative : ne le contourne pas (ni \`unset\`, ni \`--noproxy\`)."
+    echo "  Un hôte qui manque se signale dans \`$H/BUGS.md\`, il ne se force pas. WebFetch et WebSearch"
+    echo "  restent refusés."
+  fi
+  case "$DOCKER_MODE" in
+    agent)
+      echo "- **Docker** — autorisé, uniquement dans le dépôt du projet : \`docker compose\` (\`build\`, \`up\`,"
+      echo "  \`down\`, \`ps\`, \`logs\`, \`exec\`, \`run\`), \`docker build\`$([ -z "$DOCKER_IMAGES" ] || printf ', et `docker run --rm` pour les images %s' "$(code_list $DOCKER_IMAGES)")."
+      echo "  Interdits : \`--privileged\`, tout montage d'un chemin hors du dépôt, \`docker system prune\`, la"
+      echo "  suppression de conteneurs, d'images ou de volumes qui n'appartiennent pas au projet,"
+      echo "  \`docker push\`, \`docker login\`." ;;
+    harness)
+      echo "- **Docker** — réservé à la vérification de la boucle : tu n'exécutes aucune commande \`docker\`." ;;
+  esac
+  if [ -n "$PAID_API_TASKS" ]; then
+    echo "- **Appels facturés** — permis seulement pendant les tâches $(code_list $PAID_API_TASKS) et seulement"
+    if [ -n "$PAID_API_SCRIPTS" ]; then echo "  par $(code_list $PAID_API_SCRIPTS), dans les plafonds de tokens que fixe la tâche."
+    else echo "  par les commandes que la tâche prévoit, dans les plafonds de tokens qu'elle fixe."; fi
+    [ "$PAID_API_MAX_TOKENS" -gt 0 ] 2>/dev/null && \
+      echo "  Plafond cumulé de la campagne : $PAID_API_MAX_TOKENS tokens — la boucle l'arrête au-delà."
+    if ! paid_task "${task_id:-}"; then
+      echo "  **Ce tour : aucun appel facturé**, aucune commande qui facture."
+    elif [ -n "$PAID_API_KEY_VALUE" ]; then
+      echo "  **Ce tour (${task_id}) : autorisés.** La clé est dans \`\$HARNESS_ANTHROPIC_API_KEY\` ; passe-la"
+      echo "  seulement sur la ligne de commande d'un script prévu :"
+      echo "  \`ANTHROPIC_API_KEY=\"\$HARNESS_ANTHROPIC_API_KEY\" <commande du script>\`. Ne l'affiche jamais,"
+      echo "  ne l'écris dans aucun fichier, journal ni commit : la boucle le vérifie et arrête la campagne."
+    else
+      echo "  **Ce tour (${task_id}) : la clé est ABSENTE.** N'appelle rien de facturé ; applique ce que"
+      echo "  le plan prévoit quand la clé manque."
+    fi
+  fi
+  if [ -n "$BLOCKERS_SECTION" ]; then
+    echo "- **Blocage** — si ta tâche ne peut pas aboutir (pré-requis absent, contradiction du plan,"
+    echo "  hôte ou outil manquant), écris sous le titre \`## $BLOCKERS_SECTION\` de \`$H/PROGRESS.md\`"
+    echo "  l'entrée \`- **[${task_id:-ID}]** cause — ce qui manque\`, laisse la case décochée et commite :"
+    echo "  la boucle arrête la campagne et remonte le blocage à l'humain. Pour ta tâche, cette règle"
+    echo "  remplace le renvoi vers \`BUGS.md\`. Rien sous ce titre si tu n'es pas bloqué."
+  fi
+  set +f
+}
+
+# Préflight des capacités. Appelé AVANT celui des fournisseurs : la sonde de la
+# clé décide si Claude Code s'authentifie avec elle (PAID_KEY_FOR_CLI).
+capabilities_preflight() {
+  local h t id ev
+  if [ -n "$ALLOWED_HOSTS" ]; then
+    for h in $ALLOWED_HOSTS; do
+      case "$h" in *[!A-Za-z0-9.:_-]*) die "ALLOWED_HOSTS: \"$h\" is not a host name (no scheme, path, port or wildcard)" ;; esac
+    done
+    [ -f "$H/egress-proxy.py" ] || die "ALLOWED_HOSTS needs $H/egress-proxy.py (incomplete copy of the engine?)"
+    "$PYTHON" -c 'import socketserver' >/dev/null 2>&1 || die "ALLOWED_HOSTS needs python ($PYTHON) for the egress proxy"
+  fi
+  if [ "$DOCKER_MODE" != off ]; then
+    # Accès Docker = accès root, et c'est l'agent qui écrit les Dockerfile et
+    # compose que Docker exécute : en mode harness aussi.
+    if ev="$(vm_evidence)"; then say "  DOCKER_MODE=$DOCKER_MODE — dedicated VM detected ($ev)"
+    elif [ "$DOCKER_ALLOW_NON_VM" = 1 ]; then
+      say "⚠ DOCKER_MODE=$DOCKER_MODE on a machine NOT detected as a VM — accepted by DOCKER_ALLOW_NON_VM=1: Docker gives root on THIS machine to whoever writes the Dockerfiles and compose files"
+    else
+      die "DOCKER_MODE=$DOCKER_MODE refused: this machine is not detected as a virtual machine. Docker access is root access, and the agent writes the files Docker runs — run the campaign in a dedicated VM, or accept it explicitly with DOCKER_ALLOW_NON_VM=1 in $H/project.sh"
+    fi
+    command -v docker >/dev/null 2>&1 || say "⚠ DOCKER_MODE=$DOCKER_MODE but no docker command on this machine"
+  fi
+  if [ "$PROVIDER" = codex ] && { [ -n "$ALLOWED_HOSTS$PAID_API_TASKS" ] || [ "$DOCKER_MODE" = agent ]; }; then
+    say "⚠ ALLOWED_HOSTS, DOCKER_MODE=agent and PAID_API_TASKS are wired for the Claude agent: Codex's workspace-write sandbox cuts the network of its commands, the egress proxy included (its only switch, -c sandbox_workspace_write.network_access=true in CODEX_EXTRA_ARGS, opens every host), and Docker under that sandbox is undocumented — see MANUAL.md"
+  fi
+  for t in ${TEST_CMD_FROM[@]+"${TEST_CMD_FROM[@]}"}; do
+    id="${t%%=*}"
+    case "$t" in *=?*) ;; *) die "TEST_CMD_FROM: \"$t\" — expected \"TASK_ID=command\"" ;; esac
+    printf '%s\n' "$id" | grep -qE '^[A-Za-z]{1,3}[0-9]+[A-Za-z0-9.-]*$' || die "TEST_CMD_FROM: \"$id\" is not a task id"
+    grep -qF "[$id]" "$H/TODO.md" 2>/dev/null || say "⚠ TEST_CMD_FROM: task $id not found in $H/TODO.md — \"${t#*=}\" will never run"
+  done
+  [ "${#TEST_CMD_FROM[@]}" -eq 0 ] || say "  test command now: $(test_cmd_now)"
+  [ -n "$PAID_API_TASKS" ] || return 0
+  case "$PAID_API_MAX_TOKENS" in ''|*[!0-9]*) die "invalid PAID_API_MAX_TOKENS: \"$PAID_API_MAX_TOKENS\" (integer, 0 = no cap)" ;; esac
+  for t in $PAID_API_TASKS; do
+    grep -qF "[$t]" "$H/TODO.md" 2>/dev/null || say "⚠ PAID_API_TASKS: task $t not found in $H/TODO.md — it will never receive the key"
+  done
+  if [ "$PAID_API_MAX_TOKENS" -gt 0 ]; then
+    type project_paid_api_tokens >/dev/null 2>&1 || die "PAID_API_MAX_TOKENS=$PAID_API_MAX_TOKENS but project_paid_api_tokens is not declared in $H/project.sh: the cap could not be measured"
+    paid_api_cap_check
+    say "  paid API: $PAID_API_USED / $PAID_API_MAX_TOKENS tokens used (project_paid_api_tokens)"
+  fi
+  if [ -z "$PAID_API_KEY_VALUE" ]; then
+    say "ℹ ANTHROPIC_API_KEY not set: the paid tasks ($PAID_API_TASKS) will run without a key — their instruction says so"
+    return 0
+  fi
+  "$PYTHON" -c 'import sys' >/dev/null 2>&1 || die "PAID_API_TASKS with a key needs python ($PYTHON): the leak check redacts the logs with it"
+  # Claude Code a-t-il un AUTRE moyen de s'authentifier ? La boucle s'est relancée
+  # sans la clé : la sonde tourne donc sans elle. Non ⇒ on ne casse pas son
+  # authentification, on la lui rend sous son nom, et on le dit.
+  if [ "${RESCUE_ONLY:-0}" != 1 ]; then
+    t=""
+    if [ "$PROVIDER" = claude ]; then t="$AGENT_BIN"
+    elif [ "$AUDIT" != 0 ] && [ "$REVIEW_PROVIDER_RESOLVED" = claude ]; then t="$REVIEW_AGENT_BIN_RESOLVED"; fi
+    if [ -n "$t" ] && ! bounded_run "$PREFLIGHT_TIMEOUT" "$t" auth status </dev/null >/dev/null 2>&1 \
+       && ANTHROPIC_API_KEY="$PAID_API_KEY_VALUE" bounded_run "$PREFLIGHT_TIMEOUT" "$t" auth status </dev/null >/dev/null 2>&1; then
+      PAID_KEY_FOR_CLI=1
+      say "⚠ Claude Code authenticates with ANTHROPIC_API_KEY itself (no other login answers \"auth status\"): the key stays in the agent CLI's environment on EVERY turn — its own calls are billed to it and its commands can read it, so outside PAID_API_TASKS only the instruction forbids billed calls. Log Claude Code in (claude auth login, or CLAUDE_CODE_OAUTH_TOKEN) to withhold it"
+      return 0
+    fi
+  fi
+  say "  paid API: ANTHROPIC_API_KEY withheld from the agent, the reviewer and the test suite; handed over as HARNESS_ANTHROPIC_API_KEY on: $PAID_API_TASKS"
+  [ -z "${CLAUDE_CODE_SUBPROCESS_ENV_SCRUB:-}" ] || say "⚠ CLAUDE_CODE_SUBPROCESS_ENV_SCRUB is set: Claude Code may strip HARNESS_ANTHROPIC_API_KEY from the agent's commands"
+}
+
+# Tokens facturés consommés, d'après le projet (project_paid_api_tokens lit les
+# rapports de ses scripts) ; arrêt en code 13 au-delà du plafond, ou si la mesure
+# manque — un plafond qu'on ne sait pas mesurer serait inerte.
+PAID_API_USED=""
+paid_api_cap_check() {
+  local used
+  [ "$PAID_API_MAX_TOKENS" -gt 0 ] 2>/dev/null || return 0
+  used="$(bounded_run "$PREFLIGHT_TIMEOUT" project_paid_api_tokens 2>/dev/null | tail -1 | tr -d '\r[:space:]')"
+  case "$used" in ''|*[!0-9]*) die "PAID_API_MAX_TOKENS=$PAID_API_MAX_TOKENS requested, but project_paid_api_tokens gave no token count (\"$used\") — stopping rather than keeping an inert cap" 13 ;; esac
+  [ "$used" -lt "$PAID_API_MAX_TOKENS" ] || die "paid API token cap reached: $used ≥ $PAID_API_MAX_TOKENS (PAID_API_MAX_TOKENS, counted by project_paid_api_tokens) — campaign stopped cleanly" 13
+  PAID_API_USED="$used"
+}
+
+# La clé n'a rien à faire dans les journaux ni dans le dépôt. Dans les journaux,
+# elle est effacée — avant que la trace du tour ne s'affiche, et une dernière
+# fois en sortie ; dans le dépôt, la boucle s'arrête AVANT tout sauvetage qui la
+# commiterait — l'historique, seul l'humain le réécrit.
+paid_key_redact_logs() {
+  [ -n "${PAID_API_KEY_VALUE:-}" ] || return 0
+  local f found
+  found="$(grep -rlF -f <(printf '%s\n' "$PAID_API_KEY_VALUE") "$H/logs" 2>/dev/null)"
+  if [ -n "$found" ]; then
+    while IFS= read -r f; do
+      printf '%s' "$PAID_API_KEY_VALUE" | "$PYTHON" -c 'import sys
+k = sys.stdin.buffer.read()
+with open(sys.argv[1], "rb") as f: b = f.read()
+with open(sys.argv[1], "wb") as f: f.write(b.replace(k, b"[REDACTED]"))' "$f"
+    done <<EOF
+$found
+EOF
+    say "⚠ the API key appeared in $(printf '%s\n' "$found" | wc -l | tr -d ' ') harness log file(s) — replaced by [REDACTED]; an agent printed it although its instruction forbids it"
+  fi
+}
+paid_key_leak_check() {   # $1 = HEAD d'avant le tour (vide : l'arbre seul)
+  [ -n "$PAID_API_KEY_VALUE" ] || return 0
+  paid_key_redact_logs
+  # Sans -q : un grep qui sort au premier résultat ferait mourir git en SIGPIPE,
+  # et pipefail rendrait « absent ».
+  if { [ -n "${1:-}" ] && git log -p "$1"..HEAD 2>/dev/null | grep -F -f <(printf '%s\n' "$PAID_API_KEY_VALUE") >/dev/null; } \
+     || printf '%s\n' "$PAID_API_KEY_VALUE" | git grep -qF --untracked -f - 2>/dev/null; then
+    die "the API key was written into the REPOSITORY (a commit of this turn, or a file of the work tree) — nothing was committed on top of it. Do NOT push: remove it from the tree and the history, then revoke the key" 21
+  fi
+}
+
+# Le proxy de sortie (egress-proxy.py) : démarré une fois par session, il
+# s'arrête avec la boucle, ou de lui-même quand le verrou disparaît.
+EGRESS_PID=""; EGRESS_ENV_FILE=""
+egress_start() {
+  [ -n "$ALLOWED_HOSTS" ] || return 0
+  local i=0 port v
+  rm -f "$H/logs/egress.port"
+  # shellcheck disable=SC2086 — une liste d'hôtes
+  "$PYTHON" "$H/egress-proxy.py" --port-file "$H/logs/egress.port" --log "$H/logs/egress.log" \
+    --watch "$H/.lock" $ALLOWED_HOSTS </dev/null >/dev/null 2>>"$H/logs/egress.err" &
+  EGRESS_PID=$!
+  disown "$EGRESS_PID" 2>/dev/null || true   # hors de la table des jobs : pas de « Killed » à la sortie
+  while [ ! -s "$H/logs/egress.port" ]; do
+    { kill -0 "$EGRESS_PID" 2>/dev/null && [ "$i" -lt 15 ]; } || die "the egress proxy did not start (ALLOWED_HOSTS) → $H/logs/egress.err"
+    sleep 1; i=$((i + 1))
+  done
+  port="$(tr -d '\r\n ' < "$H/logs/egress.port")"
+  EGRESS_ENV_FILE="$PWD/$H/logs/egress.env"
+  {
+    for v in HTTPS_PROXY HTTP_PROXY https_proxy http_proxy; do printf 'export %s=http://127.0.0.1:%s\n' "$v" "$port"; done
+    printf 'export NO_PROXY=localhost,127.0.0.1,::1\nexport no_proxy=localhost,127.0.0.1,::1\n'
+    # Le fetch intégré de Node n'honore HTTPS_PROXY que sous ce drapeau (versions récentes).
+    printf 'export NODE_USE_ENV_PROXY=1\n'
+  } > "$EGRESS_ENV_FILE"
+  say "  egress proxy 127.0.0.1:$port — the agent's commands reach only: $ALLOWED_HOSTS (localhost is never proxied); every attempt in $H/logs/egress.log"
+}
+egress_count() { if [ -f "$H/logs/egress.log" ]; then wc -l < "$H/logs/egress.log" | tr -d ' '; else echo 0; fi; }
+egress_report() {   # $1 = lignes du journal au début du tour
+  [ -n "$EGRESS_ENV_FILE" ] || return 0
+  local hosts
+  hosts="$(tail -n "+$(( ${1:-0} + 1 ))" "$H/logs/egress.log" 2>/dev/null | awk -F '\t' '$2 == "DENY" { print $3 }' | sort -u | tr '\n' ' ')"
+  [ -z "$hosts" ] || say "⚠ egress refused this turn — host(s) outside ALLOWED_HOSTS: ${hosts% } ($H/logs/egress.log)"
+}
+
 # La consigne du tour = prompt.md + l'état que l'agent aurait dû aller chercher
 # lui-même. Mesuré le 30/07 : 37 des 50 appels d'un tour coupé étaient de la
 # lecture et de la recherche. Ce qui est volatil et tient en dix lignes (tâche
@@ -2037,6 +2350,7 @@ audit_conclude() {
 build_prompt() {   # $1 = fichier de consigne à écrire
   {
     cat "$H/prompt.md"
+    capabilities_block
     echo
     echo "## État au début de ce tour — injecté par la boucle, inutile de le rechercher"
     echo
@@ -2048,7 +2362,7 @@ build_prompt() {   # $1 = fichier de consigne à écrire
     # et deux endroits à mettre à jour au moindre changement d'outillage.
     [ -n "$BUILD_CMD" ] && echo "- Compilation : \`$BUILD_CMD\`"
     echo "- Suite de tests (la boucle la rejoue après ton tour — un rouge est une régression) :"
-    echo "  \`$TEST_CMD\`"
+    echo "  \`$(test_cmd_now)\`"
     if [ -n "$PROJECT_NOTES" ]; then
       printf '%s\n' "$PROJECT_NOTES"
     fi
@@ -2123,6 +2437,10 @@ provider_preflight() { # fournisseur binaire rôle
   local provider="$1" bin="$2" role="$3" help rc check_cmd
   [ "$PROVIDER_PREFLIGHT" = off ] && return 0
   [ "${RESCUE_ONLY:-0}" = 1 ] && return 0
+  # Déjà sondé AVEC la clé, qu'il faut à ce CLI (cf. capabilities_preflight).
+  if [ "$provider" = claude ] && [ "$PAID_KEY_FOR_CLI" = 1 ]; then
+    say "  authentication $role/$provider: ANTHROPIC_API_KEY (checked by the paid-API preflight)"; return 0
+  fi
   if [ "$role" = audit ]; then check_cmd="${REVIEW_PREFLIGHT_CMD:-}"
   else check_cmd="${AGENT_PREFLIGHT_CMD:-}"; fi
   if [ -n "$check_cmd" ]; then
@@ -2224,6 +2542,7 @@ preflight() {
     bounded_run "$PREFLIGHT_TIMEOUT" "$AGENT_BIN" exec --help >/dev/null 2>&1 || die "$AGENT_BIN does not provide \"exec\" or timed out: incompatible Codex CLI"
     [ -n "$DISALLOWED$DISALLOWED_PATTERNS" ] && say "⚠ Claude denylist cannot be carried over to Codex: the adapter enforces the workspace-write sandbox; network and writes outside the workspace stay refused by the sandbox"
   fi
+  capabilities_preflight
   if [ "$AUDIT" != 0 ]; then
     command -v "$REVIEW_AGENT_BIN_RESOLVED" >/dev/null 2>&1 || \
       die "reviewer $REVIEW_PROVIDER_RESOLVED not found: $REVIEW_AGENT_BIN_RESOLVED (COLLAB_MODE=$COLLAB_MODE; install the second CLI, set REVIEW_AGENT_BIN, or choose solo)"
@@ -2469,6 +2788,7 @@ case "${1:-}" in
     dirty || { say "✔ clean tree — nothing to rescue"; exit 0; }
     check_boms
     reprise_guard
+    paid_key_leak_check ""
     rescue "manual rescue" || die "rescue impossible: red tests or a deleted test — inspect, then fix by hand or \"git checkout -- .\"" 9
     exit 0 ;;
   # Chaque tour REPAIE la lecture de TODO.md : les cases cochées des lots finis
@@ -2556,6 +2876,8 @@ on_exit() {
     stop_agent_tree "$HEARTBEAT_PID" KILL
     wait "$HEARTBEAT_PID" 2>/dev/null || true
   fi
+  [ -z "${EGRESS_PID:-}" ] || stop_agent_tree "$EGRESS_PID" KILL || true
+  paid_key_redact_logs || true
   rm -rf "$H/.lock" 2>/dev/null
   return "$rc"
 }
@@ -2615,6 +2937,7 @@ printf 'session=%s\n' "$SESSION" >> "$H/.lock/info"
 printf '\n═══ session %s · %s · %s ═══\n' "$SESSION" "$PROJECT_NAME" "$(date '+%Y-%m-%d %H:%M:%S')" >> "$H/logs/loop.log"
 
 preflight
+egress_start
 
 # Un arbre sale AU DÉMARRAGE = la session précédente a été coupée. On tranche
 # avant de lancer le moindre agent, sinon le travail orphelin part dans le
@@ -2623,6 +2946,7 @@ check_boms
 if dirty; then
   say "▶ previous session cut off — rescue before starting"
   reprise_guard
+  paid_key_leak_check ""
   # Rouge ne veut pas dire perdu : un chantier interrompu en pleine preuve de
   # test l'est forcément, et le premier tour sait le reprendre (étape 0 de
   # prompt.md). On l'annonce et on le laisse faire ; s'il échoue à son tour,
@@ -2753,6 +3077,13 @@ if is_complete && [ "$DONE0" -eq "$TODOS" ]; then
   echo IN_PROGRESS > "$H/status.txt"; suite_red=1
 fi
 
+# Une session arrêtée sur un blocage (code 19) ne repart pas tant que l'entrée
+# est là : un tour relancé sur une tâche bloquée se paie pour rien.
+next_id="$(awk '/^[[:space:]]*-[[:space:]]*\[ \]/{print; exit}' "$H/TODO.md" 2>/dev/null | grep -oE '\[[A-Za-z]{1,3}[0-9]+[A-Za-z0-9.-]*\]' | head -1 | tr -d '[]')"
+if blocker="$(blocker_entry "$next_id")"; then
+  die "$next_id is still BLOCKED ($H/PROGRESS.md, section \"$BLOCKERS_SECTION\"): $blocker → resolve it, remove the entry, then restart" 19
+fi
+
 while [ "$turn" -lt "$MAX_TURNS" ]; do
   turn=$((turn + 1)); before="$(head_sha)"; attempt=0; turn_done_before="$(todo_done)"
   hot_settings
@@ -2768,6 +3099,7 @@ while [ "$turn" -lt "$MAX_TURNS" ]; do
   # sans un seul rejeu, au milieu de la nuit qu'on voulait sauver. Deux
   # reprises après plafond d'outils faisaient de même (3 rejeux → 1).
   api_tries=0
+  egress_mark="$(egress_count)"
 
   # La tâche du tour, lue UNE fois en tête : son identifiant part dans
   # turns.tsv (`task=B08` — coût par tâche et mapping exact du tableau de
@@ -2853,7 +3185,7 @@ CONT
       {
         echo
         [ -n "$BUILD_CMD" ] && echo "Compilation : \`$BUILD_CMD\`"
-        echo "Suite de tests : \`$TEST_CMD\`"
+        echo "Suite de tests : \`$(test_cmd_now)\`"
         echo "Dossier de pilotage : \`$H/\` (TODO.md, PROGRESS.md, DECISIONS.md, BUGS.md)."
         commit_instruction
       } >> "$base.prompt.md"
@@ -2888,6 +3220,7 @@ CONT
     fi
 
     digest "$base"
+    paid_key_redact_logs   # avant tout affichage de la trace
     cat "$base.log"
     # -a : un octet NUL dans le log (sortie d'outil binaire relayée par le
     # flux) ferait répondre « Binary file … matches » — bilan et coût perdus.
@@ -3007,6 +3340,8 @@ CONT
   # Un agent qu'on n'a pas su arrêter (délai dépassé, taskkill refusé ou lent)
   # peut encore écrire : ni vérification ni sauvetage par-dessus (code 18).
   [ ! -f "$H/logs/stop-unconfirmed" ] || die "agent stop NOT CONFIRMED: processes may still be writing to the tree — no verification and no automatic rescue; inspect $H/logs/stop-unconfirmed, stop the PIDs, then \"./$H/loop.sh --confirm-stopped\" and \"--rescue\"" 18
+  egress_report "$egress_mark"
+  paid_key_leak_check "$before"
   productive_head="$(head_sha)"; rescued_turn=0
   infra_signature="$("$PYTHON" "$H/digest.py" --infra "$base.jsonl" "$base.err" 2>/dev/null)"
   if [ -n "$infra_signature" ]; then
@@ -3161,7 +3496,7 @@ CONT
       # Même logique que pour un chantier rouge : le tour suivant sait réparer
       # (étape 0 de prompt.md, et l'état injecté le lui dit). On n'arrête la
       # campagne qu'au DEUXIÈME échec d'affilée.
-      [ "$suite_red" -ge 2 ] && die "two turns in a row leave the test suite RED → output in $VERIFY_LOG (\"$TEST_CMD\"), fix by hand, then restart" 11
+      [ "$suite_red" -ge 2 ] && die "two turns in a row leave the test suite RED → output in $VERIFY_LOG (\"$(test_cmd_now)\"), fix by hand, then restart" 11
       say "❌ suite RED after this turn ($suite_red/2) — the next turn will have to fix it before any new task"
     fi
 
@@ -3211,6 +3546,12 @@ CONT
       fi
     else
       dirty_red=0
+    fi
+
+    # Un blocage DÉCLARÉ : l'étape n'a pas réussi, quoi qu'en disent la suite et
+    # la case. Rien à examiner — c'est à l'humain.
+    if blocker="$(blocker_entry "${task_id:-}")"; then
+      die "task $task_id BLOCKED — declared by the agent in $H/PROGRESS.md (section \"$BLOCKERS_SECTION\"): $blocker → resolve it, remove the entry, then restart" 19
     fi
 
     # ── L'EXAMEN DU TOUR ── seulement sur un tour qui a COMMITÉ, avec la suite
@@ -3318,6 +3659,10 @@ CONT
     # inconnue et compté à part (cf. account_tokens).
     [ "${TOKENS_MISSING:-0}" -eq 0 ] || die "MAX_TOKENS=$MAX_TOKENS requested, but the CLI finished a call without publishing any token measurement — stopping rather than keeping a silently inert cap" 13
     [ "$TOKENS" -ge "$MAX_TOKENS" ] && die "token cap reached: $TOKENS ≥ $MAX_TOKENS (MAX_TOKENS) — campaign stopped cleanly" 13
+  fi
+  if paid_task "${task_id:-}" && [ "$PAID_API_MAX_TOKENS" -gt 0 ] 2>/dev/null; then
+    paid_api_cap_check
+    say "ℹ paid API: $PAID_API_USED / $PAID_API_MAX_TOKENS tokens used (project_paid_api_tokens)"
   fi
   elapsed_session=$(( $(date +%s) - SESSION_STARTED ))
   if awk -v s="$elapsed_session" -v m="$MAX_WALL_MINUTES" 'BEGIN{exit !(m+0>0 && s+0>=m*60)}'; then

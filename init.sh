@@ -140,7 +140,7 @@ write_manifest() {   # $1 = destination, $2 = version exportée
 # plutôt qu'une exclusion : une exclusion oublie le fichier qu'on vient
 # d'ajouter et laisse fuir une campagne ; une inclusion ne livre au pire qu'un
 # kit incomplet, et `loop.sh` le dit à la première seconde.
-ENGINE_FILES="loop.sh parallel.sh digest.py init.sh lint.sh fake-agent.sh selftest.sh regression-tests.sh monitor-selftest.cjs monitor-server.py monitor-server-test.py harness-monitor.html README.md MANUAL.md PORTAGE.md LICENSE VERSION .gitattributes"
+ENGINE_FILES="loop.sh parallel.sh digest.py egress-proxy.py init.sh lint.sh fake-agent.sh selftest.sh regression-tests.sh monitor-selftest.cjs monitor-server.py monitor-server-test.py harness-monitor.html README.md MANUAL.md PORTAGE.md LICENSE VERSION .gitattributes"
 ENGINE_DIRS="templates ci assets"
 # Jamais exportés : ils appartiennent à la CAMPAGNE du projet d'origine. Un kit
 # qui les embarque fait échouer le préflight du projet d'accueil sur un fichier
@@ -890,6 +890,44 @@ DISALLOWED="\${DISALLOWED:-WebFetch WebSearch Artifact CronCreate CronList CronD
 # MÉCANIQUEMENT — la boucle travaille, l'humain livre après relecture. Un agent
 # de clôture a déjà poussé et ouvert une PR sur la foi d'un fichier du projet.
 DISALLOWED_PATTERNS="\${DISALLOWED_PATTERNS:-Bash(git push:*)|Bash(gh pr create:*)|Bash(gh pr merge:*)|Bash(gh release:*)}"
+
+# ── Les capacités du projet ── ce que l'agent peut faire AU-DELÀ du défaut (aucun
+# réseau, aucun Docker, aucun appel facturé). Toutes COUPÉES par défaut : la
+# boucle en tire, à chaque tour, une section de la consigne — prompt.md n'est
+# pas à retoucher. Ce que la boucle tient elle-même et ce qui n'est QUE dit à
+# l'agent : MANUAL.md, « Les capacités du projet ». Câblées pour Claude.
+#
+# Hôtes joignables par les commandes de l'agent, séparés par des espaces (nom
+# seul : ni schéma, ni port, ni joker). Non vide ⇒ un proxy de sortie local ne
+# laisse passer qu'eux ; localhost reste permis. Garde-fou, pas barrière.
+ALLOWED_HOSTS="\${ALLOWED_HOSTS:-}"
+# Docker : off, harness (la boucle seule : suite de tests, project_preverify),
+# agent (l'agent aussi, commandes listées dans sa consigne). Exige une VM
+# détectée ; DOCKER_ALLOW_NON_VM=1 l'accepte ailleurs — décision HUMAINE, Docker
+# donne root sur la machine à qui écrit les Dockerfile. DOCKER_IMAGES : les
+# images permises à \`docker run --rm\` (mode agent).
+DOCKER_MODE="\${DOCKER_MODE:-off}"
+DOCKER_IMAGES="\${DOCKER_IMAGES:-}"
+DOCKER_ALLOW_NON_VM="\${DOCKER_ALLOW_NON_VM:-0}"
+# Appels facturés : les tâches qui reçoivent ANTHROPIC_API_KEY (sous le nom
+# HARNESS_ANTHROPIC_API_KEY ; hors d'elles, ni l'agent ni la suite ne la voient),
+# les seules commandes qui peuvent facturer, et un plafond de tokens cumulé
+# (0 = aucun) que mesure project_paid_api_tokens.
+PAID_API_TASKS="\${PAID_API_TASKS:-}"
+PAID_API_SCRIPTS="\${PAID_API_SCRIPTS:-}"
+PAID_API_MAX_TOKENS="\${PAID_API_MAX_TOKENS:-0}"
+# Obligatoire avec un plafond : un entier sur stdout, les tokens déjà facturés,
+# lus dans les rapports des scripts. Sans mesure, la boucle refuse de démarrer.
+# project_paid_api_tokens() {
+#   cat reports/*.tokens 2>/dev/null | awk '{ n += \$1 } END { print n + 0 }'
+# }
+# Titre de PROGRESS.md sous lequel l'agent déclare sa tâche bloquée
+# (« - **[T7]** cause ») : la boucle s'arrête en code 19. Vide = coupé.
+BLOCKERS_SECTION="\${BLOCKERS_SECTION:-}"
+# Commandes ajoutées à TEST_CMD à partir d'une tâche, « ID=commande » : jouées
+# dès que la tâche est celle du tour ou qu'elle est cochée. Tableau Bash, par
+# exemple : TEST_CMD_FROM=('T8=./scripts/e2e.sh' 'T9=./scripts/build-images.sh')
+TEST_CMD_FROM=()
 EOF
   note "✔ $H/project.sh written"
 fi

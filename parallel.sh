@@ -314,6 +314,13 @@ if [ "$N" -gt "$PARALLEL_MAX" ]; then
 fi
 
 [ -n "$TEST_CMD" ] || die "TEST_CMD empty in $H/project.sh: without a test suite, nothing can be verified"
+# Les capacités du projet (cf. loop.sh) ne sont tenues que par la boucle seule :
+# ici, la clé resterait dans l'environnement du coordinateur, la suite intégrée
+# ignorerait TEST_CMD_FROM, et N piles Docker se disputeraient les mêmes ports.
+if [ -n "${ALLOWED_HOSTS:-}${PAID_API_TASKS:-}${BLOCKERS_SECTION:-}" ] || [ "${DOCKER_MODE:-off}" != off ] \
+   || [ -n "${TEST_CMD_FROM[*]+x}" ]; then
+  die "project capabilities (ALLOWED_HOSTS, DOCKER_MODE, PAID_API_TASKS, BLOCKERS_SECTION, TEST_CMD_FROM) are not supported by parallel.sh — run the campaign with loop.sh"
+fi
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "not a git repository"
 git worktree list >/dev/null 2>&1 || die "\"git worktree\" unavailable (git too old?)"
 BRANCH0="$(cur_branch)"
