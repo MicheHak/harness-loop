@@ -497,7 +497,8 @@ le chien de garde : c'est le CLI mort en cours de tour, et le message le dit)
 · 8 BOM perdu · 9 chantier rouge non commité deux
 fois · 10 plafond de coût · 11 suite rouge deux tours · 12 branche changée sous
 la boucle · 13 plafond de jetons ou mesure demandée indisponible · 14 durée de
-session atteinte · 130 signal reçu. Les codes 2, 3 et 4 valent aussi au **démarrage**,
+session atteinte · 19 tâche déclarée bloquée (`BLOCKERS_SECTION`) · 21 clé
+d'API écrite dans le dépôt (`PAID_API_TASKS`) · 130 signal reçu. Les codes 2, 3 et 4 valent aussi au **démarrage**,
 sur un chantier ouvert qui les concerne (le 2 aussi sur un objectif réécrit
 *entre* deux sessions). Un arrêt en code 7 ne tombe qu'**après** le sauvetage
 du tour : le travail d'un second tour coupé n'est plus laissé dans l'arbre.
@@ -616,6 +617,164 @@ tickets qui n'y sont pas passés du premier coup.
 
 Une panne de l'examinateur (aucun verdict lisible) n'arrête rien : c'est un
 garde-fou de qualité, pas une dépendance. La boucle le dit et continue.
+
+## Les capacités du projet — réseau, Docker, appels facturés
+
+Par défaut, l'agent n'a pas de réseau au-delà de ce que laisse `DISALLOWED`, pas
+de Docker, et aucune commande qui facture (`templates/prompt.md` le dit). Un
+projet peut lui en accorder davantage dans `project.sh`. Chaque réglage est
+**coupé par défaut** : un projet qui n'en déclare aucun reçoit la consigne
+d'avant, octet pour octet. Dès qu'un réglage est actif, la boucle injecte à
+chaque tour, juste après `prompt.md`, une section « Capacités de ce projet »
+tirée des réglages — `prompt.md` est un fichier de campagne, on ne le retouche
+pas pour ça.
+
+| Réglage | Défaut | Ce qu'il fait |
+|---|---|---|
+| `ALLOWED_HOSTS` | vide (coupé) | Hôtes que les commandes de l'agent peuvent joindre, séparés par des espaces : un nom seul, sans schéma, port ni joker (`api.example.com`, pas `*.example.com` ; un sous-domaine se liste). La boucle démarre un proxy de sortie local qui ne laisse passer qu'eux. La consigne dit : « Les appels réseau sont autorisés uniquement vers ces hôtes. localhost est autorisé. Tout autre hôte est interdit. » WebFetch et WebSearch restent dans `DISALLOWED`. |
+| `DOCKER_MODE` | `off` | `harness` : Docker sert à la boucle seule (suite de tests, `project_preverify`) ; les commandes `docker` de l'agent sont refusées au CLI (`Bash(docker:*)`). `agent` : l'agent peut lancer les commandes Docker que liste sa consigne ; `docker push`, `docker login` et `docker system prune` sont refusés au CLI. Les deux modes exigent une machine détectée comme virtuelle. |
+| `DOCKER_IMAGES` | vide | Les images permises à `docker run --rm` (mode `agent`), nommées dans la consigne. |
+| `DOCKER_ALLOW_NON_VM` | `0` | `1` accepte Docker sur une machine qui n'est pas détectée comme VM. **Décision humaine** : l'accès à Docker est un accès root à la machine, et c'est l'agent qui écrit les Dockerfile et les compose que Docker exécute. |
+| `PAID_API_TASKS` | vide (coupé) | Identifiants des tâches (`T10 T11`) qui reçoivent `ANTHROPIC_API_KEY`, sous le nom `HARNESS_ANTHROPIC_API_KEY`. Hors d'elles, ni l'agent, ni l'examinateur, ni la suite de tests ne voient la clé. |
+| `PAID_API_SCRIPTS` | vide | Les seules commandes qui peuvent facturer pendant ces tâches ; la consigne les nomme. |
+| `PAID_API_MAX_TOKENS` | `0` (aucun) | Plafond cumulé de tokens facturés sur la campagne, mesuré par la fonction `project_paid_api_tokens` de `project.sh` (obligatoire avec un plafond). Atteint ⇒ code 13. |
+| `BLOCKERS_SECTION` | vide (coupé) | Titre de `PROGRESS.md` sous lequel l'agent déclare sa tâche bloquée. La boucle s'arrête (code 19). |
+| `TEST_CMD_FROM` | `()` | Tableau Bash de `'ID=commande'` : la commande s'ajoute à `TEST_CMD` (par `&&`) à partir du tour de la tâche `ID`. |
+
+### Ce que la boucle tient elle-même
+
+Tout ce qui suit est mécanique, et éprouvé au banc (`selftest.sh capacites`) :
+
+- **La clé retenue.** Avec `PAID_API_TASKS` et `ANTHROPIC_API_KEY` dans
+  l'environnement du lancement, la boucle se **relance sans la clé** et en reçoit
+  la valeur par un descripteur de fichier — ni argv, ni fichier, ni variable.
+  Un simple `unset` ne suffirait pas : sous Linux, l'environnement INITIAL d'un
+  processus reste lisible par le même compte (`/proc/<pid>/environ`), et un
+  agent qui cherche « sa » clé l'y trouverait chez son parent. Pendant une tâche
+  listée, l'agent la reçoit sous le nom `HARNESS_ANTHROPIC_API_KEY`, **jamais**
+  sous `ANTHROPIC_API_KEY` : Claude Code la prendrait pour sa propre
+  authentification, avant l'abonnement et sans demander en mode `-p`. Sa
+  consigne lui dit de la passer sur la seule ligne de commande d'un script
+  prévu : `ANTHROPIC_API_KEY="$HARNESS_ANTHROPIC_API_KEY" python scripts/…`.
+- **L'exception, dite au démarrage.** Si Claude Code n'a **aucune autre
+  connexion** (`claude auth status` échoue sans la clé et réussit avec), la lui
+  retirer casserait la campagne : la boucle la lui laisse à chaque tour et
+  l'écrit en ⚠. Ses commandes peuvent alors la lire, et seule la consigne
+  interdit un appel facturé hors des tâches listées. Le remède : connecter
+  Claude Code (`claude auth login`, ou `CLAUDE_CODE_OAUTH_TOKEN`).
+- **Sans clé**, les tâches facturées tournent quand même : leur consigne dit
+  « la clé est ABSENTE » et renvoie à ce que prévoit le plan. Un plan qui saute
+  des étapes quand la clé manque est suivi, la boucle ne s'en mêle pas.
+- **La clé dans les journaux** : effacée de `logs/` (remplacée par
+  `[REDACTED]`) avant que la trace du tour ne s'affiche, et une dernière fois en
+  sortie. **La clé dans le dépôt** (un commit du tour, ou un fichier de
+  l'arbre) : arrêt en **code 21** avant tout commit ou sauvetage par-dessus.
+  L'historique, seul l'humain le réécrit — puis il révoque la clé. Limite : seule
+  la valeur exacte est cherchée ; une clé encodée (base64…) passe.
+- **Le plafond de tokens.** `project_paid_api_tokens` rend sur stdout un
+  entier, les tokens déjà facturés, lus dans les rapports des scripts ; une
+  sortie illisible arrête aussi (code 13 : un plafond qu'on ne sait pas mesurer
+  serait inerte). Il se vérifie au démarrage et après chaque tâche facturée :
+  **un tour peut le dépasser** avant d'être arrêté. Les budgets par exécution
+  ou par étape relèvent des scripts et de la consigne de la tâche, pas de la
+  boucle.
+
+  ```bash
+  project_paid_api_tokens() {   # exemple : un total par rapport, une ligne chacun
+    cat reports/*.tokens 2>/dev/null | awk '{ n += $1 } END { print n + 0 }'
+  }
+  ```
+- **Docker exige une VM.** `systemd-detect-virt`, quand il existe, tranche ;
+  sinon le fabricant et le produit DMI, puis le drapeau `hypervisor` de
+  `/proc/cpuinfo` (Linux), `Win32_ComputerSystem` (Windows),
+  `kern.hv_vmm_present` (macOS). WSL est refusé : il monte les disques de
+  l'hôte. Hors VM, le préflight refuse, sauf `DOCKER_ALLOW_NON_VM=1`. Le ménage
+  entre deux vérifications reste un crochet du projet :
+
+  ```bash
+  project_preverify() { docker compose down --remove-orphans >/dev/null 2>&1; true; }
+  ```
+- **Le blocage déclaré.** Après chaque tour, une entrée sous le titre
+  `BLOCKERS_SECTION` de `PROGRESS.md` qui nomme la tâche du tour
+  (`- **[T7]** cause — ce qui manque`) arrête la campagne en **code 19**. Au
+  démarrage, une première tâche non cochée encore bloquée arrête aussi, sans
+  lancer d'agent : on lève le blocage, on retire l'entrée, on relance.
+- **La suite qui grandit avec le plan.** `TEST_CMD_FROM=('T8=./scripts/e2e.sh')`
+  ajoute la commande dès que T8 est la tâche du tour ou qu'elle est cochée — la
+  vérification du tour T8 la joue déjà. `--check` affiche la commande du moment,
+  et la consigne de chaque tour aussi.
+- **Le proxy de sortie** (`egress-proxy.py`, bibliothèque standard Python) :
+  démarré une fois par session sur 127.0.0.1, arrêté avec la boucle — ou de
+  lui-même si le verrou disparaît. Il écrit `logs/egress.env` (`HTTPS_PROXY`,
+  `HTTP_PROXY`, `NO_PROXY=localhost,127.0.0.1,::1`, `NODE_USE_ENV_PROXY=1`),
+  que les commandes de l'agent chargent par `BASH_ENV` et `CLAUDE_ENV_FILE`. Le
+  CLI lui-même n'est pas proxifié : son trafic vers son fournisseur ne passe pas
+  par la liste. Un hôte hors liste reçoit un 403 qui dit pourquoi ; chaque
+  tentative est consignée (`logs/egress.log`, ALLOW / DENY), et un tour qui a
+  essuyé un refus le dit dans `loop.log`.
+
+### Un garde-fou, pas une barrière : le réseau
+
+Le proxy n'arrête que ce qui l'honore : curl, pip, `requests` et `urllib` en
+Python, la plupart des SDK, le `fetch` de Node sur les versions qui lisent
+`NODE_USE_ENV_PROXY`. Il ne voit pas une socket brute, une version de Node plus
+ancienne, un navigateur lancé par un test, le démon Docker ni les conteneurs —
+et l'agent peut le désactiver d'un `unset`. Il évite l'appel accidentel et
+laisse une trace ; il n'arrête pas un agent qui veut sortir.
+
+La barrière, c'est un **pare-feu de sortie sur la VM**, posé par un humain avec
+`sudo` **avant** la campagne. Le moteur n'en livre pas : il n'en appliquerait
+aucun de lui-même, et une règle n'arrête l'agent que s'il ne peut pas la
+défaire. Trois conditions, à vérifier sur la machine :
+
+1. le compte de l'agent n'a **pas** `sudo` pendant la campagne ;
+2. il n'est **pas** dans le groupe `docker` — ce groupe vaut root, et le trafic
+   des conteneurs passe par la chaîne `FORWARD` (`DOCKER-USER`), pas `OUTPUT` ;
+3. les hôtes de Claude Code lui-même restent joignables : il tourne sous le
+   même compte que les commandes de l'agent, si bien que tout hôte ouvert au
+   CLI l'est aussi à l'agent.
+
+Esquisse nftables, filtrée par compte, **non éprouvée par le banc** (les
+adresses d'un hôte derrière un CDN changent : à résoudre au moment de la pose,
+et à reposer) :
+
+```bash
+# en root ; <uid> = id -u du compte de l'agent
+nft add table inet harness_egress
+nft add chain inet harness_egress out '{ type filter hook output priority 0 ; policy accept ; }'
+nft add rule inet harness_egress out meta skuid <uid> oif lo accept
+nft add rule inet harness_egress out meta skuid <uid> udp dport 53 accept
+nft add rule inet harness_egress out meta skuid <uid> ip daddr '{ <adresses des hôtes permis> }' tcp dport 443 accept
+nft add rule inet harness_egress out meta skuid <uid> counter reject
+# retrait après la campagne : nft delete table inet harness_egress
+```
+
+### Ce qui n'est QUE dit à l'agent
+
+- Docker en mode `agent` : la liste des commandes permises (`docker compose
+  build|up|down|ps|logs|exec|run`, `docker build`, `docker run --rm` sur les
+  images de `DOCKER_IMAGES`), et les interdits autres que `push`, `login` et
+  `system prune` : `--privileged`, un montage hors du dépôt, la suppression de
+  conteneurs, d'images ou de volumes d'autres projets.
+- Appels facturés : seulement par `PAID_API_SCRIPTS`, dans les budgets de
+  tokens que fixe la tâche ; aucun hors des tâches listées quand Claude Code
+  garde la clé (l'exception ci-dessus).
+- Réseau : ne pas contourner le proxy.
+
+### Avec Codex
+
+`TEST_CMD_FROM`, `BLOCKERS_SECTION`, le plafond de tokens, l'exigence d'une VM
+et la rétention de la clé ne dépendent pas du CLI. Le réseau, Docker côté agent
+et les appels facturés sont câblés pour Claude Code, et le préflight le dit :
+avec `codex exec --sandbox workspace-write` (le bac à sable de l'agent), les
+commandes n'ont **aucun** réseau, proxy local compris. Le seul interrupteur,
+`-c sandbox_workspace_write.network_access=true` dans `CODEX_EXTRA_ARGS`,
+ouvre tous les hôtes d'un coup, et que son shell honore alors le proxy dépend
+de l'environnement que Codex lui transmet (`shell_environment_policy`) — non
+vérifié. Docker sous ce bac à sable n'est pas documenté. Codex en **examinateur** n'est pas concerné : en lecture seule, il ne
+reçoit jamais la clé. `parallel.sh` refuse tous ces réglages : la clé resterait
+dans l'environnement du coordinateur, la suite intégrée ignorerait
+`TEST_CMD_FROM`, et N piles Docker se disputeraient les mêmes ports.
 
 ## Le chantier parallèle — plusieurs tâches de front (`parallel.sh`)
 
@@ -803,6 +962,7 @@ Le sélecteur permet de consulter tout l'historique conservé dans
 | `loop.sh` | le moteur | personne |
 | `project.sh` | tout ce que le moteur sait du projet hôte | l'humain, une fois |
 | `digest.py` | rend lisible le flux `stream-json` d'un tour | personne |
+| `egress-proxy.py` | le proxy de sortie d'`ALLOWED_HOSTS` ; écrit `logs/egress.env`, `logs/egress.log` (ALLOW / DENY) | personne |
 | `init.sh` | installe le harness dans un dépôt neuf, et **exporte** le moteur (`--export`) | personne |
 | `lint.sh` | fait respecter les **deux règles absolues** | personne |
 | `VERSION` | la version du moteur (semver, bumpée à la main ; `--export` y joint le sha du commit source) | l'humain, à chaque évolution |
