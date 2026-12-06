@@ -1929,7 +1929,7 @@ if [ "$FILTER" = "" ] || case "capacites" in *"$FILTER"*) true ;; *) false ;; es
    || case "$FILTER" in capacites-*) true ;; *) false ;; esac; then
   echo "── Les capacités du projet ──"
   if python3 -c 'import socketserver' >/dev/null 2>&1; then cap_py=python3; else cap_py=python; fi
-  KEY_BENCH="sk-ant-banc-0000-cle-factice-7Q2x"
+  KEY_BENCH="banc-cle-factice-0000-7Q2x"   # factice, et sans le préfixe d'une vraie clé
   cap_setup() {   # $1 = nom du cas ; stdin = réglages ajoutés à project.sh, commités
     local d; d="$(setup "$1")" || { echo "$d"; return 1; }
     cat >> "$d/harness/project.sh"
@@ -1962,7 +1962,9 @@ if [ "$FILTER" = "" ] || case "capacites" in *"$FILTER"*) true ;; *) false ;; es
   fi
 
   # La clé hors des tâches facturées : ni l'agent, ni la suite de tests, ni la
-  # boucle elle-même (/proc/<pid>/environ) ; sous un autre nom pendant T2.
+  # boucle elle-même (/proc/<pid>/environ) ; sous un autre nom pendant T2. Sous Linux,
+  # environ garde l'environnement INITIAL : un simple `unset` y laisserait la clé ;
+  # sous Git Bash, il suit l'environnement courant — seul Linux éprouve la relance.
   if cap_want capacites-cle-retenue; then
     d="$(cap_setup capacites-cle-retenue <<'EOF'
 PAID_API_TASKS="T2"
