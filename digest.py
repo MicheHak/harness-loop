@@ -434,6 +434,15 @@ def main():
         input_tokens += cache_write + cache_read
         cached_tokens = cache_read
     output_tokens = usage.get("output_tokens", "?")
+    # `usage` ne couvre que le modèle principal ; `modelUsage` liste CHAQUE
+    # modèle appelé par le CLI (le second pèse ~2 % du tour), et c'est sur lui
+    # que le coût publié est calculé : les jetons suivent la même base (#30).
+    per_model = [m for m in (result.get("modelUsage") or {}).values() if isinstance(m, dict)]
+    if per_model and all(isinstance(m.get("inputTokens"), int) and isinstance(m.get("outputTokens"), int) for m in per_model):
+        n = lambda m, k: m.get(k) if isinstance(m.get(k), int) else 0
+        cached_tokens = sum(n(m, "cacheReadInputTokens") for m in per_model)
+        input_tokens = sum(m["inputTokens"] + n(m, "cacheCreationInputTokens") for m in per_model) + cached_tokens
+        output_tokens = sum(m["outputTokens"] for m in per_model)
     total_tokens = usage.get("total_tokens", "?")
     if total_tokens == "?" and isinstance(input_tokens, int) and isinstance(output_tokens, int):
         total_tokens = input_tokens + output_tokens

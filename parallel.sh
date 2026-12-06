@@ -379,8 +379,10 @@ case "${1:-}" in
 esac
 
 # ── Lancement : N obligatoire, préflight, verrou ────────────────────────────
-N="${1:-}"
-CHECK_ONLY=0; [ "${2:-}" = --check ] && CHECK_ONLY=1
+N="${1:-}"; CHECK_ONLY=0
+# `--check` avant ou après N : `--check 2` était une erreur d'usage (#30).
+if [ "$N" = --check ]; then CHECK_ONLY=1; N="${2:-}"
+elif [ "${2:-}" = --check ]; then CHECK_ONLY=1; fi
 case "$N" in
   ''|*[!0-9]*) die "usage: ./$H/parallel.sh N [--check] | --status | --stop | --clean (N = number of workers)" ;;
 esac
@@ -702,7 +704,10 @@ integrate_task() {   # $1 = id — 0 intégré, 1 renvoyé en file/échec
   tick_task "$id"
   # Pas d'apostrophe dans un ${var:-…} entre guillemets : piège documenté en
   # tête de loop.sh (le parseur y ouvre une citation), payé ici aussi.
-  subject="$(git log -1 --format=%s "$br" -- 2>/dev/null | head -1)"
+  # Le dernier commit QUI TOUCHE AU CODE : le tout dernier est souvent le
+  # statut COMPLETE de l'ouvrier, qui nommait l'intégration à sa place (#30).
+  subject="$(git log -1 --format=%s "$base".."$br" -- . ":(exclude)$H" 2>/dev/null | head -1)"
+  [ -n "$subject" ] || subject="$(git log -1 --format=%s "$br" -- 2>/dev/null | head -1)"
   [ -n "$subject" ] || subject="branch work"
   git add -A >/dev/null 2>&1
   if ! git commit -q -m "$COMMIT_PREFIX: integrate [$id] — suite green$( [ -n "$COLLECT_CMD" ] && printf ', %s test(s)' "$n" ) ($subject)" >/dev/null 2>&1; then

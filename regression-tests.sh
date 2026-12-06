@@ -349,6 +349,7 @@ ARGS
   x=""
   grep -q 'most EXPENSIVE' "$d.solo"     || x="$x solo-sans-cout"
   grep -q 'blind spots' "$d.solo"  || x="$x solo-sans-angles-morts"
+  grep -q 'REVIEW_PROVIDER not used' "$d.solo" || x="$x solo-reglage-ignore-en-silence"   # #30
   grep -q 'most EXPENSIVE' "$d.croise"   || x="$x croise-sans-cout"
   grep -q 'blind spots' "$d.croise" && x="$x croise-angles-morts-hors-sujet"
   grep -q 'most EXPENSIVE' "$d.regle"    && x="$x crie-alors-que-regle"
@@ -717,6 +718,9 @@ if [ "$FILTER" = "" ] || case "regressions-2.5" in *"$FILTER"*) true ;; *) false
   grep -q 'declare it on the task line' "$d.out" || x="$x procedure-muette"
   ENV="AUDIT=1" MT=1 run_loop "$d" "nothing"; got=$?
   { [ "$got" -eq 3 ] && grep -q 'DROPPED since the last verified session' "$d.out"; } || x="$x relance-rearme-en-silence($got)"
+  # `--check` dit la même chose que le lancement, au lieu de passer (#30).
+  ( cd "$d" && env AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 bash ./harness/loop.sh --check > "$d.check" 2>&1 ); got=$?
+  { [ "$got" -eq 3 ] && grep -q 'DROPPED since the last verified session' "$d.check"; } || x="$x check-passe($got)"
   ( cd "$d" && ls tests | grep -c '^test_.*\.sh$' > harness/logs/tests.count )
   ENV="AUDIT=1" MT=1 run_loop "$d" "nothing"; got=$?
   grep -q 'review OWED' "$d.out" || x="$x examen-du-non-rejoue"

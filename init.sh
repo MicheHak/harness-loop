@@ -705,6 +705,8 @@ AGENT_BIN="\${AGENT_BIN:-claude}"
 AGENT_PROVIDER="\${AGENT_PROVIDER:-auto}"
 # Topologie de collaboration. \`solo\` reste compatible avec une machine qui n'a
 # qu'un CLI ; les commandes interactives lancent explicitement cross-review.
+# REVIEW_PROVIDER ne sert qu'hors solo : en solo, le fournisseur principal
+# s'examine lui-même.
 COLLAB_MODE="\${COLLAB_MODE:-solo}"
 REVIEW_PROVIDER="\${REVIEW_PROVIDER:-other}"
 CLAUDE_BIN="\${CLAUDE_BIN:-claude}"

@@ -1569,6 +1569,25 @@ seal_check() {
 # après : l'objectif est scellé) ; un lancement normal ne touche pas l'arbre et
 # se contente de le dire. Commité seulement si SPEC.md était propre : la boucle
 # ne commite jamais un fichier que l'humain avait en chantier.
+# Le compte ne baisse jamais — ENTRE deux sessions non plus. Relancer après un
+# code 3 réarmait le garde-fou sur le compte réduit, sans un mot. Le dernier
+# compte vérifié est gardé (logs/tests.count) ; une baisse au démarrage
+# s'accepte EXPLICITEMENT, en réécrivant ce fichier. Définie AVANT le `case` des
+# options : `--check` la joue aussi — il passait là où le lancement mourait en
+# code 3 (#30). Lit TESTS, et peut le relever.
+tests_drop_guard() {
+  local tests_prev n2
+  [ -n "$COLLECT_CMD" ] && [ -s "$H/logs/tests.count" ] || return 0
+  tests_prev="$(head -1 "$H/logs/tests.count" | tr -d '\r\n\t ')"
+  case "$tests_prev:$TESTS" in *[!0-9:]*|:*|*:) return 0 ;; esac
+  [ "$TESTS" -lt "$tests_prev" ] || return 0
+  # Même précaution qu'en cours de tour : une découverte tronquée sous charge
+  # ne doit pas arrêter une session, un second comptage tranche.
+  if n2="$(test_count)" && [ "$n2" -gt "$TESTS" ]; then TESTS="$n2"; fi
+  [ "$TESTS" -lt "$tests_prev" ] && die "the test count DROPPED since the last verified session ($tests_prev → $TESTS). Intended (deletion prescribed by a task)? accept it explicitly: \"echo $TESTS > $H/logs/tests.count\", then restart. Otherwise restore the tests" 3
+  return 0
+}
+
 seal_ntests() {   # $1 = compte mesuré
   local ph='à mesurer ([^)]*--check[^)]*)' st
   [ -f "$H/SPEC.md" ] || return 0
@@ -2234,7 +2253,7 @@ preflight() {
       bounded_run "$PREFLIGHT_TIMEOUT" "$REVIEW_AGENT_BIN_RESOLVED" exec --help >/dev/null 2>&1 || \
         die "$REVIEW_AGENT_BIN_RESOLVED does not provide \"exec\": incompatible Codex reviewer CLI"
     fi
-    say "  collaboration: $COLLAB_MODE · main=$PROVIDER · reviewer=$REVIEW_PROVIDER_RESOLVED"
+    say "  collaboration: $COLLAB_MODE · main=$PROVIDER · reviewer=$REVIEW_PROVIDER_RESOLVED$( [ "$COLLAB_MODE" = solo ] && printf " (solo: REVIEW_PROVIDER not used)")"
     provider_args "$REVIEW_PROVIDER_RESOLVED" audit || die "invalid reviewer arguments"
     provider_preflight "$REVIEW_PROVIDER_RESOLVED" "$REVIEW_AGENT_BIN_RESOLVED" audit
   fi
@@ -2345,6 +2364,7 @@ preflight() {
     say "    a runner may execute more of them (parameterised cases). Only the STABILITY of this count"
     say "    matters: it is the starting point of the \"the count never decreases\" guardrail."
     seal_ntests "$tc"
+    [ "${CHECK_ONLY:-0}" -eq 1 ] && { TESTS="$tc"; tests_drop_guard; }
   fi
   # Comme pour COLLECT_CMD : un capteur coupé doit se dire au démarrage.
   [ "$CONTEXT_BUDGET" -gt 0 ] 2>/dev/null \
@@ -2655,28 +2675,12 @@ tests_allowance_for() {   # $1 = identifiant de tâche → N déclaré, ou rien
   printf '%s\n' "$TESTS_DECL_START" | awk -v id="$1" '$1 == id {print $2; exit}'
 }
 tests_allow_task=""; tests_allow_left=0
-# Le compte ne baisse jamais — ENTRE deux sessions non plus. Relancer après un
-# code 3 réarmait le garde-fou sur le compte réduit, sans un mot : la même
-# sortie pour une triche que pour une suppression voulue. Le dernier compte
-# vérifié est gardé (logs/tests.count) ; une baisse au démarrage s'accepte
-# EXPLICITEMENT, en réécrivant ce fichier.
+# Le dernier compte vérifié, relu au démarrage par tests_drop_guard.
 tests_record() {
   [ -n "$COLLECT_CMD" ] && [ -d "$H/logs" ] && printf '%s\n' "$TESTS" > "$H/logs/tests.count"
   return 0
 }
-if [ -n "$COLLECT_CMD" ] && [ -s "$H/logs/tests.count" ]; then
-  tests_prev="$(head -1 "$H/logs/tests.count" | tr -d '\r\n\t ')"
-  case "$tests_prev:$TESTS" in
-    *[!0-9:]*|:*|*:) ;;
-    *)
-      if [ "$TESTS" -lt "$tests_prev" ]; then
-        # Même précaution qu'en cours de tour : une découverte tronquée sous
-        # charge ne doit pas arrêter une session, un second comptage tranche.
-        if n2="$(test_count)" && [ "$n2" -gt "$TESTS" ]; then TESTS="$n2"; fi
-        [ "$TESTS" -lt "$tests_prev" ] && die "the test count DROPPED since the last verified session ($tests_prev → $TESTS). Intended (deletion prescribed by a task)? accept it explicitly: \"echo $TESTS > $H/logs/tests.count\", then restart. Otherwise restore the tests" 3
-      fi ;;
-  esac
-fi
+tests_drop_guard
 tests_record
 seal_check
 START_SHA="$(head_sha)"

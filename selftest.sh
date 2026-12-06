@@ -700,6 +700,19 @@ expect "plafond-de-jetons-codex" 13 "costly" "token cap reached"
 # mordait pas au premier tour (#27).
 ENV="MAX_TOKENS=950" MT=1 \
 expect "plafond-de-jetons-claude-cache" 13 "costly" "token cap reached"
+# `modelUsage` compte aussi le second modèle du CLI, que `usage` oublie ; le coût
+# l'inclut déjà, les jetons doivent suivre la même base (#30). 10+100+200 et 5
+# pour le principal, 40 et 3 pour le second : 358, pas 315.
+if [ "$FILTER" = "" ] || case "jetons-modelusage" in *"$FILTER"*) true ;; *) false ;; esac; then
+  mu="$ROOT/modelusage.jsonl"
+  printf '%s\n' '{"type":"result","subtype":"success","usage":{"input_tokens":10,"cache_creation_input_tokens":100,"cache_read_input_tokens":200,"output_tokens":5},"modelUsage":{"principal":{"inputTokens":10,"outputTokens":5,"cacheReadInputTokens":200,"cacheCreationInputTokens":100},"second":{"inputTokens":40,"outputTokens":3}}}' > "$mu"
+  mu_py=python3; command -v python3 >/dev/null 2>&1 && python3 -c '' 2>/dev/null || mu_py=python
+  mu_line="$("$mu_py" "$HERE/digest.py" "$mu" 2>&1 | grep '^HARNESS_RESULT')"
+  case "$mu_line" in
+    *"cached_tokens=200 output_tokens=8 total_tokens=358"*) ok "jetons-modelusage (le second modèle du CLI est compté)" ;;
+    *) ko "jetons-modelusage : $mu_line" ;;
+  esac
+fi
 ENV="MAX_TOKENS=500 FAKE_OMIT_USAGE=1" \
 expect "plafond-de-jetons-indisponible" 13 "costly" "(no|any) token measurement"
 ENV="MAX_WALL_MINUTES=0.0001" \
