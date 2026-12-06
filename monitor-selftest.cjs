@@ -363,6 +363,20 @@ for (const [nom, txt, wantOk, wantN] of v){
   chk('verdict ' + nom, r && r.ok === wantOk && r.label.includes(wantN), r);
 }
 chk('verdict go FAIL', (T.sniffVerdict('--- FAIL: TestTruc (0.00s)')||{}).ok === false, T.sniffVerdict('--- FAIL: TestTruc'));
+// Une durée suivie de l'avertissement CRLF de git n'est pas « 1384 warning(s) » (#30).
+chk('verdict : pas d\'avertissements fantômes à cheval sur deux lignes',
+    T.sniffVerdict('duration_ms 764.1384\nwarning: in the working copy of x.md, LF will be replaced by CRLF') === null,
+    T.sniffVerdict('duration_ms 764.1384\nwarning: in the working copy of x.md, LF will be replaced by CRLF'));
+chk('verdict : « 3 warnings » toujours lu', (T.sniffVerdict('Build succeeded.\n    3 Warning(s)')||{}).label === '3 warning(s)', T.sniffVerdict('    3 Warning(s)'));
+
+// Le bruit MCP de l'opérateur ne masque pas la cause d'un échec (#30).
+const rmcp = '2026-12-05T20:15:33Z ERROR rmcp::transport::worker: worker quit with fatal: Transport channel closed';
+chk('stderr : échec, l\'erreur réelle passe devant le bruit MCP',
+    T.stderrNotice(rmcp + '\n' + rmcp + '\nError: model not found', null, 1).text === 'Error: model not found', null);
+chk('stderr : échec sans autre ligne, le bruit MCP est nommé',
+    /2 MCP server error/.test(T.stderrNotice(rmcp + '\n' + rmcp, null, 1).text), T.stderrNotice(rmcp + '\n' + rmcp, null, 1).text);
+chk('stderr : bruit MCP seul, informatif', T.stderrNotice(rmcp, {is_error:false}).kind === 'info', null);
+chk('garde-fous : un examen indisponible n\'est pas « ok »', SIGA.guards.length === 1, SIGA.guards);
 
 // Le CLI émet un `rate_limit_event` à chaque tour pour rapporter l'état de la
 // fenêtre de quota — `status: allowed` = rien n'est bridé. Le compter quand
@@ -548,12 +562,14 @@ async function networkChecks(){
   context.fetch = async () => { requests++; return response(200, 'nouveau'); };
   chk('HTTP : fichier apparu relu après backoff', await conditionalGet('optional-test', true) === 'nouveau' && requests === 2, requests);
   let stream = JSON.stringify(commandStart) + '\n';
-  let rangeEnd = false;
+  let rangeEnd = false, streamReads = 0;
+  // Comme le moteur : le code de sortie n'existe qu'une fois l'appel terminé.
   context.fetch = async (path, options={}) => {
     if (path === 'logs/') return response(200, 'turn-1-0909-1200.jsonl');
     if (options.method === 'HEAD') return response(200, '', {'Last-Modified':'Wed, 09 Sep 2026 12:00:00 GMT'});
     if (path.endsWith('.err')) return response(200, snapshot);
-    if (path.endsWith('.exit-code')) return response(200, '0');
+    if (path.endsWith('.exit-code')) return stream.includes('turn.completed') ? response(200, '0') : response(404, '');
+    streamReads++;
     return rangeEnd ? response(416, '', {'Content-Range':`bytes */${new TextEncoder().encode(stream).length}`}) : response(200, stream);
   };
   S.base = null;
@@ -567,6 +583,14 @@ async function networkChecks(){
   rangeEnd = true;
   await pollLive();
   chk('HTTP 416 en fin de fichier : timeline conservée', S.live.length === 2, S.live);
+  // Appel fini et lu jusqu'au bout : on cesse de relire son flux, qui ne
+  // rendait plus que des 416 toutes les 3 s dans la console (#30).
+  delete S.missing['logs/turn-1-0909-1200.exit-code'];
+  await pollLive();   // découvre le code de sortie
+  await pollLive();   // dernière lecture, appel fini
+  const before = streamReads;
+  await pollLive();
+  chk('HTTP : appel terminé, son flux n\'est plus relu', S.liveExitCode === 0 && streamReads === before, streamReads - before);
 }
 networkChecks().then(() => {
   console.log(ko ? `\n▶ ${ko} échec(s)` : '\n▶ tout vert');

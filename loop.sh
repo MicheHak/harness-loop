@@ -853,7 +853,10 @@ account_tokens() {   # $1 = code de sortie, $2 = ligne HARNESS_RESULT, $3 = rôl
 account_cost() {   # $1 = ligne HARNESS_RESULT, $2 = rôle
   CALL_COST="$(printf '%s' "$1" | sed -n 's/.*cost_usd=\([0-9][0-9.]*\).*/\1/p')"
   if [ -n "$CALL_COST" ]; then
-    SPENT="$(awk -v a="$SPENT" -v b="$CALL_COST" 'BEGIN{printf "%.2f", a+b}')"
+    # Le cumul garde ses décimales ; seul l'affichage arrondit. Arrondir à
+    # chaque appel faisait dériver le total (0,41 $ contre 0,42 $ au monitor, #30).
+    SPENT_RAW="$(awk -v a="${SPENT_RAW:-0}" -v b="$CALL_COST" 'BEGIN{printf "%.6f", a+b}')"
+    SPENT="$(awk -v a="$SPENT_RAW" 'BEGIN{printf "%.2f", a}')"
     return 0
   fi
   COST_UNPRICED=$((COST_UNPRICED + 1))
@@ -2677,7 +2680,7 @@ fi
 tests_record
 seal_check
 START_SHA="$(head_sha)"
-stall=0; fails=0; turn=0; dirty_red=0; suite_red=0; SPENT="0.00"; TESTS_BEFORE="$TESTS"
+stall=0; fails=0; turn=0; dirty_red=0; suite_red=0; SPENT="0.00"; SPENT_RAW=0; TESTS_BEFORE="$TESTS"
 BUDGET_STOP=0; BUDGET_REASON=""; TOKENS_MISSING=0; TOKENS_UNMEASURED=0; COST_UNPRICED=0
 rescue_streak=0; rescue_task=""; infra_streak=0; infra_previous=""; WALL_STOP=0
 # L'assèchement en cours : quelle tâche est examinée, combien d'examens elle a

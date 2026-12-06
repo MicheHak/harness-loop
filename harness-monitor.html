@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<link rel="icon" href="data:,">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>harness · monitor</title>
 
@@ -656,23 +657,28 @@ async function pollLive(){
 
   // Changement de tour : on repart de zéro et on relit l'heure de début.
   if (base !== S.base){
-    S.base = base; S.offset = 0; S.tail = ''; S.live = []; S.err = ''; S.liveExitCode = null;
+    S.base = base; S.offset = 0; S.tail = ''; S.live = []; S.err = ''; S.liveExitCode = null; S.liveDone = false;
     S.decoder = new TextDecoder();
     S.turnStart = await headMtime(CONFIG.logsDir + base + '.prompt.md');
     S.lastLineAt = Date.now();
   }
 
+  // Un appel fini (code de sortie écrit APRÈS son flux) a été lu jusqu'au bout :
+  // le relire toutes les 3 s ne rendait que des 416 dans la console (#30).
+  if (S.liveDone) return false;
+  const doneBefore = S.liveExitCode != null;
   const url = CONFIG.logsDir + base + '.jsonl';
   const r = await fetch(url, {
     headers: S.offset ? {'Range': `bytes=${S.offset}-`} : {},
     cache: 'no-store'
   });
+  if (doneBefore) S.liveDone = true;
 
   // stderr contient aussi des avertissements non fatals. Le rendu les classe
   // séparément ; conserver le texte brut pour le diagnostic.
   try {
-    const e = await fetch(CONFIG.logsDir + base + '.err', {cache: 'no-store'});
-    S.err = e.ok ? (await e.text()).trim() : '';
+    const e = await conditionalGet(CONFIG.logsDir + base + '.err', true);
+    if (e != null) S.err = e.trim();
   } catch { S.err = ''; }
   const exitCode = await conditionalGet(CONFIG.logsDir + base + '.exit-code', true).catch(() => null);
   if (exitCode != null) S.liveExitCode = /^\d+\s*$/.test(exitCode) ? +exitCode : null;
@@ -1198,7 +1204,10 @@ function loopSignals(rows){
     if (/^✔ REVIEW/.test(m)) S.audits++;
     if (/^⚠ REVIEW of .*: \d+ fix\(es\) — review /.test(m)) { S.audits++; S.auditFixes++; }
     if (/^⚠ REVIEW of .* ABANDONED after /.test(m)) S.auditGiveUp++;
-    if (/^⚠ (review unavailable for this turn|verdict "RETOUCHES 0" refused .*→ review unavailable$|review: \d+ fix\(es\) announced but unreadable report → review unavailable)/.test(m)) S.auditDown++;
+    if (/^⚠ (review unavailable for this turn|verdict "RETOUCHES 0" refused .*→ review unavailable$|review: \d+ fix\(es\) announced but unreadable report → review unavailable)/.test(m)){
+      // Un tour non examiné n'est pas un garde-fou « ok » (#30).
+      if (++S.auditDown === 1) S.guards.push({k:'warn', t:"Some turns went through <b>without review</b>: the reviewer returned no usable verdict."});
+    }
     if (/^⚠ review DISABLED/.test(m)) S.auditOff = true;
 
     if (/^✔ rescue committed:/.test(m)) S.rescues++;
@@ -1302,7 +1311,9 @@ const VERDICTS = [
    pick: m => ({label: m[1]+' tests, '+(+m[2]+ +m[3])+' ko', ok: m[2] === '0' && m[3] === '0'})},
   // générique, en dernier : « 12/12 tests »
   {re: /(\d+)\s*\/\s*(\d+)\s*(?:tests?|réussis?)/i,      pick: m => ({label: m[1]+'/'+m[2]+' tests', ok: m[1] === m[2]})},
-  {re: /(\d+)\s+(?:avertissement|warning)/i,             pick: m => ({label: m[1]+' warning(s)', ok: m[1] === '0'})},
+  // Sur UNE ligne, et un nombre entier : « 764.1384⏎warning: » (une durée,
+  // puis l'avertissement CRLF de git) affichait « 1384 warning(s) » (#30).
+  {re: /(?:^|[^\d.])(\d+)[ \t]+(?:avertissement|warning)/im, pick: m => ({label: m[1]+' warning(s)', ok: m[1] === '0'})},
 ];
 function sniffVerdict(text){
   if (!text || text.length > 200000) return null;
@@ -1310,10 +1321,21 @@ function sniffVerdict(text){
   return null;
 }
 
+/* Les serveurs MCP de l'opérateur qui échouent au démarrage remplissent le
+   stderr (Codex : une ligne `rmcp::` par serveur) sans rien dire du tour : le
+   diagnostic d'échec montrait ce bruit à la place de l'erreur (#30). */
+const MCP_NOISE = /\brmcp::|\bmcp_client\b/;
 function stderrNotice(raw, result, exitCode = null){
-  const lines = raw.replace(/\u001b\[[0-9;]*m/g, '').split(/\r?\n/).filter(s => s.trim());
+  const all = raw.replace(/\u001b\[[0-9;]*m/g, '').split(/\r?\n/).filter(s => s.trim());
+  const lines = all.filter(s => !MCP_NOISE.test(s));
+  const noise = all.length - lines.length;
   const failed = (exitCode != null && exitCode !== 0) || (result && result.is_error);
-  if (failed) return {kind:'err', category:'failure', text:lines.join('\n') || `exit code: ${exitCode == null ? 'terminal event in error' : exitCode}`, label:'Turn failed — diagnostic'};
+  if (failed) return {kind:'err', category:'failure',
+    text: lines.join('\n') || `exit code: ${exitCode == null ? 'terminal event in error' : exitCode}`
+          + (noise ? ` (stderr holds only ${noise} MCP server error(s) from the operator's setup)` : ''),
+    label:'Turn failed — diagnostic'};
+  if (!lines.length && noise) return {kind:'info', category:'mcp_noise', text:all.join('\n'),
+    label:`${noise} MCP server error(s) from the operator's setup — not this turn's`};
   if (!result && exitCode === 0) return {kind:'warn', category:'missing_result', text:lines.join('\n'), label:'CLI ended without a final JSON event — result not confirmed'};
   if (!lines.length) return null;
   // Seul cet avertissement précis est purement informatif. Les autres
@@ -2005,7 +2027,8 @@ function render(){
     const bits = [`${doneTasks}/${allTasks.length} tasks`];
     if (SIG.tests != null) bits.push(`${SIG.tests} tests`);
     if (SIG.spent != null) bits.push(`${SIG.spent} $ this session`);
-    $('veil-card').className = 'veil-card' + (certifiedDone ? '' : (lastKo ? ' warn' : ''));
+    if (SIG.auditDown) bits.push(`${SIG.auditDown} turn(s) NOT reviewed`);
+    $('veil-card').className = 'veil-card' + (certifiedDone && !SIG.auditDown ? '' : (lastKo || SIG.auditDown ? ' warn' : ''));
     $('veil-title').textContent = certifiedDone ? 'DONE' : HEALTH.interrupted ? 'RUN INTERRUPTED' : R.state === 'failed' ? 'FAILED' : 'SESSION ENDED';
     $('veil-sub').textContent =
       (certifiedDone ? 'Campaign finished, claim verified by the loop. '

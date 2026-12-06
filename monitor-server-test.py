@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests locaux, sans accès fournisseur ni dépendance externe."""
 import json
+import os
 from pathlib import Path
 import queue
 import subprocess
@@ -85,6 +86,11 @@ class MonitorServerTest(unittest.TestCase):
                     process.terminate()
                     _, errors = process.communicate(timeout=10)
                     self.assertEqual(errors, "")
+                # Arrêté proprement, le serveur ne laisse pas de port mort derrière
+                # lui (#30). Windows : terminate() est un TerminateProcess, sans signal.
+                if os.name != "nt":
+                    for project in projects:
+                        self.assertFalse((project / "logs/monitor.state").exists())
 
     def test_foreign_host_and_escaping_link_are_refused(self):
         script = str(Path(__file__).with_name("monitor-server.py"))
