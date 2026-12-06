@@ -752,7 +752,7 @@ nft add rule inet harness_egress out meta skuid <uid> counter reject
 ### Ce qui n'est QUE dit à l'agent
 
 - Docker en mode `agent` : la liste des commandes permises (`docker compose
-  build|up|down|ps|logs|exec|run`, `docker build`, `docker run --rm` sur les
+  build|up|down|ps|logs|exec|run|version|config`, `docker build`, `docker run --rm` sur les
   images de `DOCKER_IMAGES`), et les interdits autres que `push`, `login` et
   `system prune` : `--privileged`, un montage hors du dépôt, la suppression de
   conteneurs, d'images ou de volumes d'autres projets.

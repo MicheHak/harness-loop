@@ -2124,6 +2124,7 @@ EOF
     done
     grep -qxF -- 'Bash(docker:*)' "$d/harness/logs/.fake-argv" 2>/dev/null && x="$x docker-entier-refuse"
     grep -q 'docker run --rm` pour les images `alpine`, `caddy:2`.' "$(cap_prompt "$d" 1)" 2>/dev/null || x="$x consigne"
+    grep -qF '`run`, `version`, `config`)' "$(cap_prompt "$d" 1)" 2>/dev/null || x="$x consigne-sans-version-config"
     d2="$(cap_setup capacites-docker-argv-harness <<'EOF'
 DOCKER_MODE="harness"
 EOF

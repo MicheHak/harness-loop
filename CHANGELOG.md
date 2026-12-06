@@ -33,7 +33,8 @@ installed the harness months ago can tell which engine it runs.
     `DOCKER_ALLOW_NON_VM`: Docker requires a machine detected as a virtual
     machine unless a human sets `DOCKER_ALLOW_NON_VM=1`; `harness` refuses the
     agent's `docker` commands, `agent` refuses `docker push`, `docker login`
-    and `docker system prune`.
+    and `docker system prune`, and lists the commands the agent may run,
+    `docker compose version` and `config` included.
   - `PAID_API_TASKS`, `PAID_API_SCRIPTS`, `PAID_API_MAX_TOKENS`: the loop
     re-executes itself without `ANTHROPIC_API_KEY` and hands it, as
     `HARNESS_ANTHROPIC_API_KEY`, only to the agent of the listed tasks. A key

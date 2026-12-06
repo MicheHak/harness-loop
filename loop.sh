@@ -2235,7 +2235,7 @@ capabilities_block() {
   case "$DOCKER_MODE" in
     agent)
       echo "- **Docker** — autorisé, uniquement dans le dépôt du projet : \`docker compose\` (\`build\`, \`up\`,"
-      echo "  \`down\`, \`ps\`, \`logs\`, \`exec\`, \`run\`), \`docker build\`$([ -z "$DOCKER_IMAGES" ] || printf ', et `docker run --rm` pour les images %s' "$(code_list $DOCKER_IMAGES)")."
+      echo "  \`down\`, \`ps\`, \`logs\`, \`exec\`, \`run\`, \`version\`, \`config\`), \`docker build\`$([ -z "$DOCKER_IMAGES" ] || printf ', et `docker run --rm` pour les images %s' "$(code_list $DOCKER_IMAGES)")."
       echo "  Interdits : \`--privileged\`, tout montage d'un chemin hors du dépôt, \`docker system prune\`, la"
       echo "  suppression de conteneurs, d'images ou de volumes qui n'appartiennent pas au projet,"
       echo "  \`docker push\`, \`docker login\`." ;;
