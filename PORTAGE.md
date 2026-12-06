@@ -35,7 +35,7 @@ campagne en cours, sans confirmation possible ensuite.
 cd <racine du dépôt d'accueil>
 [ -f harness/project.sh ] && bash -c '. harness/project.sh; echo "PROJECT_NAME=$PROJECT_NAME"'
 basename "$PWD"
-wc -l < harness/logs/turns.tsv 2>/dev/null || echo "0 (pas de tours joués)"
+cat harness/logs/turns.tsv 2>/dev/null | wc -l   # 0 : aucun tour joué
 ```
 
 Arrête et rends la main à l'humain si **l'une** de ces conditions est vraie :
@@ -76,18 +76,21 @@ vrai problème est que rien de ce dossier n'appartient à ce dépôt.
 cd <racine du dépôt d'accueil>
 rm -f  harness/SPEC.md harness/TODO.md harness/PROGRESS.md harness/DECISIONS.md \
        harness/BUGS.md harness/CLAUDE.md harness/prompt.md harness/project.sh \
-       harness/status.txt harness/LESSONS.md
+       harness/status.txt harness/LESSONS.md harness/.project-id
 rm -rf harness/logs
-ls harness/
+ls -A harness/
 ```
 
-**Preuve à donner** : la sortie de `ls harness/`. Il doit rester exactement le
+**Preuve à donner** : la sortie de `ls -A harness/`. Il doit rester exactement le
 moteur — la liste `ENGINE_FILES` d'`init.sh` — `loop.sh`, `parallel.sh`,
 `digest.py`, `init.sh`, `lint.sh`, `fake-agent.sh`, `selftest.sh`,
 `regression-tests.sh`, `monitor-selftest.cjs`, `monitor-server.py`,
 `monitor-server-test.py`, `harness-monitor.html`, `README.md`, `MANUAL.md`,
-`PORTAGE.md`, `LICENSE`, `VERSION`, `.gitattributes` — et les dossiers
-`templates/`, `ci/` et `assets/` — et rien d'autre.
+`PORTAGE.md`, `CHANGELOG.md`, `SECURITY.md`, `LICENSE`, `VERSION`,
+`.gitattributes` — les dossiers `templates/`, `ci/` et `assets/`, et
+`ENGINE.manifest` si le dossier vient d'un `--export` — et rien d'autre.
+`.project-id` est l'identité du projet d'ORIGINE : `init.sh` en pose une
+neuve à l'étape suivante.
 
 > `LESSONS.md` est l'historique des leçons du moteur, propre à son installation
 > d'origine. Facultatif au portage : le supprimer ne perd rien d'exécutable.

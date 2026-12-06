@@ -7,7 +7,7 @@
 ![bash](https://img.shields.io/badge/bash-3.2%2B-4EAA25)
 ![license](https://img.shields.io/badge/license-MIT-lightgrey)
 
-<p align="center"><img src="docs/process-map.svg" alt="Process map: the agent does one task; the loop verifies the frozen objective, the test suite, the test count and the task list, commits, has an independent agent review the commit, and either starts the next turn or stops with an exit code." width="900"></p>
+<p align="center"><img src="https://github.com/MicheHak/harness-loop/blob/main/docs/process-map.svg?raw=true" alt="Process map: the agent does one task; the loop verifies the frozen objective, the test suite, the test count and the task list, commits, has an independent agent review the commit, and either starts the next turn or stops with an exit code." width="900"></p>
 
 ## Why a while-loop is not enough
 
@@ -120,7 +120,7 @@ The full table, with codes 8, 15 and 16, is in [`MANUAL.md`](MANUAL.md).
 
 `python3 harness/monitor-server.py` serves a local dashboard (127.0.0.1 only, no external resources): turns, cost and tokens, the test suite as the loop sees it, the review queue, and what the agent is doing right now.
 
-<p align="center"><img src="docs/monitor.png" alt="The harness monitor at the end of the demo campaign: 3 of 3 tasks, suite green as verified by the loop, guardrails ok." width="900"></p>
+<p align="center"><img src="https://github.com/MicheHak/harness-loop/blob/main/docs/monitor.png?raw=true" alt="The harness monitor at the end of the demo campaign: 3 of 3 tasks, suite green as verified by the loop, guardrails ok." width="900"></p>
 
 ## Tested without spending a token
 
@@ -149,7 +149,7 @@ The full table, with codes 8, 15 and 16, is in [`MANUAL.md`](MANUAL.md).
 
 - [`MANUAL.md`](MANUAL.md) — the full reference (French): every setting, guarantee, exit code, the parallel mode, the monitor, and the engine's history.
 - [`PORTAGE.md`](PORTAGE.md) — porting walkthrough, written as a prompt for an agent (French).
-- [`CHANGELOG.md`](CHANGELOG.md) · [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md)
+- [`CHANGELOG.md`](CHANGELOG.md) · [`CONTRIBUTING.md`](https://github.com/MicheHak/harness-loop/blob/main/CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md)
 
 ## License
 

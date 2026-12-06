@@ -140,7 +140,7 @@ write_manifest() {   # $1 = destination, $2 = version exportée
 # plutôt qu'une exclusion : une exclusion oublie le fichier qu'on vient
 # d'ajouter et laisse fuir une campagne ; une inclusion ne livre au pire qu'un
 # kit incomplet, et `loop.sh` le dit à la première seconde.
-ENGINE_FILES="loop.sh parallel.sh digest.py init.sh lint.sh fake-agent.sh selftest.sh regression-tests.sh monitor-selftest.cjs monitor-server.py monitor-server-test.py harness-monitor.html README.md MANUAL.md PORTAGE.md LICENSE VERSION .gitattributes"
+ENGINE_FILES="loop.sh parallel.sh digest.py init.sh lint.sh fake-agent.sh selftest.sh regression-tests.sh monitor-selftest.cjs monitor-server.py monitor-server-test.py harness-monitor.html README.md MANUAL.md PORTAGE.md CHANGELOG.md SECURITY.md LICENSE VERSION .gitattributes"
 ENGINE_DIRS="templates ci assets"
 # Jamais exportés : ils appartiennent à la CAMPAGNE du projet d'origine. Un kit
 # qui les embarque fait échouer le préflight du projet d'accueil sur un fichier
@@ -881,6 +881,8 @@ fi
 # workers de test zombies qui verrouillent un fichier, serveur de dev resté
 # vivant sur le port de l'application. Vécu : trois arrêts injustifiés et un
 # COMPLETE légitime rejeté, uniquement à cause de ces deux causes.
+# Rien à nettoyer ici ? « project_preverify() { :; } » le dit en clair, et
+# fait taire l'avertissement du préflight.
 # project_preverify() {
 #   pkill -f "mon-runner-de-tests" 2>/dev/null
 #   true

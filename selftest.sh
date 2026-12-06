@@ -1574,7 +1574,7 @@ if [ "$FILTER" = "" ] || case "export" in *"$FILTER"*) true ;; *) false ;; esac;
   ( cd "$HERE/.." && bash "$HERE/init.sh" --export "$kit" >"$ROOT/kit.out" 2>&1 )
   manque=""; fuite=""
   for f in loop.sh digest.py init.sh lint.sh fake-agent.sh selftest.sh monitor-selftest.cjs \
-           harness-monitor.html README.md MANUAL.md PORTAGE.md LICENSE VERSION; do
+           harness-monitor.html README.md MANUAL.md PORTAGE.md CHANGELOG.md SECURITY.md LICENSE VERSION; do
     [ -f "$kit/$f" ] || manque="$manque $f"
   done
   [ -d "$kit/templates" ] || manque="$manque templates/"

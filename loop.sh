@@ -2406,7 +2406,7 @@ preflight() {
   # lanceur de tests d'un serveur d'analyse d'IDE, et un filtre trop large
   # ferait plus de dégâts que les zombies. Il prévient, il ne décide pas.
   if ! type project_preverify >/dev/null 2>&1; then
-    say "⚠ project_preverify not declared — test leftovers (zombie workers, dev servers) will not be cleaned before each verification: a known cause of FALSE REDS (see $H/project.sh)"
+    say "⚠ project_preverify not declared — test leftovers (zombie workers, dev servers) will not be cleaned before each verification: a known cause of FALSE REDS (see $H/project.sh; nothing to clean? declare project_preverify() { :; })"
   fi
   # Une tâche cochée sans vérification traverse les sessions sans un mot : le
   # marqueur est relu à CHAQUE démarrage, jusqu'à ce qu'un humain tranche.

@@ -876,6 +876,9 @@ Le sélecteur permet de consulter tout l'historique conservé dans
 
 ## Historique des versions
 
+Depuis 2.8.0, l'historique est tenu en anglais dans [`CHANGELOG.md`](CHANGELOG.md),
+livré avec le kit. Cette section garde les versions 1.0.0 à 2.7.1.
+
 ### 2.7.1 — arrêts fiables sous charge
 
 - **#36** : un signal reçu entre la prise du verrou et la pose des traps laissait
