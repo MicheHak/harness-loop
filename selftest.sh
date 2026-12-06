@@ -1973,8 +1973,10 @@ if [ "$FILTER" = "" ] || case "capacites" in *"$FILTER"*) true ;; *) false ;; es
     if [ -z "$2" ]; then ok "$1"; else ko "$1 :$2"; tail -4 "$3.out" 2>/dev/null | sed 's/^/      /'; fi
   }
   cap_check() {   # dépôt, PATH en tête, réglages d'environnement → code de --check
+    # Le faux agent, comme run_loop : sans lui, --check interroge le vrai CLI de la
+    # machine — vert sur un poste connecté, rouge en CI et sur une VM sans session.
     # shellcheck disable=SC2086
-    ( cd "$1" && { [ -z "$2" ] || PATH="$2:$PATH"; } && export PATH && env $3 bash ./harness/loop.sh --check > "$1.out" 2>&1 )
+    ( cd "$1" && { [ -z "$2" ] || PATH="$2:$PATH"; } && export PATH && env AGENT_BIN=./harness/fake-agent.sh $3 bash ./harness/loop.sh --check > "$1.out" 2>&1 )
   }
   # systemd-detect-virt fait foi quand il existe : deux faux, l'un sur une VM, l'autre non.
   mkdir -p "$ROOT/vm-oui" "$ROOT/vm-non"
