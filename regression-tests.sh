@@ -898,6 +898,12 @@ if [ "$FILTER" = "" ] || case "parallele" in *"$FILTER"*) true ;; *) false ;; es
   [ "$(grep -c 'fake agent' "$d/harness/PROGRESS.md")" -eq 3 ] || x="$x progress"
   [ "$(head -1 "$d/harness/logs/tests.count" 2>/dev/null)" = 5 ] || x="$x tests-count"
   [ -n "$(git -C "$d" status --porcelain)" ] && x="$x arbre-sale"
+  # L'intégration porte le sujet du travail, pas le statut de l'ouvrier (#30).
+  # Les journaux des ouvriers survivent, et la campagne a son total (#29).
+  [ -f "$d/harness/logs/parallel/logs/T1-r0/loop.log" ] || x="$x journaux-perdus"
+  [ "$(grep -c 'task=T[123] ' "$d/harness/logs/turns.tsv" 2>/dev/null)" -ge 3 ] || x="$x tours-absents-du-chef"
+  grep -q 'campaign total: [1-9][0-9]* turn(s) by the workers' "$d.par.out" || x="$x total-absent"
+  git -C "$d" log --first-parent --format=%s | grep 'integrate \[T' | grep >/dev/null -e 'campaign status' && x="$x sujet-statut"
   [ -z "$x" ] && ok "par-lot-vert (3 ouvriers, 3 merges vérifiés, COMPLETE, ménage fait)" \
               || { ko "par-lot-vert :$x"; tail -12 "$d.par.out"; }
 
@@ -996,6 +1002,44 @@ if [ "$FILTER" = "" ] || case "parallele" in *"$FILTER"*) true ;; *) false ;; es
   ( cd "$d" && bash ./harness/parallel.sh 1 --check > "$d.check.out" 2>&1 ); got=$?
   { [ "$got" -ne 0 ] && grep -q 'dirty' "$d.check.out"; } \
     && ok "par-arbre-sale (préflight refuse)" || ko "par-arbre-sale code=$got"
+  # `--check` accepté avant N aussi (#30) : on atteint le même préflight.
+  ( cd "$d" && bash ./harness/parallel.sh --check 1 > "$d.check2.out" 2>&1 ); got=$?
+  { [ "$got" -ne 0 ] && grep -q 'dirty' "$d.check2.out"; } \
+    && ok "par-check-avant-N (préflight atteint)" || ko "par-check-avant-N code=$got : $(head -1 "$d.check2.out")"
+
+  # ── Plafond de CAMPAGNE, pas d'ouvrier (#29) ──
+  # Une ligne de coût datée du futur compte pour CE lancement : le chef la voit
+  # sans qu'aucun ouvrier ait à tourner. 5 $ dépensés sur 50 : l'ouvrier part
+  # avec 45 $. Puis 3 $ de plafond : aucun ouvrier ne part, code 10.
+  d="$(setup par-plafond-campagne)"
+  par_todo "$d" '- [ ] **[T1]** [P] première'
+  mkdir -p "$d/harness/logs" && printf '*\n' > "$d/harness/logs/.gitignore"   # comme le pose le moteur
+  printf '2999-01-01 00:00:00\tT0\tessai1\t1s\trc=0\tsubtype=success cost_usd=5.00 total_tokens=10\n' >> "$d/harness/logs/turns.tsv"
+  ENV="MAX_COST=50" run_par "$d" 1 'commit-task complete'; got1=$?
+  par_todo "$d" '- [x] **[T1]** [P] première' '- [ ] **[T2]** [P] deuxième'
+  ENV="MAX_COST=3" run_par "$d" 1 'commit-task complete'; got2=$?
+  x=""
+  [ "$got1" -eq 0 ] || x="$x run1=$got1"
+  grep -q 'cost cap: 45.00 ' "$d"/harness/logs/parallel/worker-t1.out 2>/dev/null || x="$x reste-non-transmis"
+  [ "$got2" -eq 10 ] || x="$x run2=$got2"
+  grep -q 'campaign cost cap reached' "$d.par.out" || x="$x motif-absent"
+  grep -q '^- \[ \] \*\*\[T2\]' "$d/harness/TODO.md" || x="$x T2-lancee"
+  [ -z "$x" ] && ok "par-plafond-campagne (l'ouvrier part avec le reste, plus rien ne part au plafond)" \
+              || { ko "par-plafond-campagne :$x"; tail -6 "$d.par.out"; }
+
+  # ── Un identifiant repris par une campagne suivante repart (#29) ──
+  d="$(setup par-id-repris)"
+  par_todo "$d" '- [ ] **[T1]** [P] première'
+  run_par "$d" 1 'commit-task complete'; got1=$?
+  par_todo "$d" '- [ ] **[T1]** [P] nouvelle campagne, même identifiant'
+  run_par "$d" 1 'commit-task complete'; got2=$?
+  x=""
+  [ "$got1" -eq 0 ] || x="$x run1=$got1"
+  [ "$got2" -eq 0 ] || x="$x run2=$got2"
+  grep -q 'treated as a new task' "$d.par.out" || x="$x non-signale"
+  grep -q '^- \[x\] \*\*\[T1\]' "$d/harness/TODO.md" || x="$x T1-non-cochee"
+  [ -z "$x" ] && ok "par-id-repris (ancien « integrated » ignoré, la tâche est refaite)" \
+              || { ko "par-id-repris :$x"; tail -6 "$d.par.out"; }
 
   # ── VERIFY_RETRIES au chef, aligné sur verify_suite (#34) ──
   # Suite rouge chez le CHEF seulement (l'ouvrier n'a pas de logs/parallel), runs

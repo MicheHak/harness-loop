@@ -41,12 +41,17 @@
 # Settings (project.sh or environment):
 #   PARALLEL_MAX=4        machine safety cap on N
 #   WORKER_MAX_TURNS=12   turns at most per worker (one task + its review)
+#   MAX_COST, MAX_TOKENS, MAX_WALL_MINUTES   caps for the WHOLE campaign: no
+#                         worker starts once one is reached, and each new
+#                         worker gets what is left (workers already running
+#                         can still overshoot it together)
 #   PAR_REPLAY_MAX=1      retries of a task before stopping on a permanent failure
 #   PAR_POLL=5            seconds between two inspections of the workers
 #
 # Exit codes:
 #   0   campaign finished (COMPLETE verified), or nothing to do
 #   1   usage, preflight or configuration
+#   10 / 13 / 14   campaign cost / token / duration cap reached
 #   12  the integration branch changed under the coordinator
 #   17  blocking review marker inherited (see loop.sh)
 #   18  unconfirmed process stop inherited (see loop.sh)
@@ -200,6 +205,78 @@ running_ids() { local p id; for p in "$PDIR"/tasks/*; do
                 done; return 0; }
 running_count() { running_ids | grep -c . || true; }
 
+# Les journaux d'un ouvrier survivent à son worktree, et ses lignes rejoignent
+# turns.tsv et audit.tsv du chef : l'intégration les effaçait, et le monitor ne
+# voyait de la campagne ni tour, ni coût, ni examen (#29). Une fois par chantier :
+# la clé porte le rang du rejeu, et un dossier déjà gardé ne se recopie pas
+# (chef interrompu entre la copie et le ménage).
+keep_worker_logs() {   # $1 = id, $2 = worktree
+  local dst f r
+  [ -d "$2/$H/logs" ] || return 0
+  r="$(trec_get "$1" replays)"; dst="$PDIR/logs/$1-r${r:-0}"
+  [ -d "$dst" ] && return 0
+  mkdir -p "$PDIR/logs" && cp -R "$2/$H/logs" "$dst" 2>/dev/null \
+    || { say "⚠ [$1]: worker logs not kept ($2/$H/logs)"; return 0; }
+  for f in turns.tsv audit.tsv; do
+    [ -f "$dst/$f" ] && cat "$dst/$f" >> "$H/logs/$f"
+  done
+  return 0
+}
+
+# Ce que CE lancement a consommé : les lignes de turns.tsv écrites depuis son
+# départ, chez le chef (ouvriers intégrés) et chez les ouvriers en vol. Sortie :
+# « coût jetons appels-sans-prix tours ».
+campaign_usage() {
+  { cat "$H/logs/turns.tsv" 2>/dev/null
+    for id in $(running_ids); do cat "$(trec_get "$id" wt)/$H/logs/turns.tsv" 2>/dev/null; done
+  } | awk -F'\t' -v since="${PAR_STARTED_TS:-}" '
+    $1 < since { next }
+    $5 ~ /^rc=/ { turns++ }
+    { if (match($0, /cost_usd=[^ \t]*/)) { v = substr($0, RSTART+9, RLENGTH-9)
+        if (v ~ /^[0-9]/) cost += v; else unpriced++ }
+      if (match($0, /total_tokens=[0-9]+/)) tok += substr($0, RSTART+13, RLENGTH-13) }
+    END { printf "%.2f %d %d %d\n", cost, tok, unpriced, turns }'
+}
+
+campaign_totals() {
+  campaign_usage | awk '{ printf "%d turn(s) by the workers, %.2f $%s, %d tokens", $4, $1, ($3 ? " (+" $3 " unpriced call(s))" : ""), $2 }'
+}
+
+# MAX_COST, MAX_TOKENS et MAX_WALL_MINUTES sont des plafonds de CAMPAGNE : chaque
+# ouvrier partait avec le plafond entier, soit N fois le budget voulu (#29). Le
+# chef ne lance plus rien une fois un plafond atteint, et chaque nouvel ouvrier
+# part avec ce qui RESTE.
+# shortcut: des ouvriers déjà en vol peuvent ensemble dépasser ce reste, d'au
+# plus (N-1) fois lui ; un partage exact demanderait un compteur commun lu par
+# les ouvriers à chaque tour.
+campaign_budget() {   # → 0 et WORKER_CAPS, ou 1 et BUDGET_STOP/BUDGET_REASON
+  local usage spent tok left wl
+  WORKER_CAPS=""
+  usage="$(campaign_usage)"; spent="${usage%% *}"; tok="$(printf '%s' "$usage" | cut -d' ' -f2)"
+  if awk -v m="${MAX_COST:-0}" 'BEGIN{exit !(m+0>0)}'; then
+    left="$(awk -v m="$MAX_COST" -v s="$spent" 'BEGIN{printf "%.2f", m-s}')"
+    if awk -v l="$left" 'BEGIN{exit !(l<=0)}'; then
+      BUDGET_STOP=10; BUDGET_REASON="campaign cost cap reached: $spent \$ ≥ $MAX_COST \$ (MAX_COST, all workers together)"; return 1
+    fi
+    WORKER_CAPS="MAX_COST=$left"
+  fi
+  if awk -v m="${MAX_TOKENS:-0}" 'BEGIN{exit !(m+0>0)}'; then
+    left=$(( MAX_TOKENS - tok ))
+    if [ "$left" -le 0 ]; then
+      BUDGET_STOP=13; BUDGET_REASON="campaign token cap reached: $tok ≥ $MAX_TOKENS (MAX_TOKENS, all workers together)"; return 1
+    fi
+    WORKER_CAPS="$WORKER_CAPS MAX_TOKENS=$left"
+  fi
+  if awk -v m="${MAX_WALL_MINUTES:-0}" 'BEGIN{exit !(m+0>0)}'; then
+    wl="$(awk -v m="$MAX_WALL_MINUTES" -v e="$(( $(date +%s) - PAR_STARTED ))" 'BEGIN{printf "%.2f", m - e/60}')"
+    if awk -v l="$wl" 'BEGIN{exit !(l<=0)}'; then
+      BUDGET_STOP=14; BUDGET_REASON="campaign duration cap reached: $MAX_WALL_MINUTES min (MAX_WALL_MINUTES, all workers together)"; return 1
+    fi
+    WORKER_CAPS="$WORKER_CAPS MAX_WALL_MINUTES=$wl"
+  fi
+  return 0
+}
+
 # ── Vérification d'intégration : le miroir de tests_pass (loop.sh) ──────────
 # Même contrat : crochets du projet d'abord (STOP_APP, project_preverify), le
 # shell de la suite ATTESTE lui-même sa fin (issue #25, via verify_script
@@ -290,7 +367,7 @@ case "${1:-}" in
         [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && die "the worker of [$id] (pid $pid) is still alive — stop it before --clean"
         [ -n "$wt" ] && [ -f "$wt/$H/logs/stop-unconfirmed" ] \
           && die "the worktree of [$id] carries an UNCONFIRMED stop ($wt/$H/logs/stop-unconfirmed): check that its PIDs are dead, remove the marker, then --clean"
-        [ -n "$wt" ] && [ -d "$wt" ] && git worktree remove --force "$wt" >/dev/null 2>&1
+        [ -n "$wt" ] && [ -d "$wt" ] && { keep_worker_logs "$id" "$wt"; git worktree remove --force "$wt" >/dev/null 2>&1; }
         [ -n "$br" ] && git branch -D "$br" >/dev/null 2>&1
         rm -f "$p"
       done
@@ -364,6 +441,8 @@ mkdir -p "$PDIR/tasks"
 printf '*\n' > "$H/logs/.gitignore" 2>/dev/null
 rm -f "$PDIR/stop"
 
+PAR_STARTED="$(date +%s)"; PAR_STARTED_TS="$(date '+%Y-%m-%d %H:%M:%S')"
+BUDGET_STOP=0; BUDGET_REASON=""; WORKER_CAPS=""
 STOPPING=0
 on_exit() { rm -rf "$H/.lock" 2>/dev/null; }
 on_signal() {
@@ -399,7 +478,8 @@ launch_worker() {   # $1 = id, $2 = worktree, $3 = slug — lance loop.sh et enr
   # plafond de tours est le sien. Sa sortie vit HORS de son dépôt : dedans,
   # elle salirait l'arbre à chaque tour (piège documenté au banc).
   (
-    cd "$2" && env MAX_TURNS="$WORKER_MAX_TURNS" bash "./$H/loop.sh" \
+    # shellcheck disable=SC2086 — WORKER_CAPS : des paires clé=valeur sans espace
+    cd "$2" && env MAX_TURNS="$WORKER_MAX_TURNS" $WORKER_CAPS bash "./$H/loop.sh" \
       > "$PDIR/worker-$3.out" 2>&1
     printf '%s\n' "$?" > "$PDIR/worker-$3.rc"
   ) &
@@ -471,7 +551,9 @@ spawn_task() {   # $1 = id — chantier neuf, ou RELANCE d'un worktree interromp
     printf '# TODO — chantier parallèle « %s » (campagne « %s », dispatch par parallel.sh)\n\n' "$id" "$camp"
     printf '> Ce worktree ne porte QU'"'"'UNE tâche de la campagne. Fais-la, coche-la, écris\n'
     printf '> COMPLETE dans status.txt : l'"'"'intégration et le reste de la campagne\n'
-    printf '> appartiennent au chef de chantier. Ne prends aucune autre initiative.\n\n'
+    printf '> appartiennent au chef de chantier. Ne prends aucune autre initiative.\n'
+    printf '> Les critères de SPEC.md qui portent sur d'"'"'AUTRES tâches ne te concernent\n'
+    printf '> pas : COMPLETE dès que TA tâche est faite et la suite verte.\n\n'
     printf '%s%s\n' "$(printf '%s' "$line" | sed 's/\[P\]//')" "$note"
   } > "$wt/$H/TODO.md"
   echo IN_PROGRESS > "$wt/$H/status.txt"
@@ -499,6 +581,7 @@ task_failed() {   # $1 = id, $2 = motif ; le worktree/branche existent encore
   fi
   # L'indice pour le rejeu : ce que l'ouvrier avait produit, campagne exclue.
   git diff "$base".."$br" -- . ":(exclude)$H" > "$PDIR/replay-$id.diff" 2>/dev/null
+  keep_worker_logs "$id" "$wt"
   git worktree remove --force "$wt" >/dev/null 2>&1
   git branch -D "$br" >/dev/null 2>&1
   trec_set "$id" status pending
@@ -633,6 +716,7 @@ integrate_task() {   # $1 = id — 0 intégré, 1 renvoyé en file/échec
   LAST_VERIFIED_SHA="$(head_sha)"
   trec_set "$id" status integrated
   trec_set "$id" pid ""
+  keep_worker_logs "$id" "$wt"
   git worktree remove --force "$wt" >/dev/null 2>&1 || say "⚠ worktree $wt not removed (locked file?) — \"./$H/parallel.sh --clean\" later"
   git branch -D "$br" >/dev/null 2>&1
   rm -f "$PDIR/replay-$id.diff"
@@ -648,7 +732,7 @@ finalize_merged() {   # $1 = id
   say "✔ [$1] was already integrated (merge committed before the interruption) — cleaning up"
   trec_set "$1" status integrated
   trec_set "$1" pid ""
-  [ -n "$wt" ] && [ -d "$wt" ] && git worktree remove --force "$wt" >/dev/null 2>&1
+  [ -n "$wt" ] && [ -d "$wt" ] && { keep_worker_logs "$1" "$wt"; git worktree remove --force "$wt" >/dev/null 2>&1; }
   [ -n "$br" ] && git branch -D "$br" >/dev/null 2>&1
   rm -f "$PDIR/replay-$1.diff" "$PDIR/worker-$(trec_get "$1" slug).rc"
 }
@@ -712,6 +796,13 @@ for p in "$PDIR"/tasks/*; do
         [ -n "$br" ] && git branch -D "$br" >/dev/null 2>&1
         trec_set "$id" status pending
         say "↻ [$id]: preparation interrupted — the task restarts from scratch"
+      fi ;;
+    integrated)
+      # Un identifiant repris par une campagne suivante : sa case est de
+      # nouveau ouverte, et l'ancien « integrated » la laissait de côté (#29).
+      if grep -F "[$id]" "$H/TODO.md" 2>/dev/null | grep >/dev/null -E '^[[:space:]]*-[[:space:]]*\[ \]'; then
+        say "↻ [$id]: integrated by an earlier run but open again in TODO.md — treated as a new task"
+        rm -f "$p"
       fi ;;
     failed)
       die "the task [$id] FAILED in a previous parallel run — inspect, then \"./$H/parallel.sh --clean\"" 1 ;;
@@ -829,12 +920,13 @@ while :; do
 
   # 2. Dispatcher ce qui est éligible, dans la limite de N — sauf si un arrêt
   #    vient d'être demandé : rien ne part après la demande.
-  dispatched=0
+  dispatched=0; budget_hit=0
   for id in $(eligible_ids); do
     stop_wanted && break
     [ "$(running_count)" -lt "$N" ] || break
     st="$(trec_get "$id" status)"
     case "$st" in preparing|launching|running|integrated|failed) continue ;; esac
+    campaign_budget || { budget_hit=1; break; }
     spawn_task "$id" && dispatched=1
   done
   stop_wanted && continue
@@ -842,6 +934,10 @@ while :; do
   # 3. Fini ? Plus de case ouverte et plus d'ouvrier en vol.
   if [ -z "$(eligible_ids)" ] && [ "$(running_count)" -eq 0 ]; then
     break
+  fi
+  if [ "$budget_hit" -eq 1 ] && [ "$(running_count)" -eq 0 ]; then
+    say "ℹ campaign total: $(campaign_totals)"
+    die "$BUDGET_REASON — no further worker started; integrated work is kept" "$BUDGET_STOP"
   fi
   if [ "$(running_count)" -eq 0 ] && [ "$dispatched" -eq 0 ]; then
     die "tasks remain open ($(eligible_ids | tr '\n' ' ')) but none can be dispatched — see $PDIR/parallel.log" 1
@@ -867,8 +963,10 @@ if [ "$(todo_done)" -eq "$(todo_count)" ] && [ "$(todo_count)" -gt 0 ]; then
       || die "the COMPLETE commit was refused (hook? git config?)" 12
   fi
   say "✔ campaign COMPLETE: $(todo_count) task(s) ticked, green suite certified"
+  say "ℹ campaign total: $(campaign_totals)"
   [ -n "${FINISH_HINT:-}" ] && say "ℹ $FINISH_HINT"
 else
   say "ℹ parallel run finished: $(todo_done)/$(todo_count) task(s) ticked — the rest waits for the next run"
+  say "ℹ campaign total: $(campaign_totals)"
 fi
 exit 0

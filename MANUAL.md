@@ -658,6 +658,17 @@ ouvrier 2 : worktree ../projet-par-t4, branche par/t4, loop.sh NORMAL ─┤─�
   dans `logs/parallel/tasks/`) fait tout reprendre au prochain lancement — un
   ouvrier arrêté REPART DANS SON WORKTREE, sans toucher au budget de rejeu.
   `--status` montre le chantier, `--clean` le nettoie quand plus rien ne vit.
+- **Plafonds de campagne** : `MAX_COST`, `MAX_TOKENS` et `MAX_WALL_MINUTES`
+  valent pour TOUTE la campagne, ouvriers réunis. Le chef ne lance plus aucun
+  ouvrier une fois l'un d'eux atteint (codes 10, 13, 14, le travail intégré
+  est gardé), et chaque nouvel ouvrier part avec ce qui reste. Limite : des
+  ouvriers déjà en vol peuvent ensemble dépasser ce reste, d'au plus N−1 fois
+  lui. `MAX_TURNS` ne s'applique pas : chaque ouvrier a `WORKER_MAX_TURNS`.
+- **Journaux** : ceux de chaque ouvrier sont gardés dans
+  `logs/parallel/logs/<tâche>-r<rejeu>/` avant que son worktree disparaisse, et
+  ses lignes rejoignent `turns.tsv` et `audit.tsv` du chef : le monitor voit
+  les tours, le coût, les jetons et les examens de la campagne. La fin du chef
+  affiche le total (`ℹ campaign total: …`).
 
 Ce que ça coûte, dit franchement : le quota est multiplié par N ; la
 vérification d'intégration reste séquentielle (si la suite dure 10 minutes, le
