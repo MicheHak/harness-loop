@@ -129,7 +129,8 @@ eval "$(sed -n '/^test_count()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^dirty()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^tests_declarations()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^campaign_name()/p' "$H/loop.sh")"
-for fn in stop_agent_tree bounded_run verify_script test_count dirty tests_declarations campaign_name; do
+eval "$(sed -n '/^on_exit_hook()/,/^}/p' "$H/loop.sh")"
+for fn in stop_agent_tree bounded_run verify_script test_count dirty tests_declarations campaign_name on_exit_hook; do
   [ "$(type -t "$fn")" = function ] || {
     echo "❌ cannot extract \"$fn\" from $H/loop.sh (engine modified?) — re-run ./$H/lint.sh" >&2
     exit 1
@@ -142,7 +143,7 @@ say() {
   [ -d "$PDIR" ] && printf '%s %s\n' "$(date '+%H:%M:%S')" "$*" >> "$PDIR/parallel.log" 2>/dev/null
   return 0
 }
-die() { say "❌ $1"; exit "${2:-1}"; }
+die() { PAR_REASON="$1"; say "❌ $1"; exit "${2:-1}"; }
 head_sha()   { git rev-parse HEAD 2>/dev/null || echo none; }
 cur_branch() { git symbolic-ref -q --short HEAD 2>/dev/null || echo "(detached)"; }
 stop_wanted() { [ -f "$PDIR/stop" ] || [ -f "$H/.lock/stop" ]; }
@@ -451,9 +452,20 @@ printf '*\n' > "$H/logs/.gitignore" 2>/dev/null
 rm -f "$PDIR/stop"
 
 PAR_STARTED="$(date +%s)"; PAR_STARTED_TS="$(date '+%Y-%m-%d %H:%M:%S')"
+SESSION="$(date '+%m%d-%H%M')"   # même forme que loop.sh : passée au crochet de fin
 BUDGET_STOP=0; BUDGET_REASON=""; WORKER_CAPS=""
 STOPPING=0
-on_exit() { rm -rf "$H/.lock" 2>/dev/null; }
+# Le crochet de fin une seule fois, ici : les ouvriers le taisent (HARNESS_NO_ON_EXIT).
+on_exit() {
+  local rc=$? phase=failed
+  trap '' INT TERM   # cf. loop.sh : un signal pendant le ménage sauterait le verrou
+  case "$rc" in
+    0) phase=stopped; [ "$(tr -d '[:space:]' < "$H/status.txt" 2>/dev/null)" = COMPLETE ] && phase=completed ;;
+    130) phase=stopped ;;
+  esac
+  on_exit_hook "$PDIR/parallel.log" "$rc" "$phase" "${PAR_REASON:-parallel run $phase}"
+  rm -rf "$H/.lock" 2>/dev/null
+}
 on_signal() {
   # Premier signal : arrêt PROPRE (les ouvriers finissent leur tour, l'état
   # reste reprenable). Second signal : on n'insiste pas, mais on ne laisse pas
@@ -488,7 +500,7 @@ launch_worker() {   # $1 = id, $2 = worktree, $3 = slug — lance loop.sh et enr
   # elle salirait l'arbre à chaque tour (piège documenté au banc).
   (
     # shellcheck disable=SC2086 — WORKER_CAPS : des paires clé=valeur sans espace
-    cd "$2" && env MAX_TURNS="$WORKER_MAX_TURNS" $WORKER_CAPS bash "./$H/loop.sh" \
+    cd "$2" && env HARNESS_NO_ON_EXIT=1 MAX_TURNS="$WORKER_MAX_TURNS" $WORKER_CAPS bash "./$H/loop.sh" \
       > "$PDIR/worker-$3.out" 2>&1
     printf '%s\n' "$?" > "$PDIR/worker-$3.rc"
   ) &

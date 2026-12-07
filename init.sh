@@ -888,6 +888,15 @@ fi
 #   true
 # }
 
+# Prévenir un humain quand une session s'arrête (fin, arrêt, échec) : appelée une
+# fois si elle existe, bornée par PREFLIGHT_TIMEOUT, son échec consigné et ignoré.
+# Arguments : code de sortie, phase (completed, stopped, failed), motif, campagne,
+# session. Ni le proxy de sortie de l'agent ni la clé des tâches payées ne la suivent.
+# project_on_exit() {
+#   [ -n "\${HARNESS_NOTIFY_URL:-}" ] || return 0
+#   curl -fsS -m 10 -d "\${4:-\$PROJECT_NAME} : \$2 (code \$1) — \$3" "\$HARNESS_NOTIFY_URL" >/dev/null
+# }
+
 # ⚠ Refus nominal des outils. Avec --dangerously-skip-permissions, la denylist
 # est la SEULE barrière : une allowlist ne fait que pré-approuver, elle
 # n'interdit rien. Elle dépend de la MACHINE autant que du projet — les serveurs

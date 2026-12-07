@@ -1567,6 +1567,104 @@ if [ "$FILTER" = "" ] || case "demarrage" in *"$FILTER"*) true ;; *) false ;; es
     || { ko "init-ecarte-une-pile-sans-tests :$poly_ko"; grep -iE 'stack|ignor' "$sd.out" | head -5 | sed 's/^/      /'; }
 fi
 
+# ── Le crochet de fin : project_on_exit ── une campagne arrêtée à 3 h du matin ne
+# prévenait personne. Le crochet du cas écrit HORS du dépôt une ligne par appel :
+# « nombre d'arguments|code|phase|motif|campagne|session| ».
+if [ "$FILTER" = "" ] || case "on-exit" in *"$FILTER"*) true ;; *) false ;; esac; then
+  echo "── Crochet de fin : project_on_exit ──"
+  ENV=""
+  with_exit_hook() {   # $1 = cas, $2 = suite du crochet après le témoin → dépôt
+    local d; d="$(setup "$1")" || { echo "$d"; return 1; }
+    printf 'project_on_exit() { { printf "%%s|" "$#" "$@"; echo; } >> "%s"; %s; }\n' "$d.hook" "${2:-:}" >> "$d/harness/project.sh"
+    ( cd "$d" && sed -i.bak '1s/$/ « nuit »/' harness/TODO.md && rm -f harness/TODO.md.bak \
+        && printf 'Campagne nuit.\n' >> harness/SPEC.md \
+        && git add -A >/dev/null 2>&1 && git commit -q -m "banc : crochet de fin" >/dev/null 2>&1 )
+    echo "$d"
+  }
+  hook_calls() { if [ -f "$1.hook" ]; then grep -c . "$1.hook"; else echo 0; fi; }
+  hook_has() { head -1 "$1.hook" 2>/dev/null | grep >/dev/null -E "$2"; }
+
+  # Arrêt sur la limite de tours (code 6), et `--check` d'abord : il ne tient pas le verrou.
+  d="$(with_exit_hook on-exit-limite)"
+  ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh --check >"$d.check.out" 2>&1 ); got=$?
+  x=""
+  [ "$got" -eq 0 ] || x="$x check=$got"
+  [ "$(hook_calls "$d")" -eq 0 ] || x="$x check-declenche"
+  MT=1 run_loop "$d" "commit-test"; got=$?
+  [ "$got" -eq 6 ] || x="$x code=$got"
+  [ "$(hook_calls "$d")" -eq 1 ] || x="$x appels=$(hook_calls "$d")"
+  hook_has "$d" '^5\|6\|failed\|limit of 1 turns[^|]*\|nuit\|[0-9]{4}-[0-9]{4}\|$' || x="$x arguments"
+  [ -d "$d/harness/.lock" ] && x="$x verrou-garde"
+  [ -z "$x" ] && ok "on-exit-limite (code 6 : un appel, arguments dans l'ordre ; --check ne le joue pas)" \
+              || { ko "on-exit-limite :$x"; head -2 "$d.hook" 2>/dev/null | sed 's/^/      /'; }
+
+  d="$(with_exit_hook on-exit-complete)"
+  run_loop "$d" "commit-test commit-test complete"; got=$?
+  x=""
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  [ "$(hook_calls "$d")" -eq 1 ] || x="$x appels=$(hook_calls "$d")"
+  hook_has "$d" '^5\|0\|completed\|campaign COMPLETE verified\|nuit\|' || x="$x arguments"
+  [ -z "$x" ] && ok "on-exit-complete (code 0 : un appel, phase completed)" \
+              || { ko "on-exit-complete :$x"; head -2 "$d.hook" 2>/dev/null | sed 's/^/      /'; }
+
+  # Un crochet qui échoue, puis un crochet qui dort au-delà de sa borne : ni le code de
+  # sortie ni le verrou n'en dépendent, et un arrêt non confirmé bloquerait la relance.
+  d="$(with_exit_hook on-exit-echec 'return 3')"
+  MT=1 run_loop "$d" "commit-test"; got=$?
+  x=""
+  [ "$got" -eq 6 ] || x="$x code=$got"
+  [ -d "$d/harness/.lock" ] && x="$x verrou-garde"
+  grep -q 'project_on_exit failed or timed out (code 3' "$d/harness/logs/loop.log" 2>/dev/null || x="$x echec-muet"
+  [ -z "$x" ] && ok "on-exit-echec (crochet en échec : code 6 inchangé, verrou rendu, échec consigné)" \
+              || ko "on-exit-echec :$x"
+  d="$(with_exit_hook on-exit-bloque 'sleep 120')"
+  t0=$SECONDS
+  ENV="PREFLIGHT_TIMEOUT=5" MT=1 run_loop "$d" "commit-test"; got=$?
+  x=""
+  [ "$got" -eq 6 ] || x="$x code=$got"
+  [ $((SECONDS - t0)) -lt 100 ] || x="$x borne-ignoree"
+  [ -d "$d/harness/.lock" ] && x="$x verrou-garde"
+  [ -f "$d/harness/logs/stop-unconfirmed" ] && x="$x arret-non-confirme"
+  grep -q 'project_on_exit failed or timed out (code 124' "$d/harness/logs/loop.log" 2>/dev/null || x="$x depassement-muet"
+  [ -z "$x" ] && ok "on-exit-bloque (crochet coupé à PREFLIGHT_TIMEOUT : code 6 inchangé, verrou rendu)" \
+              || ko "on-exit-bloque :$x"
+
+  # Le chemin du signal : on_signal sort en 130, on_exit joue le crochet, INT/TERM ignorés.
+  d="$(with_exit_hook on-exit-signal)"
+  printf '#!/usr/bin/env bash\nsleep 4\nexec ./harness/fake-agent.sh "$@"\n' > "$d/harness/slow.sh"
+  chmod +x "$d/harness/slow.sh"
+  ( cd "$d" && git add -A >/dev/null 2>&1 && git commit -q -m "banc : agent lent" >/dev/null 2>&1 )
+  ( cd "$d" && exec env AGENT_BIN=./harness/slow.sh FAKE_SCENARIOS="commit-test" \
+      MAX_TURNS=1 RETRY_WAIT=0 bash ./harness/loop.sh > "$d.out" 2>&1 ) &
+  sig_pid=$!
+  wait_until "$WAIT_BOUND" grep -q '^session=' "$d/harness/.lock/info"
+  kill -TERM "$sig_pid" 2>/dev/null
+  x=""
+  if ! wait_until "$WAIT_BOUND" gone "$sig_pid"; then kill -9 "$sig_pid" 2>/dev/null; x="$x survit"; fi
+  wait "$sig_pid" 2>/dev/null; got=$?
+  [ "$got" -eq 130 ] || x="$x code=$got"
+  [ "$(hook_calls "$d")" -eq 1 ] || x="$x appels=$(hook_calls "$d")"
+  hook_has "$d" '^5\|130\|stopped\|signal received\|' || x="$x arguments"
+  [ -d "$d/harness/.lock" ] && x="$x verrou-garde"
+  [ -z "$x" ] && ok "on-exit-signal (TERM : un appel en 130, verrou rendu)" \
+              || { ko "on-exit-signal :$x"; head -2 "$d.hook" 2>/dev/null | sed 's/^/      /'; }
+
+  # Le chantier parallèle : le chef l'appelle une fois, ses ouvriers (des loop.sh) jamais.
+  d="$(with_exit_hook on-exit-parallele)"
+  printf '# TODO « nuit »\n\n- [ ] **[T1]** [P] première\n' > "$d/harness/TODO.md"
+  ( cd "$d" && git add -A >/dev/null 2>&1 && git commit -q -m "banc : TODO parallèle" >/dev/null 2>&1 )
+  ( cd "$d" && env FAKE_SCENARIOS="commit-task complete" AGENT_BIN=./harness/fake-agent.sh \
+      WORKER_MAX_TURNS=4 PAR_POLL=1 RETRY_WAIT=0 API_RETRY_WAIT=1 TURN_TIMEOUT=120 \
+      bash ./harness/parallel.sh 1 > "$d.par.out" 2>&1 ); got=$?
+  x=""
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  [ "$(hook_calls "$d")" -eq 1 ] || x="$x appels=$(hook_calls "$d")"
+  hook_has "$d" '^5\|0\|completed\|parallel run completed\|nuit\|[0-9]{4}-[0-9]{4}\|$' || x="$x arguments"
+  [ -d "$d/harness/.lock" ] && x="$x verrou-garde"
+  [ -z "$x" ] && ok "on-exit-parallele (le chef : un appel ; les ouvriers : aucun)" \
+              || { ko "on-exit-parallele :$x"; head -3 "$d.hook" 2>/dev/null | sed 's/^/      /'; tail -4 "$d.par.out" | sed 's/^/      /'; }
+fi
+
 # ── `--export` ── deux usages, un seul mode. Le portage qui a coûté une
 # demi-heure de rétro-ingénierie tenait entièrement à un kit qui embarquait la
 # campagne du projet d'origine : c'est ce que ce cas interdit désormais.
