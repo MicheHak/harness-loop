@@ -1,4 +1,4 @@
-// monitor-test.cjs — éprouve la LOGIQUE de harness-monitor.html sans navigateur.
+// monitor-selftest.cjs — éprouve la LOGIQUE de harness-monitor.html sans navigateur.
 //
 // Le tableau de bord lit cinq formats produits par le moteur (TODO.md,
 // turns.tsv, loop.log, BUGS.md, sorties de runners de tests). Chacun est un
@@ -10,7 +10,7 @@
 //
 // Aucune dépendance, aucun navigateur : on extrait la partie PURE du <script>
 // (tout ce qui précède la section RENDU, qui elle touche au DOM) et on
-// l'évalue.  Emploi :  node harness/monitor-test.cjs
+// l'évalue.  Emploi :  node harness/monitor-selftest.cjs
 //
 // À rejouer après toute modification des messages de `say()` dans loop.sh.
 
@@ -37,7 +37,7 @@ const body  = html.slice(start, html.indexOf(CLOSE, start));
 const pure  = body.slice(0, body.lastIndexOf('/* ====', body.indexOf('\n   RENDU\n')));
 eval(pure + '\nglobalThis.T={parseTurns,parseTodo,parseBugs,parseLoopLog,loopSignals,sniffVerdict,readLive,totalSpent,ctxWindow,costTrack,costChartSvg,taskGrid,taskStats,gridLegend,auditsByTask,escHtml,currentActivityBase,providerInfo,parseRuntime,runtimeHealth,stderrNotice,parseProgress};');
 const T = globalThis.T;
-// node monitor-test.cjs --sees <loop.log> '<expression on S>': what the monitor
+// node monitor-selftest.cjs --sees <loop.log> '<expression on S>': what the monitor
 // reads in a REAL log written by the bench. The fixtures below only prove the
 // regexes match sentences someone typed; this proves they match the engine's.
 if (process.argv[2] === '--sees') {

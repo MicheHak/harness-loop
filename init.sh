@@ -139,7 +139,7 @@ write_manifest() {   # $1 = destination, $2 = version exportée
 # plutôt qu'une exclusion : une exclusion oublie le fichier qu'on vient
 # d'ajouter et laisse fuir une campagne ; une inclusion ne livre au pire qu'un
 # kit incomplet, et `loop.sh` le dit à la première seconde.
-ENGINE_FILES="loop.sh parallel.sh digest.py init.sh lint.sh fake-agent.sh selftest.sh regression-tests.sh monitor-test.cjs monitor-server.py monitor-server-test.py harness-monitor.html README.md MANUAL.md PORTAGE.md LICENSE VERSION .gitattributes"
+ENGINE_FILES="loop.sh parallel.sh digest.py init.sh lint.sh fake-agent.sh selftest.sh regression-tests.sh monitor-selftest.cjs monitor-server.py monitor-server-test.py harness-monitor.html README.md MANUAL.md PORTAGE.md LICENSE VERSION .gitattributes"
 ENGINE_DIRS="templates ci assets"
 # Jamais exportés : ils appartiennent à la CAMPAGNE du projet d'origine. Un kit
 # qui les embarque fait échouer le préflight du projet d'accueil sur un fichier

@@ -136,7 +136,7 @@ result() {   # $1 = subtype, $2 = is_error, $3 = coût
       emit "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":$((FAKE_TOKEN_USAGE - 100)),\"cached_input_tokens\":100,\"output_tokens\":100,\"reasoning_output_tokens\":20}}"
     fi
   else
-    emit "{\"type\":\"result\",\"subtype\":\"$1\",\"is_error\":$2,\"num_turns\":7,\"duration_ms\":4200,\"total_cost_usd\":$3,\"session_id\":\"$SID\",\"usage\":{\"input_tokens\":$((FAKE_TOKEN_USAGE - 100)),\"output_tokens\":100},\"result\":\"fake agent: scenario $scenario\"}"
+    emit "{\"type\":\"result\",\"subtype\":\"$1\",\"is_error\":$2,\"num_turns\":7,\"duration_ms\":4200,\"total_cost_usd\":$3,\"session_id\":\"$SID\",\"usage\":{\"input_tokens\":$((FAKE_TOKEN_USAGE - 400)),\"cache_creation_input_tokens\":100,\"cache_read_input_tokens\":200,\"output_tokens\":100},\"result\":\"fake agent: scenario $scenario\"}"
   fi
 }
 # Le verdict d'examen doit sortir PAR LES DEUX CHEMINS que lit la boucle : le
@@ -148,7 +148,7 @@ audit_out() {   # $1 = ligne de verdict, $2 = corps
   if [ "$FAKE_STREAM_PROVIDER" = codex ]; then
     emit "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":$((FAKE_TOKEN_USAGE - 100)),\"cached_input_tokens\":100,\"output_tokens\":100}}"
   else
-    emit "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":3,\"duration_ms\":1200,\"total_cost_usd\":0.07,\"session_id\":\"$SID\",\"usage\":{\"input_tokens\":$((FAKE_TOKEN_USAGE - 100)),\"output_tokens\":100},\"result\":\"$1$2\"}"
+    emit "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":3,\"duration_ms\":1200,\"total_cost_usd\":0.07,\"session_id\":\"$SID\",\"usage\":{\"input_tokens\":$((FAKE_TOKEN_USAGE - 400)),\"cache_creation_input_tokens\":100,\"cache_read_input_tokens\":200,\"output_tokens\":100},\"result\":\"$1$2\"}"
   fi
 }
 
@@ -338,6 +338,11 @@ case "$scenario" in
     echo COMPLETE > harness/status.txt
     git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: campaign finished" >/dev/null 2>&1
     result success false 0.15 ;;
+  complete-after-commit)   # la consigne à la lettre : commite (étape 7), PUIS écrit COMPLETE (étape 8)
+    tick_all
+    git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: last task" >/dev/null 2>&1
+    echo COMPLETE > harness/status.txt
+    result success false 0.15 ;;
   complete-liar)   # revendique COMPLETE avec la suite au rouge
     tick_all
     sed -i.bak 's/^VERSION=1$/VERSION=3/' src/app.sh && rm -f src/app.sh.bak
@@ -419,7 +424,7 @@ case "$scenario" in
       text "AUDIT_VERDICT: CLEAN"
     fi
     tool Bash "one check too many"
-    emit "{\"type\":\"result\",\"subtype\":\"error_max_turns\",\"is_error\":true,\"num_turns\":31,\"duration_ms\":4200,\"total_cost_usd\":0.09,\"session_id\":\"$SID\",\"usage\":{\"input_tokens\":$((FAKE_TOKEN_USAGE - 100)),\"output_tokens\":100}}"
+    emit "{\"type\":\"result\",\"subtype\":\"error_max_turns\",\"is_error\":true,\"num_turns\":31,\"duration_ms\":4200,\"total_cost_usd\":0.09,\"session_id\":\"$SID\",\"usage\":{\"input_tokens\":$((FAKE_TOKEN_USAGE - 400)),\"cache_creation_input_tokens\":100,\"cache_read_input_tokens\":200,\"output_tokens\":100}}"
     exit 1 ;;
   audit-ecrit-neuf)   # fichier NON SUIVI : la boucle le signale sans le détruire
     tool Bash "test output"

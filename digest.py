@@ -423,6 +423,16 @@ def main():
     input_tokens = usage.get("input_tokens", "?")
     cached_tokens = usage.get("cached_input_tokens",
                               (usage.get("input_tokens_details", {}) or {}).get("cached_tokens", "?"))
+    # Claude compte le cache À PART de `input_tokens`, quand OpenAI l'y inclut :
+    # sans ces deux champs, un tour réel annonçait 1 % de ses jetons et
+    # MAX_TOKENS ne mordait presque jamais (#27).
+    cache_write = usage.get("cache_creation_input_tokens")
+    cache_read = usage.get("cache_read_input_tokens")
+    if isinstance(input_tokens, int) and (isinstance(cache_write, int) or isinstance(cache_read, int)):
+        cache_write = cache_write if isinstance(cache_write, int) else 0
+        cache_read = cache_read if isinstance(cache_read, int) else 0
+        input_tokens += cache_write + cache_read
+        cached_tokens = cache_read
     output_tokens = usage.get("output_tokens", "?")
     total_tokens = usage.get("total_tokens", "?")
     if total_tokens == "?" and isinstance(input_tokens, int) and isinstance(output_tokens, int):

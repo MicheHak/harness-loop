@@ -139,7 +139,7 @@ gone() { ! kill -0 "$1" 2>/dev/null; }
 # This ties a real run's log to what the monitor reads. No node: not checked.
 monitor_sees() {
   command -v node >/dev/null 2>&1 || return 0
-  node "$HERE/monitor-test.cjs" --sees "$1" "$2"
+  node "$HERE/monitor-selftest.cjs" --sees "$1" "$2"
 }
 
 # expect <nom> <code attendu> <scénarios> [motif attendu dans la sortie]
@@ -183,6 +183,15 @@ fi
 echo "── Le tour nominal et la fin de campagne ──"
 SEES='S.suite === true && S.tests === 4 && S.cap === 5 && S.planned === 5 && S.spent > 0 && !S.guards.some(g => g.t.includes("DISALLOWED") || g.t.includes("COLLECT_")) && S.stop === null' \
 expect "vert-puis-complete"  0 "commit-test commit-test complete" "COMPLETE verified"
+# La consigne fait commiter (étape 7) PUIS écrire COMPLETE (étape 8) : un agent qui
+# la suit à la lettre laisse status.txt seul. Ce n'est pas un tour coupé — il était
+# « sauvé », avec une dette d'examen sur la dernière tâche (#25).
+expect "complete-apres-commit" 0 "commit-test commit-test complete-after-commit" "status committed"
+case "${LAST_DIR:-}" in *complete-apres-commit*)
+  if grep -q 'rescue' "$LAST_DIR.out" || grep -q 'rescue' "$LAST_DIR/harness/BUGS.md"; then
+    ko "complete-apres-commit : le COMPLETE écrit après le commit a été pris pour un tour coupé (#25)"
+  fi ;;
+esac
 MT=1 expect "complete-menteur" 6 "complete-liar" "COMPLETE claimed but the tests fail"
 # « Tout est coché » est le critère 1 de tout SPEC, et il reposait sur la PAROLE de l'agent :
 # une sous-tâche ajoutée non faite + COMPLETE écrit ⇒ campagne close en code 0 avec du
@@ -686,6 +695,11 @@ if [ "$FILTER" = "" ] || case "identifiant-sous-tache" in *"$FILTER"*) true ;; *
 fi
 ENV="AGENT_PROVIDER=codex FAKE_STREAM_PROVIDER=codex MAX_TOKENS=500" \
 expect "plafond-de-jetons-codex" 13 "costly" "token cap reached"
+# Claude compte son cache À PART de input_tokens : 600 + 100 écrits + 200 lus + 100
+# en sortie font 1000, dont 700 seulement étaient vus — le plafond de 950 ne
+# mordait pas au premier tour (#27).
+ENV="MAX_TOKENS=950" MT=1 \
+expect "plafond-de-jetons-claude-cache" 13 "costly" "token cap reached"
 ENV="MAX_TOKENS=500 FAKE_OMIT_USAGE=1" \
 expect "plafond-de-jetons-indisponible" 13 "costly" "(no|any) token measurement"
 ENV="MAX_WALL_MINUTES=0.0001" \
@@ -1050,6 +1064,10 @@ if [ "$FILTER" = "" ] || case "examen" in *"$FILTER"*) true ;; *) false ;; esac;
   x=""
   [ "$EXAMEN_RC" -eq 0 ] || x="$x code=$EXAMEN_RC"
   grep -q 'review unavailable' "$EXAMEN_DIR.out" || x="$x panne-non-signalee"
+  # La cause, et le bilan en fin de campagne : sans eux, une campagne entière
+  # pouvait finir en code 0 sans un examen, sans le dire (#28).
+  grep -q '↳ reviewer: ' "$EXAMEN_DIR.out" || x="$x cause-muette"
+  grep -q '1 of 2 review(s) this session were unavailable' "$EXAMEN_DIR.out" || x="$x bilan-muet"
   monitor_sees "$EXAMEN_DIR/harness/logs/loop.log" 'S.auditDown >= 1 && S.audits >= 1' || x="$x monitor-aveugle"
   [ -z "$x" ] && ok "examen-indisponible-ne-bloque-pas" || ko "examen-indisponible-ne-bloque-pas :$x"
 
@@ -1518,7 +1536,7 @@ if [ "$FILTER" = "" ] || case "export" in *"$FILTER"*) true ;; *) false ;; esac;
   kit="$ROOT/kit"
   ( cd "$HERE/.." && bash "$HERE/init.sh" --export "$kit" >"$ROOT/kit.out" 2>&1 )
   manque=""; fuite=""
-  for f in loop.sh digest.py init.sh lint.sh fake-agent.sh selftest.sh monitor-test.cjs \
+  for f in loop.sh digest.py init.sh lint.sh fake-agent.sh selftest.sh monitor-selftest.cjs \
            harness-monitor.html README.md MANUAL.md PORTAGE.md LICENSE VERSION; do
     [ -f "$kit/$f" ] || manque="$manque $f"
   done
@@ -1794,7 +1812,7 @@ if [ "$FILTER" = "" ] || case "lint" in *"$FILTER"*) true ;; *) false ;; esac; t
     local d="$ROOT/$1" got
     mkdir -p "$d/harness"
     cp "$HERE"/lint.sh "$HERE"/loop.sh "$HERE"/digest.py "$d/harness/" 2>/dev/null
-    for x in init.sh fake-agent.sh monitor-test.cjs harness-monitor.html; do
+    for x in init.sh fake-agent.sh monitor-selftest.cjs harness-monitor.html; do
       [ -f "$HERE/$x" ] && cp "$HERE/$x" "$d/harness/"
     done
     cp -r "$HERE/templates" "$d/harness/" 2>/dev/null
@@ -1896,26 +1914,35 @@ fi
 
 # ── Le tableau de bord ── il lit cinq formats produits par le moteur : c'est un
 # contrat, et quand le moteur change une phrase le front devient muet SANS
-# erreur. `monitor-test.cjs` éprouve cette logique sans navigateur.
+# erreur. `monitor-selftest.cjs` éprouve cette logique sans navigateur.
 if [ "$FILTER" = "" ] || case "monitor" in *"$FILTER"*) true ;; *) false ;; esac; then
   echo "── Tableau de bord (harness-monitor.html) ──"
   if ! command -v node >/dev/null 2>&1; then
     SKIP=$((SKIP+1)); printf '  · node absent — logique du front non éprouvée\n'
-  elif [ ! -f "$HERE/monitor-test.cjs" ]; then
-    SKIP=$((SKIP+1)); printf '  · monitor-test.cjs absent\n'
+  elif [ ! -f "$HERE/monitor-selftest.cjs" ]; then
+    SKIP=$((SKIP+1)); printf '  · monitor-selftest.cjs absent\n'
   else
     # Joué sous un package.json en « "type": "module" », comme chez un hôte qui
     # en a un : node y lisait un `.js` comme module ES, `require` y mourait (#2).
     m="$ROOT/hote-esm/harness"; mkdir -p "$m"
     printf '{"type":"module"}\n' > "$ROOT/hote-esm/package.json"
-    cp "$HERE/monitor-test.cjs" "$HERE/harness-monitor.html" "$m/"
-    if out="$(node "$m/monitor-test.cjs" 2>&1)"; then
+    cp "$HERE/monitor-selftest.cjs" "$HERE/harness-monitor.html" "$m/"
+    if out="$(node "$m/monitor-selftest.cjs" 2>&1)"; then
       ok "monitor-logique ($(printf '%s' "$out" | grep -c '^  ok') vérifications, hôte en module ES)"
     else
       # node mort avant le premier test n'écrit aucune ligne KO : sa sortie dit pourquoi.
       kos="$(printf '%s\n' "$out" | grep '^  KO')"
       ko "monitor-logique"; printf '%s\n' "${kos:-$(printf '%s\n' "$out" | grep -v '^  ok' | head -8)}" | sed 's/^/    /'
     fi
+    # Un hôte Node lance souvent `node --test` sans argument : ses motifs par
+    # défaut (`*-test.cjs`…) faisaient tourner le banc du moteur dans la suite
+    # de l'hôte (#26).
+    n="$(cd "$ROOT/hote-esm" && node --test --test-reporter=tap 2>/dev/null | sed -n 's/^# tests //p')"
+    case "$n" in
+      0)  ok "monitor-hors-suite-hote (node --test n'attrape aucun fichier du moteur)" ;;
+      '') SKIP=$((SKIP+1)); printf '  · node --test indisponible ici\n' ;;
+      *)  ko "monitor-hors-suite-hote : node --test lance $n fichier(s) du moteur dans la suite de l'hôte (#26)" ;;
+    esac
   fi
 fi
 

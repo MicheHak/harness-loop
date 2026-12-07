@@ -42,7 +42,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # `monitor-test.cjs` éprouve la logique du tableau de bord ; sans node, le
+      # `monitor-selftest.cjs` éprouve la logique du tableau de bord ; sans node, le
       # banc le SAUTE en silence et l'on croit avoir tout vérifié.
       - uses: actions/setup-node@v4
         with:

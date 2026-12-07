@@ -110,7 +110,7 @@ dans la campagne (`SPEC.md`, `TODO.md`, `prompt.md`).
 
 C'est **la** façon de sortir le moteur d'ici. Le kit contient la liste `ENGINE_FILES` d'`init.sh` — `loop.sh`, `parallel.sh`,
 `digest.py`, `init.sh`, `lint.sh`, `fake-agent.sh`, `selftest.sh`,
-`regression-tests.sh`, `monitor-test.cjs`, `monitor-server.py`,
+`regression-tests.sh`, `monitor-selftest.cjs`, `monitor-server.py`,
 `monitor-server-test.py`, `harness-monitor.html`, `README.md`, `MANUAL.md`,
 `PORTAGE.md`, `LICENSE`, `VERSION`, `.gitattributes` — et les dossiers
 `templates/`, `ci/` et `assets/` — bits exécutables posés, version tamponnée du sha court
@@ -417,7 +417,8 @@ PowerShell.
   intact), pas relancé de zéro.
 - **Les ressources sont bornées** en fin de tour, sur un arbre propre.
   `MAX_COST` borne les dollars quand le CLI en publie un coût fiable ;
-  `MAX_TOKENS` borne les jetons cumulés (entrée + sortie, examens compris), et
+  `MAX_TOKENS` borne les jetons cumulés (entrée, cache de Claude compris, + sortie,
+  examens compris), et
   `MAX_WALL_MINUTES` borne la durée de la session. Une limite demandée dont la
   mesure n'est pas publiée arrête la session en le disant au lieu de compter
   silencieusement zéro. Sous un abonnement Codex, les dollars ne sont pas une
@@ -685,7 +686,7 @@ et décalerait tous les cas. L'examen est **coupé par défaut sur le banc**
 (`AUDIT=0` dans le `project.sh` synthétique) : les cas qui l'éprouvent le
 rallument.
 
-Le dernier cas du banc lance `monitor-test.cjs` (si `node` est là), qui éprouve
+Le dernier cas du banc lance `monitor-selftest.cjs` (si `node` est là), qui éprouve
 la **logique du tableau de bord** sans navigateur : lecture de `TODO.md`, de
 `turns.tsv`, de `loop.log`, de `BUGS.md`, reconnaissance des sorties de runners
 (.NET, jest/vitest, pytest, go, cargo, maven), et cohérence des identifiants DOM.
@@ -811,7 +812,7 @@ Le sélecteur permet de consulter tout l'historique conservé dans
 | `assets/` | badges neutres des fournisseurs, utilisés par le monitor, sans dépendance réseau | personne |
 | `fake-agent.sh`, `selftest.sh` | le banc | personne |
 | `harness-monitor.html` | tableau de bord (servir le dossier en HTTP) | personne |
-| `monitor-test.cjs` | éprouve la logique du tableau de bord (`node`) | personne |
+| `monitor-selftest.cjs` | éprouve la logique du tableau de bord (`node`) | personne |
 | `monitor-server.py`, `monitor-server-test.py` | serveur HTTP local à port libre et son test | personne |
 | `regression-tests.sh` | cas d'exploitation exécutés par `selftest.sh` | personne |
 | `logs/review-integrity.block`, `logs/stop-unconfirmed` | marqueurs BLOQUANTS (codes 17 et 18) : à lever à la main après inspection, ou par `--confirm-stopped` | la boucle |

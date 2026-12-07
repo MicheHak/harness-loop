@@ -914,6 +914,19 @@ if [ "$FILTER" = "" ] || case "parallele" in *"$FILTER"*) true ;; *) false ;; es
     else ko "par-rerun-complete code=$got"; tail -6 "$d.par.out"; fi
   fi
 
+  # ── Le sceau posé par le chef garde l'objectif pour loop.sh aussi (#24) ──
+  # Il portait PROJECT_NAME : loop.sh y lisait une AUTRE campagne et re-scellait
+  # un objectif retouché au lieu d'arrêter en code 2. Un vrai lancement : le
+  # sceau ne se juge pas à `--check`.
+  if [ -s "$d/harness/logs/gel.sha" ]; then
+    printf 'Objectif réécrit après la campagne.\n' >> "$d/harness/SPEC.md"
+    git -C "$d" commit -qam 'banc : objectif retouché' >/dev/null 2>&1
+    MT=1 run_loop "$d" 'commit-test'; got=$?
+    if [ "$got" -eq 2 ] && grep -q 'FROZEN objective modified' "$d.out"; then
+      ok "par-sceau-garde (objectif retouché après le chef : code 2 pour loop.sh)"
+    else ko "par-sceau-garde : code=$got, l'objectif retouché est passé"; tail -4 "$d.out"; fi
+  else ko "par-sceau-garde : le chef n'a pas posé de sceau"; fi
+
   # ── Conflit sur un fichier partagé : la 2e tâche est REJOUÉE, puis passe ──
   d="$(setup par-replay)"
   par_todo "$d" '- [ ] **[T1]** [P] première' '- [ ] **[T2]** [P] deuxième'
