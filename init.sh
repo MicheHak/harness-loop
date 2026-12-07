@@ -140,7 +140,7 @@ write_manifest() {   # $1 = destination, $2 = version exportée
 # plutôt qu'une exclusion : une exclusion oublie le fichier qu'on vient
 # d'ajouter et laisse fuir une campagne ; une inclusion ne livre au pire qu'un
 # kit incomplet, et `loop.sh` le dit à la première seconde.
-ENGINE_FILES="loop.sh parallel.sh digest.py egress-proxy.py init.sh lint.sh fake-agent.sh selftest.sh regression-tests.sh monitor-selftest.cjs monitor-server.py monitor-server-test.py harness-monitor.html README.md MANUAL.md PORTAGE.md CHANGELOG.md SECURITY.md LICENSE VERSION .gitattributes"
+ENGINE_FILES="loop.sh parallel.sh digest.py report.py report-test.py egress-proxy.py init.sh lint.sh fake-agent.sh selftest.sh regression-tests.sh monitor-selftest.cjs monitor-server.py monitor-server-test.py harness-monitor.html README.md MANUAL.md PORTAGE.md CHANGELOG.md SECURITY.md LICENSE VERSION .gitattributes"
 ENGINE_DIRS="templates ci assets"
 # Jamais exportés : ils appartiennent à la CAMPAGNE du projet d'origine. Un kit
 # qui les embarque fait échouer le préflight du projet d'accueil sur un fichier
@@ -225,7 +225,7 @@ MANIFEST
 
   # Le bit exécutable ne survit ni à un `git clone` sous Windows ni à certaines
   # copies réseau : on le repose systématiquement.
-  for f in loop.sh init.sh lint.sh selftest.sh fake-agent.sh digest.py; do
+  for f in loop.sh init.sh lint.sh selftest.sh fake-agent.sh digest.py report.py; do
     [ -f "$dest/$f" ] && chmod +x "$dest/$f" 2>/dev/null
   done
 

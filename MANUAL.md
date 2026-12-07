@@ -109,7 +109,7 @@ dans la campagne (`SPEC.md`, `TODO.md`, `prompt.md`).
 ```
 
 C'est **la** façon de sortir le moteur d'ici. Le kit contient la liste `ENGINE_FILES` d'`init.sh` — `loop.sh`, `parallel.sh`,
-`digest.py`, `init.sh`, `lint.sh`, `fake-agent.sh`, `selftest.sh`,
+`digest.py`, `report.py`, `report-test.py`, `init.sh`, `lint.sh`, `fake-agent.sh`, `selftest.sh`,
 `regression-tests.sh`, `monitor-selftest.cjs`, `monitor-server.py`,
 `monitor-server-test.py`, `harness-monitor.html`, `README.md`, `MANUAL.md`,
 `PORTAGE.md`, `LICENSE`, `VERSION`, `.gitattributes` — et les dossiers
@@ -966,6 +966,53 @@ Les KPI de coût et les frises affichent par défaut la **session courante**.
 Le sélecteur permet de consulter tout l'historique conservé dans
 `logs/turns.tsv`, sans déplacer ce fichier entre deux sessions.
 
+## Le bilan des campagnes — `report.py`
+
+```bash
+python3 harness/report.py harness                                  # une campagne
+python3 harness/report.py ../essai-a/harness ../essai-b/harness    # côte à côte
+python3 harness/report.py harness --json                           # pour une machine
+```
+
+Le tableau de bord raconte la session en cours ; `report.py` fait le compte
+d'une campagne entière, après coup. Il prend le dossier du harness ou son
+`logs/`, en accepte plusieurs (une colonne par campagne) et ne lit que
+`logs/turns.tsv` et `logs/audit.tsv` — plus `TODO.md` et `TODO-archive.md` pour
+les cases cochées. Une valeur que ces fichiers ne portent pas s'affiche `n/a`
+(`null` en JSON), jamais `0` : une campagne ancienne, sans note `VERIFY` ni
+`REVIEW`, reste lisible.
+
+| Ligne | Ce qu'elle compte |
+|---|---|
+| `sessions` | valeurs distinctes de `campaign_session=` sur les lignes de tentative |
+| `tasks worked` · `reviewed` · `ticked` | tâches (`task=`) qui ont eu une tentative ; tâches qui ont reçu un verdict (`audit.tsv`) ; cases cochées |
+| `attempts`, `turns`, `… per task` | une ligne `essaiN` est une tentative ; un tour est un couple (session, `T<n>`) par tâche, car `turn` repart à zéro à chaque session. Les moyennes « par tâche » divisent le total de la campagne par `tasks worked` |
+| `cost` / `tokens`, `execution` / `review` | exécution : les lignes de tentative ; examen : les notes `REVIEW`, une par appel d'examinateur (deux en double examen). `(+N unpriced)` : des appels sans prix publié manquent au total, qui n'est qu'un minimum |
+| `unpriced calls` | appels dont `cost_usd` n'est pas un nombre : Codex, tour coupé, CLI mort sans ligne de bilan |
+| `first-pass CLEAN rate` | parmi les premiers examens d'une tâche (`examen=1/…`), la part rendue `CLEAN` |
+| `review rounds per reviewed task` | examens rendus (`clean` ou `retouches`) par tâche examinée |
+| `fixes per reviewed task` | retouches demandées, toutes rondes cumulées, par tâche examinée |
+| `unavailable reviews` | verdicts `indisponible` : des tours que personne n'a examinés |
+| `tasks that hit AUDIT_MAX_ROUNDS` | verdicts `retouches` au dernier rang permis (`examen=3/3`) : le reste est parti dans `BUGS.md` |
+| `flakes`, `verify time` | notes `FLAKE` ; durée cumulée des notes `VERIFY` et nombre de runs |
+| `quota waits` | notes `QUOTA` et attente cumulée annoncée |
+| `declared test drops`, `commits without test` | notes `TESTS-DROP` et `SANS-TEST` |
+| `stops on request` | lignes `ARRET` (`--stop`) |
+| `execution, provider …` · `review, model …` | la ventilation. `turns.tsv` n'écrit **pas** le modèle d'exécution, seulement le fournisseur (`provider=`) ; une note `REVIEW` porte le modèle de l'examinateur (`model=`, `default` pour celui du CLI) |
+
+Les notes de `turns.tsv` ne portent ni session ni tâche : elles héritent de
+celles de la ligne de tentative la plus proche au-dessus. En chantier parallèle,
+les lignes de chaque ouvrier rejoignent d'un bloc les fichiers du chef : le
+rapport sur le dossier du chef couvre toute la campagne. Le JSON donne en plus,
+tâche par tâche, les tours et le coût d'exécution et d'examen.
+
+**Comparer deux campagnes** — même `TODO.md`, un autre `MODEL` ou une autre
+consigne : les faire tourner dans deux copies du projet, puis passer les deux
+dossiers à `report.py`. Les lignes qui tranchent d'ordinaire : le taux `CLEAN`
+au premier examen et les retouches par tâche (la qualité vue par
+l'examinateur), les tours par tâche, le coût par tâche lu avec ses appels sans
+prix. Un écart sur trois tâches ne prouve rien.
+
 ## Les fichiers
 
 | Fichier | Rôle | Qui écrit |
@@ -973,6 +1020,7 @@ Le sélecteur permet de consulter tout l'historique conservé dans
 | `loop.sh` | le moteur | personne |
 | `project.sh` | tout ce que le moteur sait du projet hôte | l'humain, une fois |
 | `digest.py` | rend lisible le flux `stream-json` d'un tour | personne |
+| `report.py`, `report-test.py` | le bilan chiffré d'une ou plusieurs campagnes, lu dans `turns.tsv` et `audit.tsv`, et son test | personne |
 | `egress-proxy.py` | le proxy de sortie d'`ALLOWED_HOSTS` ; écrit `logs/egress.env`, `logs/egress.log` (ALLOW / DENY) | personne |
 | `init.sh` | installe le harness dans un dépôt neuf, et **exporte** le moteur (`--export`) | personne |
 | `lint.sh` | fait respecter les **deux règles absolues** | personne |
