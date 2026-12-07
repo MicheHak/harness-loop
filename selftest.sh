@@ -139,7 +139,7 @@ gone() { ! kill -0 "$1" 2>/dev/null; }
 # This ties a real run's log to what the monitor reads. No node: not checked.
 monitor_sees() {
   command -v node >/dev/null 2>&1 || return 0
-  node "$HERE/monitor-test.js" --sees "$1" "$2"
+  node "$HERE/monitor-test.cjs" --sees "$1" "$2"
 }
 
 # expect <nom> <code attendu> <scénarios> [motif attendu dans la sortie]
@@ -1518,7 +1518,7 @@ if [ "$FILTER" = "" ] || case "export" in *"$FILTER"*) true ;; *) false ;; esac;
   kit="$ROOT/kit"
   ( cd "$HERE/.." && bash "$HERE/init.sh" --export "$kit" >"$ROOT/kit.out" 2>&1 )
   manque=""; fuite=""
-  for f in loop.sh digest.py init.sh lint.sh fake-agent.sh selftest.sh monitor-test.js \
+  for f in loop.sh digest.py init.sh lint.sh fake-agent.sh selftest.sh monitor-test.cjs \
            harness-monitor.html README.md MANUAL.md PORTAGE.md LICENSE VERSION; do
     [ -f "$kit/$f" ] || manque="$manque $f"
   done
@@ -1668,6 +1668,17 @@ if [ "$FILTER" = "" ] || case "export" in *"$FILTER"*) true ;; *) false ;; esac;
   printf -- '- [ ] **[X9]** tache du projet d-accueil\n' >> "$inst/harness/TODO.md"
   mkdir -p "$inst/harness/logs" && printf 'trace-a-garder\n' > "$inst/harness/logs/turns.tsv"
   printf '# marqueur-a-ecraser\n' >> "$inst/harness/loop.sh"
+  # Des fichiers que le moteur ne livre plus (#2) : intact, il part ; retouché,
+  # il reste ; hors du dossier, il n'est jamais suivi ; dans un dossier, il peut
+  # être à l'hôte (le manifeste relève la destination), il reste. Même
+  # empreinte que LICENSE.
+  lic="$(awk '$2 == "LICENSE" {print $1}' "$inst/harness/ENGINE.manifest")"
+  cp "$inst/harness/LICENSE" "$inst/harness/ancien-moteur.js"
+  printf 'retouche locale\n' > "$inst/harness/ancien-retouche.js"
+  cp "$inst/harness/LICENSE" "$inst/hors-du-moteur.txt"
+  cp "$inst/harness/LICENSE" "$inst/harness/templates/ajout-de-l-hote.md"
+  printf '%s  %s\n' "$lic" ancien-moteur.js "$lic" ancien-retouche.js "$lic" ../hors-du-moteur.txt \
+    "$lic" templates/ajout-de-l-hote.md >> "$inst/harness/ENGINE.manifest"
   # `cksum` plutôt qu'une empreinte : POSIX, présent partout, et la fonction
   # sha256() du moteur n'est pas disponible ici.
   before="$(cksum "$inst/harness/project.sh" "$inst/harness/TODO.md" \
@@ -1679,13 +1690,18 @@ if [ "$FILTER" = "" ] || case "export" in *"$FILTER"*) true ;; *) false ;; esac;
     ko "export-maj-preserve-le-projet : project.sh, campagne ou logs modifiés"
   elif grep -q 'marqueur-a-ecraser' "$inst/harness/loop.sh"; then
     ko "export-maj-remplace-le-moteur : loop.sh n'a pas été remplacé"
+  elif [ -z "$lic" ] || [ -f "$inst/harness/ancien-moteur.js" ]; then
+    ko "export-maj-retire : un fichier que le moteur ne livre plus est resté (#2)"
+  elif [ ! -f "$inst/harness/ancien-retouche.js" ] || [ ! -f "$inst/hors-du-moteur.txt" ] \
+       || [ ! -f "$inst/harness/templates/ajout-de-l-hote.md" ]; then
+    ko "export-maj-retire : un fichier retouché, hors du dossier ou dans templates/ a été supprimé"
   elif ! grep -q 'UPDATE' "$ROOT/maj.out"; then
     ko "export-maj : le mode traité n'est pas annoncé"
   elif ! grep -qF './harness/lint.sh' "$ROOT/maj.out"; then
     # Le banc tourne depuis un dossier qui n'est pas `harness` : l'ancien message le nommait (#15)
     ko "export-maj : la suite nomme le dossier source au lieu de harness/ (#15)"
   else
-    ok "export-maj (moteur remplacé, project.sh + campagne + logs intacts)"
+    ok "export-maj (moteur remplacé, fichier retiré du moteur supprimé, project.sh + campagne + logs intacts)"
   fi
 fi
 
@@ -1775,7 +1791,7 @@ if [ "$FILTER" = "" ] || case "lint" in *"$FILTER"*) true ;; *) false ;; esac; t
     local d="$ROOT/$1" got
     mkdir -p "$d/harness"
     cp "$HERE"/lint.sh "$HERE"/loop.sh "$HERE"/digest.py "$d/harness/" 2>/dev/null
-    for x in init.sh fake-agent.sh monitor-test.js harness-monitor.html; do
+    for x in init.sh fake-agent.sh monitor-test.cjs harness-monitor.html; do
       [ -f "$HERE/$x" ] && cp "$HERE/$x" "$d/harness/"
     done
     cp -r "$HERE/templates" "$d/harness/" 2>/dev/null
@@ -1877,17 +1893,26 @@ fi
 
 # ── Le tableau de bord ── il lit cinq formats produits par le moteur : c'est un
 # contrat, et quand le moteur change une phrase le front devient muet SANS
-# erreur. `monitor-test.js` éprouve cette logique sans navigateur.
+# erreur. `monitor-test.cjs` éprouve cette logique sans navigateur.
 if [ "$FILTER" = "" ] || case "monitor" in *"$FILTER"*) true ;; *) false ;; esac; then
   echo "── Tableau de bord (harness-monitor.html) ──"
   if ! command -v node >/dev/null 2>&1; then
     SKIP=$((SKIP+1)); printf '  · node absent — logique du front non éprouvée\n'
-  elif [ ! -f "$HERE/monitor-test.js" ]; then
-    SKIP=$((SKIP+1)); printf '  · monitor-test.js absent\n'
-  elif out="$(node "$HERE/monitor-test.js" 2>&1)"; then
-    ok "monitor-logique ($(printf '%s' "$out" | grep -c '^  ok') vérifications)"
+  elif [ ! -f "$HERE/monitor-test.cjs" ]; then
+    SKIP=$((SKIP+1)); printf '  · monitor-test.cjs absent\n'
   else
-    ko "monitor-logique"; printf '%s\n' "$out" | grep '^  KO' | sed 's/^/    /'
+    # Joué sous un package.json en « "type": "module" », comme chez un hôte qui
+    # en a un : node y lisait un `.js` comme module ES, `require` y mourait (#2).
+    m="$ROOT/hote-esm/harness"; mkdir -p "$m"
+    printf '{"type":"module"}\n' > "$ROOT/hote-esm/package.json"
+    cp "$HERE/monitor-test.cjs" "$HERE/harness-monitor.html" "$m/"
+    if out="$(node "$m/monitor-test.cjs" 2>&1)"; then
+      ok "monitor-logique ($(printf '%s' "$out" | grep -c '^  ok') vérifications, hôte en module ES)"
+    else
+      # node mort avant le premier test n'écrit aucune ligne KO : sa sortie dit pourquoi.
+      kos="$(printf '%s\n' "$out" | grep '^  KO')"
+      ko "monitor-logique"; printf '%s\n' "${kos:-$(printf '%s\n' "$out" | grep -v '^  ok' | head -8)}" | sed 's/^/    /'
+    fi
   fi
 fi
 

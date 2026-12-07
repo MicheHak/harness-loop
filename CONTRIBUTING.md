@@ -33,5 +33,5 @@ whose name contains `<filter>`.
 - Bump `VERSION` and add a `CHANGELOG.md` entry when the engine's behaviour changes.
 - If the bench goes red, fix the engine; never disable the case.
 - Engine messages are a contract: the monitor and the bench parse some of them.
-  Rewording one means updating `harness-monitor.html`, `monitor-test.js` and the
+  Rewording one means updating `harness-monitor.html`, `monitor-test.cjs` and the
   bench in the same change.
