@@ -123,10 +123,12 @@ write_manifest() {   # $1 = destination, $2 = version exportée
     for f in $ENGINE_FILES; do
       [ -f "$dest/$f" ] && printf '%s  %s\n' "$(file_sha "$dest/$f")" "$f"
     done
+    # La liste vient de la SOURCE : un fichier que l'hôte a posé dans ces
+    # dossiers n'est pas du moteur, et lint l'aurait dit divergé (#21).
     for d in $ENGINE_DIRS; do
-      [ -d "$dest/$d" ] || continue
-      for f in $(cd "$dest" && find "$d" -type f 2>/dev/null | sort); do
-        printf '%s  %s\n' "$(file_sha "$dest/$f")" "$f"
+      [ -d "$HERE/$d" ] || continue
+      (cd "$HERE" && find "$d" -type f | sort) | while IFS= read -r f; do
+        [ -f "$dest/$f" ] && printf '%s  %s\n' "$(file_sha "$dest/$f")" "$f"
       done
     done
   } > "$dest/ENGINE.manifest"
@@ -198,9 +200,10 @@ do_export() {   # $1 = dossier de destination
   # remplaçant. Ne part que ce qui est intact depuis cet export : une retouche
   # locale reste, signalée. Le manifeste lu ici est encore l'ANCIEN, et sans
   # sha256 rien ne se compare.
-  # shortcut: racine seule — le manifeste relève les dossiers de la DESTINATION,
-  # fichiers de l'hôte compris, et un chemin à dossiers peut suivre un lien
-  # hors de l'installation. À étendre quand write_manifest relèvera la source.
+  # shortcut: racine seule — avant 2.9.4, le manifeste listait aussi les
+  # fichiers de l'hôte dans templates/, ci/ et assets/ (#21), et un chemin à
+  # dossiers peut suivre un lien hors de l'installation. À étendre le jour où
+  # le moteur retire un fichier de ces dossiers.
   if [ -f "$dest/ENGINE.manifest" ]; then
     while read -r old_sha f; do
       case "$old_sha" in ''|*[!0-9a-f]*) continue ;; esac

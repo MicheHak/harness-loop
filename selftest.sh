@@ -1670,8 +1670,8 @@ if [ "$FILTER" = "" ] || case "export" in *"$FILTER"*) true ;; *) false ;; esac;
   printf '# marqueur-a-ecraser\n' >> "$inst/harness/loop.sh"
   # Des fichiers que le moteur ne livre plus (#2) : intact, il part ; retouché,
   # il reste ; hors du dossier, il n'est jamais suivi ; dans un dossier, il peut
-  # être à l'hôte (le manifeste relève la destination), il reste. Même
-  # empreinte que LICENSE.
+  # être à l'hôte (un manifeste d'avant 2.9.4 le listait), il reste, et sort du
+  # manifeste (#21). Même empreinte que LICENSE.
   lic="$(awk '$2 == "LICENSE" {print $1}' "$inst/harness/ENGINE.manifest")"
   cp "$inst/harness/LICENSE" "$inst/harness/ancien-moteur.js"
   printf 'retouche locale\n' > "$inst/harness/ancien-retouche.js"
@@ -1695,6 +1695,9 @@ if [ "$FILTER" = "" ] || case "export" in *"$FILTER"*) true ;; *) false ;; esac;
   elif [ ! -f "$inst/harness/ancien-retouche.js" ] || [ ! -f "$inst/hors-du-moteur.txt" ] \
        || [ ! -f "$inst/harness/templates/ajout-de-l-hote.md" ]; then
     ko "export-maj-retire : un fichier retouché, hors du dossier ou dans templates/ a été supprimé"
+  elif grep -q 'ajout-de-l-hote' "$inst/harness/ENGINE.manifest" \
+       || ! grep -q '  templates/prompt\.md$' "$inst/harness/ENGINE.manifest"; then
+    ko "export-maj-manifeste : templates/ n'y liste pas exactement les fichiers du moteur (#21)"
   elif ! grep -q 'UPDATE' "$ROOT/maj.out"; then
     ko "export-maj : le mode traité n'est pas annoncé"
   elif ! grep -qF './harness/lint.sh' "$ROOT/maj.out"; then
