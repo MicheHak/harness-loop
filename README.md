@@ -7,7 +7,7 @@
 ![bash](https://img.shields.io/badge/bash-3.2%2B-4EAA25)
 ![license](https://img.shields.io/badge/license-MIT-lightgrey)
 
-<p align="center"><img src="docs/process-map.svg" alt="Process map: the agent does one task; the loop verifies the frozen objective, the test suite, the test count and the task list, commits, has an independent agent review the commit, and either starts the next turn or stops with an exit code." width="900"></p>
+<p align="center"><img src="https://github.com/MicheHak/harness-loop/blob/main/docs/process-map.svg?raw=true" alt="Process map: the agent does one task; the loop verifies the frozen objective, the test suite, the test count and the task list, commits, has an independent agent review the commit, and either starts the next turn or stops with an exit code." width="900"></p>
 
 ## Why a while-loop is not enough
 
@@ -93,6 +93,26 @@ Then hand [`harness/PORTAGE.md`](PORTAGE.md) to an agent in that project: it is 
 
 `init.sh` also installs nine slash commands for Claude Code (`/start-harness-loop`, `/harness-status`, `/stop-harness-loop`, …).
 
+## Project capabilities — network, Docker, paid API calls
+
+By default the agent gets no network beyond what the denylist leaves it, no Docker, and no command that bills. A project can grant more in `harness/project.sh`. Every setting below is **off by default** — a project that sets none of them runs exactly as before — and the loop writes a section of the agent's instruction from them on every turn, so `prompt.md` is never edited for it.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `ALLOWED_HOSTS` | empty — off | Space-separated host names the agent's commands may reach. The loop starts a local egress proxy (`egress-proxy.py`) that lets only these hosts through, answers 403 to any other, and logs every attempt to `logs/egress.log`; a refused host is reported after the turn. localhost is never proxied. WebFetch and WebSearch stay in the denylist. |
+| `DOCKER_MODE` | `off` | `harness`: only the loop uses Docker (test suite, `project_preverify`); the agent's `docker` commands are refused. `agent`: the agent may run the Docker commands its instruction lists; `docker push`, `docker login` and `docker system prune` are refused at the CLI. Both modes require a machine detected as a virtual machine. |
+| `DOCKER_IMAGES` | empty | Images the agent may `docker run --rm` (agent mode). |
+| `DOCKER_ALLOW_NON_VM` | `0` | `1` accepts Docker on a machine not detected as a VM. A human decision: Docker access is root access. |
+| `PAID_API_TASKS` | empty — off | Task ids that receive `ANTHROPIC_API_KEY`, under the name `HARNESS_ANTHROPIC_API_KEY`. Outside them neither the agent, the reviewer nor the test suite sees the key: the loop re-executes itself without it, so it is not even in its own process environment. |
+| `PAID_API_SCRIPTS` | empty | The only commands allowed to bill during those tasks, named in the instruction. |
+| `PAID_API_MAX_TOKENS` | `0` — no cap | Campaign-wide cap on billed tokens, measured by a `project_paid_api_tokens` function declared in `project.sh` (required with a cap). Checked at startup and after each paid turn; reached ⇒ exit 13. |
+| `BLOCKERS_SECTION` | empty — off | A heading of `PROGRESS.md` under which the agent declares its task blocked (`- **[T7]** cause`). The loop stops (exit 19) and will not restart on that task until a human removes the entry. |
+| `TEST_CMD_FROM` | `()` | Bash array of `'TASK_ID=command'`: the command joins `TEST_CMD` from that task's turn on, e.g. end-to-end tests once the task that creates them is reached. |
+
+**Enforced or only said.** The loop enforces the key withholding, the token cap, the blocker stop, the VM check, the per-task test commands and the three refused Docker commands. A key the agent prints is redacted from the harness logs before the turn's trace is shown; a key written to the repository stops the campaign before anything is committed on top (exit 21). The egress proxy is a guard rail, not a barrier: tools that honour `HTTPS_PROXY` (curl, pip, Python `requests`/`urllib`, most SDKs, and Node's built-in `fetch` on versions that read `NODE_USE_ENV_PROXY`, which the loop sets) go through it, but raw sockets, older Node versions, a browser launched by a test, the Docker daemon and containers do not, and the agent can unset it. The barrier is an egress firewall on the VM, set up by a human; [`MANUAL.md`](MANUAL.md) explains what it takes. The rest of the Docker rules (no `--privileged`, no mount outside the repository, no deleting other projects' containers) and "only these scripts bill, within the task's token budget" are instructions only.
+
+**Codex.** `TEST_CMD_FROM`, `BLOCKERS_SECTION`, the token cap, the VM check and the key withholding do not depend on the CLI. Network, agent-side Docker and paid calls are wired for Claude Code: Codex's `workspace-write` sandbox cuts the network of the agent's commands, the local proxy included, and its only switch (`-c sandbox_workspace_write.network_access=true`) opens every host at once; Docker under that sandbox is undocumented. The preflight says so. Codex as the reviewer is unaffected. `parallel.sh` refuses all of these settings.
+
 ## Guarantees and exit codes
 
 Exit codes are the API: a supervisor (cron, CI, another agent) knows exactly why a campaign stopped.
@@ -112,6 +132,8 @@ Exit codes are the API: a supervisor (cron, CI, another agent) knows exactly why
 | 12 | the branch changed under the loop |
 | 17 | the reviewer modified the repository (it is read-only) |
 | 18 | a process could not be confirmed stopped |
+| 19 | the agent declared its task blocked (`BLOCKERS_SECTION`) |
+| 21 | the API key was written into the repository (`PAID_API_TASKS`) |
 | 130 | stopped on request (`--stop`, `--stop-now`, Ctrl-C) |
 
 The full table, with codes 8, 15 and 16, is in [`MANUAL.md`](MANUAL.md).
@@ -120,7 +142,7 @@ The full table, with codes 8, 15 and 16, is in [`MANUAL.md`](MANUAL.md).
 
 `python3 harness/monitor-server.py` serves a local dashboard (127.0.0.1 only, no external resources): turns, cost and tokens, the test suite as the loop sees it, the review queue, and what the agent is doing right now.
 
-<p align="center"><img src="docs/monitor.png" alt="The harness monitor at the end of the demo campaign: 3 of 3 tasks, suite green as verified by the loop, guardrails ok." width="900"></p>
+<p align="center"><img src="https://github.com/MicheHak/harness-loop/blob/main/docs/monitor.png?raw=true" alt="The harness monitor at the end of the demo campaign: 3 of 3 tasks, suite green as verified by the loop, guardrails ok." width="900"></p>
 
 ## Tested without spending a token
 
@@ -149,7 +171,7 @@ The full table, with codes 8, 15 and 16, is in [`MANUAL.md`](MANUAL.md).
 
 - [`MANUAL.md`](MANUAL.md) — the full reference (French): every setting, guarantee, exit code, the parallel mode, the monitor, and the engine's history.
 - [`PORTAGE.md`](PORTAGE.md) — porting walkthrough, written as a prompt for an agent (French).
-- [`CHANGELOG.md`](CHANGELOG.md) · [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md)
+- [`CHANGELOG.md`](CHANGELOG.md) · [`CONTRIBUTING.md`](https://github.com/MicheHak/harness-loop/blob/main/CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md)
 
 ## License
 

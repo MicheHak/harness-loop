@@ -4,6 +4,81 @@ All notable changes to the engine. Versions follow [semver](https://semver.org/)
 `VERSION` is bumped whenever the engine's behaviour changes, so a project that
 installed the harness months ago can tell which engine it runs.
 
+## 2.11.0 — project capabilities, the operator's setup set aside, campaign-wide parallel caps
+
+### Added
+- `OPERATOR_CONFIG=isolate` (default) | `inherit` (#31). The operator's own CLI
+  setup no longer enters turns and reviews: Claude gets `--setting-sources
+  project,local --strict-mcp-config` (the host project's settings stay); Codex
+  gets what its CLI supports, probed at preflight on `exec resume --help` and
+  `features list` (`--ignore-user-config`, `--disable plugins|apps|hooks`). An
+  older codex is reported. Under isolation Codex uses its own default model:
+  set `MODEL` and `AUDIT_MODEL`.
+- Parallel campaigns (#29): `MAX_COST`, `MAX_TOKENS` and `MAX_WALL_MINUTES`
+  bound the whole campaign — no worker starts once one is reached (exit
+  10/13/14) and each new worker gets what is left. Each worker's logs are kept
+  in `logs/parallel/logs/<id>-r<replay>/` and its turns and reviews are added to
+  the coordinator's `turns.tsv` / `audit.tsv`, so the monitor shows them once a
+  task is integrated. A campaign total is printed at the end.
+- Project capabilities, set in `project.sh` and all off by default: a project
+  that sets none of them gets the same instruction as before, byte for byte.
+  When one is set, the loop injects a "Capacités de ce projet" section after
+  `prompt.md` on every turn; `prompt.md` is not edited.
+  - `ALLOWED_HOSTS`: a local egress proxy (`egress-proxy.py`, new engine file)
+    that lets the agent's commands reach only the listed hosts, answers 403 to
+    the others, logs every attempt to `logs/egress.log`, and reports refused
+    hosts after the turn. A guard rail, not a barrier: MANUAL.md says what
+    bypasses it and what a VM egress firewall takes.
+  - `DOCKER_MODE` (`off` · `harness` · `agent`), `DOCKER_IMAGES`,
+    `DOCKER_ALLOW_NON_VM`: Docker requires a machine detected as a virtual
+    machine unless a human sets `DOCKER_ALLOW_NON_VM=1`; `harness` refuses the
+    agent's `docker` commands, `agent` refuses `docker push`, `docker login`
+    and `docker system prune`, and lists the commands the agent may run,
+    `docker compose version` and `config` included.
+  - `PAID_API_TASKS`, `PAID_API_SCRIPTS`, `PAID_API_MAX_TOKENS`: the loop
+    re-executes itself without `ANTHROPIC_API_KEY` and hands it, as
+    `HARNESS_ANTHROPIC_API_KEY`, only to the agent of the listed tasks. A key
+    printed by an agent is redacted from the logs; a key written into the
+    repository stops the campaign (new exit code 21). A campaign-wide token cap,
+    measured by `project_paid_api_tokens`, stops it with exit code 13.
+  - `BLOCKERS_SECTION`: an agent that declares its task blocked in
+    `PROGRESS.md` stops the campaign (new exit code 19), and a restart is
+    refused until the entry is removed.
+  - `TEST_CMD_FROM`: commands added to `TEST_CMD` from a given task on.
+- `parallel.sh` refuses these settings.
+
+### Fixed
+- The reviewer's cost and tokens are counted: in `MAX_COST`, `MAX_TOKENS`, the
+  status line and the monitor, which folds `REVIEW` notes of `turns.tsv` into
+  their turn. Calls that publish no dollar cost (Codex) are counted apart, and
+  the preflight says `MAX_COST` does not bound them (#34).
+- Misleading messages and checks from the first real campaigns (#30):
+  - the monitor no longer reads "1384 warnings" out of a duration followed by a
+    git warning, shows the real error instead of MCP noise, says when turns went
+    unreviewed, stops polling a finished call, and its server frees its port
+    when stopped;
+  - the cost total keeps its decimals (0.42 $ in the monitor, 0.41 $ in the
+    loop before);
+  - a turn that only committed harness files says so instead of "no commit";
+  - the dirty-tree listing reaches `loop.log`;
+  - `TEST_PATHS_RE` sees `.test.mjs` / `.test.cjs`; a Python project without
+    `pyproject.toml` is detected; the fallback stack is `other`;
+  - workers name the campaign, not the folder; `parallel.sh --check N` works;
+    an integration is named after the worker's work, not its status commit;
+  - `loop.sh --check` runs the between-sessions test-count guard (exit 3, as
+    the launch would); the preflight says `REVIEW_PROVIDER` is unused in solo;
+    `/harness-parallel` launches in cross-review like `/start-harness-loop`;
+  - token totals include the CLI's secondary model (`modelUsage`).
+- `CODEX_DISABLED_MCP_SERVERS` is checked at preflight with `codex mcp list`:
+  a name codex does not declare (a plugin's server) is refused there instead of
+  breaking every review. New `project.sh` files deny `gh issue create` and
+  `gh api` (#31).
+- Kit documentation (#32): PORTAGE steps 0-1 work on a fresh repository and
+  list the whole kit; the kit ships `CHANGELOG.md` and `SECURITY.md`; README
+  links to the repository for `docs/` and `CONTRIBUTING.md`; MANUAL's history
+  points here; `templates/CLAUDE.md` is back under 4 KB; the `project_preverify`
+  warning says how to silence it.
+
 ## 2.10.0 — first real campaigns
 
 Three real campaigns on throwaway projects (a Python CLI, an ES-module Node

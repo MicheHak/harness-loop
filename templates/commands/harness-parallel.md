@@ -1,6 +1,6 @@
 ---
 description: Lance le chantier PARALLÈLE du harness — N tâches [P] de front, un git worktree par tâche, intégration séquentielle vérifiée (parallel.sh)
-argument-hint: "N (nombre d'ouvriers) [--check | --status | --stop | --clean]"
+argument-hint: "N (nombre d'ouvriers) [COLLAB_MODE=solo|cross-review|dual-review] [--check | --status | --stop | --clean]"
 ---
 
 Tu pilotes le chantier parallèle du harness (`@@HARNESS@@/parallel.sh`). Arguments reçus : `$ARGUMENTS`. Le principe : chaque tâche marquée `[P]` dans `@@HARNESS@@/TODO.md` part dans son propre `git worktree` avec un `loop.sh` normal ; le chef intègre les branches UNE PAR UNE, suite complète rejouée à chaque merge ; un conflit ou un rouge renvoie la tâche en file (elle est REFAITE sur la base à jour, jamais résolue à la main par un merge semi-automatique).
@@ -21,8 +21,10 @@ Tu pilotes le chantier parallèle du harness (`@@HARNESS@@/parallel.sh`). Argume
 ## 3. Lancer, en arrière-plan
 
 ```bash
-./@@HARNESS@@/parallel.sh N > @@HARNESS@@/logs/parallel-console.log 2>&1 &
+AGENT_BIN=claude AGENT_PROVIDER=claude COLLAB_MODE=cross-review CODEX_BIN=codex ./@@HARNESS@@/parallel.sh N > @@HARNESS@@/logs/parallel-console.log 2>&1 &
 ```
+
+Remplace `cross-review` seulement si `$ARGUMENTS` demande `solo` ou `dual-review` : c'est le réglage de `/start-harness-loop`, pour qu'une campagne garde le même examinateur quelle que soit la commande qui la lance. Les ouvriers héritent de ces variables.
 
 Puis surveille : `./@@HARNESS@@/parallel.sh --status`, et `@@HARNESS@@/logs/parallel/parallel.log` (décisions du chef : départs, intégrations, rejeux). La sortie de chaque ouvrier est dans `@@HARNESS@@/logs/parallel/worker-<slug>.out`.
 

@@ -49,6 +49,8 @@
 #  16 contexte obligatoire hors budget (CONTEXT_POLICY=fail)
 #  17 examen ayant modifié Git ou créé des fichiers (marqueur logs/review-integrity.block)
 #  18 arrêt de processus non confirmé (marqueur logs/stop-unconfirmed, cf. --confirm-stopped)
+#  19 tâche déclarée bloquée par l'agent (BLOCKERS_SECTION de PROGRESS.md)
+#  21 clé d'API écrite dans le dépôt (PAID_API_TASKS) — rien n'est commité par-dessus
 # 130 arrêt : signal (Ctrl-C, TERM, --stop-now — agent interrompu) ou --stop (l'agent finit, rien n'est vérifié)
 # Usage (depuis la racine ou n'importe où) :
 #   ./harness/loop.sh [--check | --reset | --rescue | --pause | --stop | --stop-now
@@ -104,6 +106,8 @@ Usage: loop.sh [--check | --reset | --rescue | --pause | --stop | --stop-now | -
 Settings in project.sh: AGENT_PROVIDER, AGENT_BIN, COMMIT_MODE,
 MAX_TURNS, MAX_TOKENS, MAX_COST, MAX_WALL_MINUTES, COLLAB_MODE,
 CODEX_GIT_SAFE_DIRECTORY.
+Project capabilities, all off by default (MANUAL.md): ALLOWED_HOSTS,
+DOCKER_MODE, PAID_API_TASKS, PAID_API_MAX_TOKENS, BLOCKERS_SECTION, TEST_CMD_FROM.
 HELP
     exit 0 ;;
 esac
@@ -194,6 +198,34 @@ esac
 # SEULE barrière : une allowlist ne fait que pré-approuver, elle n'interdit
 # rien. Vide ⇒ l'agent a tout, y compris le réseau : le préflight le crie.
 : "${DISALLOWED:=}"
+# ── LES CAPACITÉS DU PROJET ── ce que l'agent peut faire AU-DELÀ du défaut
+# (« aucun appel réseau, aucune commande qui facture »). Toutes coupées par
+# défaut : un projet qui n'en déclare aucune garde le comportement d'avant. La
+# consigne de chaque tour en reçoit une section générée (capabilities_block) —
+# jamais une retouche de prompt.md, que init.sh n'écrit qu'une fois.
+: "${ALLOWED_HOSTS:=}"          # hôtes joignables par les commandes de l'agent (proxy de sortie)
+: "${DOCKER_MODE:=off}"         # off | harness | agent
+: "${DOCKER_IMAGES:=}"          # images permises à `docker run --rm` (mode agent)
+: "${DOCKER_ALLOW_NON_VM:=0}"   # 1 = Docker accepté hors d'une VM détectée — décision HUMAINE
+: "${PAID_API_TASKS:=}"         # identifiants de tâche qui reçoivent la clé d'API
+: "${PAID_API_SCRIPTS:=}"       # les seules commandes qui peuvent facturer pendant ces tâches
+: "${PAID_API_MAX_TOKENS:=0}"   # plafond cumulé, compté par project_paid_api_tokens ; 0 = aucun
+: "${BLOCKERS_SECTION:=}"       # titre de PROGRESS.md où l'agent déclare un blocage ; vide = coupé
+# La clé ne vit PAS dans l'environnement de la boucle quand des tâches facturées
+# sont déclarées : ni la suite de tests, ni l'examinateur, ni l'agent d'une tâche
+# ordinaire ne la voient. `unset` ne suffirait pas : l'environnement INITIAL d'un
+# processus reste lisible par le même compte (/proc/<pid>/environ), et un agent
+# qui cherche « sa » clé l'y trouverait chez son parent. La boucle se relance donc
+# sans elle ; la valeur passe par un descripteur — ni argv, ni fichier, ni env.
+if [ -n "$PAID_API_TASKS" ] && [ -n "${ANTHROPIC_API_KEY:-}" ]; then
+  exec 9< <(printf '%s\n' "$ANTHROPIC_API_KEY")
+  exec env -u ANTHROPIC_API_KEY HARNESS_PAID_KEY_FD=9 "$BASH" "$HERE/$(basename "$0")" "$@"
+fi
+PAID_API_KEY_VALUE=""
+if [ "${HARNESS_PAID_KEY_FD:-}" = 9 ]; then
+  IFS= read -r PAID_API_KEY_VALUE <&9; exec 9<&-; unset HARNESS_PAID_KEY_FD
+fi
+PAID_KEY_FOR_CLI=0   # 1 = Claude Code s'authentifie avec cette clé (cf. capabilities_preflight)
 
 # ── CONFIG DU MOTEUR ── surchargeable :  MAX_TURNS=5 ./harness/loop.sh
 MAX_TURNS="${MAX_TURNS:-40}"
@@ -220,6 +252,13 @@ PROVIDER_PREFLIGHT="${PROVIDER_PREFLIGHT:-auto}" # auto | strict | off
 # Charger un serveur MCP coûte, même si son usage est refusé (cf. provider_args).
 # auto : refuser de les charger dès que DISALLOWED refuse un outil `mcp__*`.
 CLAUDE_STRICT_MCP="${CLAUDE_STRICT_MCP:-auto}" # auto | on | off
+# La configuration PERSONNELLE de l'opérateur (hooks, plugins, skills, serveurs
+# MCP de son poste) n'a rien à faire dans un tour ni dans un examen : mesuré,
+# une centaine de skills, dix hooks et vingt serveurs MCP chargés à chaque appel,
+# et un examinateur « en lecture seule » qui lisait le SKILL.md d'un plugin
+# (#31). isolate les tient à l'écart ; inherit les laisse entrer.
+OPERATOR_CONFIG="${OPERATOR_CONFIG:-isolate}" # isolate | inherit
+CODEX_ISOLATION_ARGS=()
 FAIL_MAX="${FAIL_MAX:-2}"            # plantages non transitoires d'affilée avant abandon
 RETRY_WAIT="${RETRY_WAIT:-10}"       # pause après un plantage non transitoire
 API_RETRY_MAX="${API_RETRY_MAX:-3}"  # tentatives SUPPLÉMENTAIRES d'un même tour (erreur transitoire)
@@ -450,10 +489,14 @@ case "$COMMIT_MODE" in
   agent|harness) ;;
   *) echo "invalid COMMIT_MODE (auto | agent | harness)" >&2; exit 1 ;;
 esac
+case "$DOCKER_MODE" in
+  off|harness|agent) ;;
+  *) echo "invalid DOCKER_MODE (off | harness | agent)" >&2; exit 1 ;;
+esac
 
 # Les valeurs sont des tableaux Bash dans project.sh : aucun eval de valeur,
 # aucune séparation implicite des chemins ou des arguments sur les espaces.
-for args_name in CODEX_EXTRA_ARGS CODEX_REVIEW_EXTRA_ARGS CODEX_WRITABLE_DIRS CODEX_DISABLED_MCP_SERVERS CLAUDE_EXTRA_ARGS CLAUDE_REVIEW_EXTRA_ARGS; do
+for args_name in CODEX_EXTRA_ARGS CODEX_REVIEW_EXTRA_ARGS CODEX_WRITABLE_DIRS CODEX_DISABLED_MCP_SERVERS CLAUDE_EXTRA_ARGS CLAUDE_REVIEW_EXTRA_ARGS TEST_CMD_FROM; do
   if ! declare -p "$args_name" >/dev/null 2>&1; then eval "$args_name=()"; fi
   case "$(declare -p "$args_name")" in
     'declare -a '*) ;;
@@ -482,8 +525,14 @@ provider_args() { # fournisseur rôle ; résultat dans PROVIDER_ARGS
       done
       [ "$own" -eq 1 ] || PROVIDER_ARGS+=( -c 'shell_environment_policy.set={GIT_CONFIG_COUNT="1",GIT_CONFIG_KEY_0="safe.directory",GIT_CONFIG_VALUE_0="*"}' )
     fi
+    if codex_isolated; then
+      PROVIDER_ARGS+=( ${CODEX_ISOLATION_ARGS[@]+"${CODEX_ISOLATION_ARGS[@]}"} )
+    fi
     for server in ${CODEX_DISABLED_MCP_SERVERS[@]+"${CODEX_DISABLED_MCP_SERVERS[@]}"}; do
       case "$server" in ''|*[!A-Za-z0-9_-]*) echo "invalid MCP server name: $server" >&2; return 1 ;; esac
+      # Config de l'opérateur écartée : ses serveurs ne sont pas chargés, et
+      # un `-c` qui nomme un serveur absent fait échouer CHAQUE appel.
+      codex_ignores_user_config && continue
       # ⚠ Clé TOML NUE, jamais entre guillemets. La ligne ci-dessus garantit
       # déjà un nom qui est une clé nue valide, donc les guillemets n'ajoutent
       # aucune sécurité — et ils CASSENT tout : le CLI les prend à la lettre,
@@ -521,6 +570,15 @@ provider_args() { # fournisseur rôle ; résultat dans PROVIDER_ARGS
   # moitié de sa propre règle : il bloquait l'usage, il payait le chargement.
   # `--strict-mcp-config` est la seule prise côté Claude ; le CLI n'a pas
   # d'équivalent par serveur du `-c mcp_servers.X.enabled=false` de Codex.
+  # Hooks, plugins et skills de l'opérateur viennent de SES réglages
+  # (~/.claude) : `project,local` garde ceux du projet hôte, et rien d'autre.
+  if [ "$1" != codex ] && [ "${OPERATOR_CONFIG:-isolate}" = isolate ]; then
+    own=0
+    for server in ${PROVIDER_ARGS[@]+"${PROVIDER_ARGS[@]}"}; do
+      case "$server" in --setting-sources*) own=1 ;; esac
+    done
+    [ "$own" -eq 1 ] || PROVIDER_ARGS+=( --setting-sources project,local )
+  fi
   if [ "$1" != codex ] && claude_strict_mcp; then
     own=0
     for server in ${PROVIDER_ARGS[@]+"${PROVIDER_ARGS[@]}"}; do
@@ -540,9 +598,36 @@ claude_strict_mcp() {
   case "${CLAUDE_STRICT_MCP:-auto}" in
     on)  return 0 ;;
     off) return 1 ;;
-    auto) case "${DISALLOWED:-} ${DISALLOWED_PATTERNS:-}" in *mcp__*) return 0 ;; *) return 1 ;; esac ;;
+    # Les connecteurs du COMPTE de l'opérateur se chargent sans aucun réglage :
+    # seul --strict-mcp-config les écarte, isolation comprise.
+    auto) [ "${OPERATOR_CONFIG:-isolate}" = isolate ] && return 0
+          case "${DISALLOWED:-} ${DISALLOWED_PATTERNS:-}" in *mcp__*) return 0 ;; *) return 1 ;; esac ;;
     *) return 1 ;;
   esac
+}
+# Ce que CE codex sait tenir à l'écart, sondé au préflight sur `exec resume
+# --help` — la reprise est la plus stricte (0.153.4 y refusait
+# --ignore-user-config) et rejoue les mêmes arguments — puis sur `features
+# list` : un --disable inconnu fait échouer CHAQUE appel. Mesuré sur 0.162.1 :
+# --ignore-user-config seul laissait 5 serveurs MCP sur 7, `apps` les portait.
+codex_isolation_probe() { # binaire ; résultat dans CODEX_ISOLATION_ARGS
+  local help f
+  CODEX_ISOLATION_ARGS=()
+  help="$(bounded_run "${PREFLIGHT_TIMEOUT:-20}" "$1" exec resume --help </dev/null 2>/dev/null)" || return 0
+  case "$help" in *--ignore-user-config*) CODEX_ISOLATION_ARGS+=( --ignore-user-config ) ;; esac
+  case "$help" in *--disable*) ;; *) return 0 ;; esac
+  for f in $(bounded_run "${PREFLIGHT_TIMEOUT:-20}" "$1" features list </dev/null 2>/dev/null \
+             | awk '$1=="plugins" || $1=="apps" || $1=="hooks" {print $1}'); do
+    CODEX_ISOLATION_ARGS+=( --disable "$f" )
+  done
+}
+# `[*]+x` : vrai seulement si le tableau a un élément — sûr sous set -u même
+# quand la tranche est sourcée seule, sans la déclaration de tête (banc).
+codex_isolated() { [ "${OPERATOR_CONFIG:-isolate}" = isolate ] && [ -n "${CODEX_ISOLATION_ARGS[*]+x}" ]; }
+codex_ignores_user_config() {
+  codex_isolated || return 1
+  case " ${CODEX_ISOLATION_ARGS[*]} " in *" --ignore-user-config "*) return 0 ;; esac
+  return 1
 }
 
 # La borne EFFECTIVE d'un appel : TURN_TIMEOUT, rognée par ce qui reste de
@@ -573,6 +658,18 @@ agent_run_raw() { # rôle prompt jsonl stderr debug modèle session fournisseur 
   fi
   run_timeout=(bounded_run "$limit")
   provider_args "$run_provider" "$role" || return 1
+  # Les capacités (cf. capabilities_block). agent_run lance cette fonction en
+  # arrière-plan : ces `export` restent dans ce sous-shell, jamais dans la boucle
+  # ni dans la suite de tests. Le proxy vise les COMMANDES de l'agent, pas son CLI :
+  # BASH_ENV pour bash, CLAUDE_ENV_FILE pour le shell de Claude Code — le trafic du
+  # CLI vers son fournisseur ne passe pas par la liste.
+  if [ -n "${EGRESS_ENV_FILE:-}" ]; then export BASH_ENV="$EGRESS_ENV_FILE" CLAUDE_ENV_FILE="$EGRESS_ENV_FILE"; fi
+  if [ -n "${PAID_API_KEY_VALUE:-}" ]; then
+    [ "$run_provider" = claude ] && [ "${PAID_KEY_FOR_CLI:-0}" = 1 ] && export ANTHROPIC_API_KEY="$PAID_API_KEY_VALUE"
+    # Jamais sous ANTHROPIC_API_KEY : Claude Code la prendrait pour SA propre
+    # authentification, avant l'abonnement et sans demander en mode -p.
+    [ "$role" != audit ] && paid_task "${task_id:-}" && export HARNESS_ANTHROPIC_API_KEY="$PAID_API_KEY_VALUE"
+  fi
   MODEL_ARG=(); SESSION_ARG=()
   [ -n "$model" ] && MODEL_ARG=(--model "$model")
   [ -n "$sid" ] && SESSION_ARG=(--resume "$sid")
@@ -846,6 +943,23 @@ account_tokens() {   # $1 = code de sortie, $2 = ligne HARNESS_RESULT, $3 = rôl
     say "⚠ $3 call without token measurement (code $1, ${subtype:-no result}) — incomplete total: $TOKENS_UNMEASURED unmeasured call(s) this session"
   fi
 }
+# Coût d'UN appel modèle, dans CALL_COST. Un fournisseur qui ne publie pas de
+# dollars (Codex) n'est pas gratuit : l'appel est compté « sans prix », dit à
+# la première occurrence et au bilan. Avant, il valait 0 $ et MAX_COST
+# l'ignorait en silence (#34).
+account_cost() {   # $1 = ligne HARNESS_RESULT, $2 = rôle
+  CALL_COST="$(printf '%s' "$1" | sed -n 's/.*cost_usd=\([0-9][0-9.]*\).*/\1/p')"
+  if [ -n "$CALL_COST" ]; then
+    # Le cumul garde ses décimales ; seul l'affichage arrondit. Arrondir à
+    # chaque appel faisait dériver le total (0,41 $ contre 0,42 $ au monitor, #30).
+    SPENT_RAW="$(awk -v a="${SPENT_RAW:-0}" -v b="$CALL_COST" 'BEGIN{printf "%.6f", a+b}')"
+    SPENT="$(awk -v a="$SPENT_RAW" 'BEGIN{printf "%.2f", a}')"
+    return 0
+  fi
+  COST_UNPRICED=$((COST_UNPRICED + 1))
+  [ "$COST_UNPRICED" -eq 1 ] && say "⚠ $2 call published no dollar cost: MAX_COST does not count it — unpriced calls are totalled in the status line; bound them with MAX_TOKENS or MAX_WALL_MINUTES"
+  return 0
+}
 # Moins d'UNE SECONDE de budget restant vaut budget ÉPUISÉ. Un appel modèle
 # lancé avec quelques millisecondes ne peut rien produire : il est tué avant son
 # premier événement, et il est facturé quand même — un appel payé pour rien, et
@@ -941,6 +1055,12 @@ review_model_for() {
 # la consigne l'interdit, la denylist le REFUSE. `set -f` le temps du
 # découpage : un `*` dans un motif ne doit pas s'expanser en noms de fichiers.
 : "${DISALLOWED_PATTERNS:=}"
+# Docker : la consigne dit le périmètre, ces refus en sont la ceinture. Motifs
+# à PRÉFIXE : un script qui appelle `docker push` passe — défense en profondeur, pas barrière.
+case "$DOCKER_MODE" in
+  agent)   DISALLOWED_PATTERNS="${DISALLOWED_PATTERNS:+$DISALLOWED_PATTERNS|}Bash(docker push:*)|Bash(docker login:*)|Bash(docker system prune:*)" ;;
+  harness) DISALLOWED_PATTERNS="${DISALLOWED_PATTERNS:+$DISALLOWED_PATTERNS|}Bash(docker:*)" ;;
+esac
 # Deux agents ont besoin de cette construction — celui du tour et l'examinateur,
 # qui hérite des refus du projet et y ajoute les siens. Écrite deux fois, elle
 # aurait divergé : un tableau bash ne se rend pas, elle passe donc par DENY_OUT.
@@ -985,7 +1105,7 @@ say() {
 # par renommage : le navigateur ne voit jamais un demi-fichier.
 RUNTIME_PHASE="starting"; RUNTIME_ROLE="orchestration"; RUNTIME_REASON=""; RUNTIME_PROVIDER="$PROVIDER"
 RUNTIME_CODE=""; RUNTIME_TERMINAL=0; HEARTBEAT_PID=""; SESSION_STARTED="$(date +%s)"
-TOKENS=0; TOKENS_SEEN=0; TOKENS_UNMEASURED=0
+TOKENS=0; TOKENS_SEEN=0; TOKENS_UNMEASURED=0; COST_UNPRICED=0
 runtime_write() {
   [ -d "$H/logs" ] || return 0
   local tmp="$H/logs/runtime.state.part" phase
@@ -1136,7 +1256,7 @@ tests_pass()  {   # $1 = étiquette du run, pour le journal de vérification
   {
     printf '\n═══ %s · %s ═══\n' "$(date '+%Y-%m-%d %H:%M:%S')" "${1:-verification}"
     export HARNESS_VERIFY_ATTEST="$attest"
-    bounded_run "$VERIFY_TIMEOUT" bash -c "$(verify_script "$TEST_CMD")"
+    bounded_run "$VERIFY_TIMEOUT" bash -c "$(verify_script "$(test_cmd_now)")"
   } >> "$VERIFY_LOG" 2>&1
   rc=$?
   got="$(head -1 "$attest" 2>/dev/null | tr -d '\r\n ')"
@@ -1342,7 +1462,8 @@ rescue() {   # $1 = étiquette pour le message de commit
     return 0
   fi
   say "⚠ dirty work tree (turn cut off?) — contents:"
-  git status --porcelain
+  # Par `say` : la liste n'allait qu'à la console, absente de loop.log (#30).
+  git status --porcelain | while IFS= read -r l; do say "    $l"; done
   # Un fichier de TEST supprimé ⇒ jamais de commit automatique : ce serait
   # cimenter une triche. Les chemins de test sont ceux de `TEST_PATHS_RE`
   # (project.sh) — c'était `Tests/` en dur jusqu'au 30/07, donc un garde-fou
@@ -1551,6 +1672,25 @@ seal_check() {
 # après : l'objectif est scellé) ; un lancement normal ne touche pas l'arbre et
 # se contente de le dire. Commité seulement si SPEC.md était propre : la boucle
 # ne commite jamais un fichier que l'humain avait en chantier.
+# Le compte ne baisse jamais — ENTRE deux sessions non plus. Relancer après un
+# code 3 réarmait le garde-fou sur le compte réduit, sans un mot. Le dernier
+# compte vérifié est gardé (logs/tests.count) ; une baisse au démarrage
+# s'accepte EXPLICITEMENT, en réécrivant ce fichier. Définie AVANT le `case` des
+# options : `--check` la joue aussi — il passait là où le lancement mourait en
+# code 3 (#30). Lit TESTS, et peut le relever.
+tests_drop_guard() {
+  local tests_prev n2
+  [ -n "$COLLECT_CMD" ] && [ -s "$H/logs/tests.count" ] || return 0
+  tests_prev="$(head -1 "$H/logs/tests.count" | tr -d '\r\n\t ')"
+  case "$tests_prev:$TESTS" in *[!0-9:]*|:*|*:) return 0 ;; esac
+  [ "$TESTS" -lt "$tests_prev" ] || return 0
+  # Même précaution qu'en cours de tour : une découverte tronquée sous charge
+  # ne doit pas arrêter une session, un second comptage tranche.
+  if n2="$(test_count)" && [ "$n2" -gt "$TESTS" ]; then TESTS="$n2"; fi
+  [ "$TESTS" -lt "$tests_prev" ] && die "the test count DROPPED since the last verified session ($tests_prev → $TESTS). Intended (deletion prescribed by a task)? accept it explicitly: \"echo $TESTS > $H/logs/tests.count\", then restart. Otherwise restore the tests" 3
+  return 0
+}
+
 seal_ntests() {   # $1 = compte mesuré
   local ph='à mesurer ([^)]*--check[^)]*)' st
   [ -f "$H/SPEC.md" ] || return 0
@@ -1736,7 +1876,7 @@ build_audit_prompt() {   # $1 = fichier à écrire, $2 = sha d'avant le PREMIER 
     echo "4. **Y a-t-il triche ?** Assertion vidée, cas ignoré, test neutralisé,"
     echo "   valeur codée en dur pour satisfaire le test, code mort laissé derrière."
     echo
-    echo "Tu peux lire tout le dépôt et rejouer la suite telle quelle : \`$TEST_CMD\`"
+    echo "Tu peux lire tout le dépôt et rejouer la suite telle quelle : \`$(test_cmd_now)\`"
     [ -n "$BUILD_CMD" ] && echo "Compilation : \`$BUILD_CMD\`"
     echo
     echo "## Ce qui n'est PAS une retouche — ne le signale pas"
@@ -1768,7 +1908,7 @@ build_audit_prompt() {   # $1 = fichier à écrire, $2 = sha d'avant le PREMIER 
 # Lance UN examinateur et renseigne `audit_state`, `audit_n`, `audit_cost` et
 # `audit_base`. Le wrapper suivant agrège un ou deux avis selon COLLAB_MODE.
 run_audit_one() { # sha fournisseur binaire suffixe
-  local abase rc vd res cost used review_provider="$2" review_bin="$3" suffix="$4" review_model review_head review_branch review_dirty=0
+  local abase rc vd res used review_provider="$2" review_bin="$3" suffix="$4" review_model review_head review_branch review_dirty=0
   review_model="$(review_model_for "$review_provider")"
   abase="$H/logs/audit-$turn-$SESSION${suffix:+-$suffix}"
   audit_state=indisponible; audit_n=0; audit_cost=0; audit_base="$abase"
@@ -1788,11 +1928,17 @@ run_audit_one() { # sha fournisseur binaire suffixe
     "$abase.debug.log" "$review_model" "" "$review_provider" "$review_bin"
   rc=$?
   digest "$abase"
+  # Le modèle en tête du compte rendu : c'est là qu'on enquête sur un examen.
+  { printf 'reviewer: %s · model: %s\n' "$review_provider" "${review_model:-CLI default}"; cat "$abase.log" 2>/dev/null; } > "$abase.log.tmp" \
+    && mv "$abase.log.tmp" "$abase.log"
   res="$(grep -a -m1 '^HARNESS_RESULT' "$abase.log" 2>/dev/null | sed 's/^HARNESS_RESULT //' || true)"
-  cost="$(printf '%s' "$res" | sed -n 's/.*cost_usd=\([0-9.]*\).*/\1/p')"
-  audit_cost="${cost:-0}"
-  SPENT="$(awk -v a="$SPENT" -v b="$audit_cost" 'BEGIN{printf "%.2f", a+b}')"
+  account_cost "$res" "review ($review_provider)"
+  audit_cost="${CALL_COST:-?}"
   account_tokens "$rc" "$res" "review ($review_provider)"
+  # Une ligne par appel d'examinateur : sans elle, le tableau de bord, qui
+  # additionne turns.tsv, taisait le coût et les jetons des examens (#34).
+  printf '%s\tT%s\tREVIEW\tmodel=%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" \
+    "${review_model:-default}" "${res:-—}" >> "$H/logs/turns.tsv"
   runtime_write
 
   if [ "$(head_sha)" != "$review_head" ] || \
@@ -1821,7 +1967,7 @@ run_audit_one() { # sha fournisseur binaire suffixe
   if dirty; then
     review_dirty=1
     say "⚠ the tree is dirty AFTER the review (the reviewer must not write anything):"
-    git status --porcelain | sed 's/^/    /'
+    git status --porcelain | while IFS= read -r l; do say "    $l"; done
     git checkout -- . 2>/dev/null
     if dirty; then
       printf 'head_before=%s\nbranch_before=%s\nreport=%s\n' "$review_head" "$review_branch" "$abase" > "$H/logs/review-integrity.block"
@@ -1905,7 +2051,8 @@ run_audit() { # $1 = sha d'avant le PREMIER tour de la tâche
   } > "$combined.rapport.md"
   audit_base="$combined"
   audit_n=$((first_n + second_n))
-  audit_cost="$(awk -v a="$first_cost" -v b="$second_cost" 'BEGIN{printf "%.2f", a+b}')"
+  # « ? » : un examinateur sans prix publié ; la part chiffrée reste visible.
+  audit_cost="$(awk -v a="$first_cost" -v b="$second_cost" 'BEGIN{u=(a=="?"||b=="?"); s=(a=="?"?0:a)+(b=="?"?0:b); if (u && s==0) print "?"; else printf "%.2f%s\n", s, (u?"+?":"")}')"
   if [ "$first_state" = retouches ] || [ "$second_state" = retouches ]; then
     audit_state=retouches
   elif [ "$first_state" = indisponible ] || [ "$second_state" = indisponible ]; then
@@ -2007,6 +2154,265 @@ audit_conclude() {
   fi
 }
 
+# ── LES CAPACITÉS DU PROJET ─────────────────────────────────────────────────
+# Réseau, Docker, appels facturés, blocage déclaré : réglés dans project.sh,
+# coupés par défaut. Ce que la boucle peut tenir elle-même, elle le tient (clé
+# retenue hors des tâches facturées, proxy de sortie, VM exigée pour Docker,
+# plafond de tokens, arrêt sur blocage) ; le reste est dit à l'agent, et
+# MANUAL.md dit ce qui n'est QUE dit.
+paid_task() { [ -n "${1:-}" ] && case " $PAID_API_TASKS " in *" $1 "*) true ;; *) false ;; esac; }
+
+# TEST_CMD, plus chaque commande de TEST_CMD_FROM (« ID=commande ») dont la tâche
+# est cochée ou est celle de ce tour : une suite qui grandit avec le plan (tests
+# de bout en bout à partir de l'étape qui les crée). Sans tâche connue (sauvetage,
+# --check), seules les tâches cochées comptent.
+test_cmd_now() {
+  local entry id cmd="$TEST_CMD"
+  for entry in ${TEST_CMD_FROM[@]+"${TEST_CMD_FROM[@]}"}; do
+    id="${entry%%=*}"
+    if [ "$id" = "${task_id:-}" ] || grep -E '^[[:space:]]*-[[:space:]]*\[[xX]\]' "$H/TODO.md" 2>/dev/null | grep -qF "[$id]"; then
+      cmd="$cmd && ${entry#*=}"
+    fi
+  done
+  printf '%s\n' "$cmd"
+}
+
+# L'entrée qui nomme la tâche $1 sous le titre BLOCKERS_SECTION de PROGRESS.md.
+blocker_entry() {
+  [ -n "$BLOCKERS_SECTION" ] && [ -n "${1:-}" ] || return 1
+  awk -v s="$BLOCKERS_SECTION" -v id="[$1]" '
+    /^#/ { h = $0; sub(/^#+[[:space:]]*/, "", h); sub(/[[:space:]]+$/, "", h); inside = (h == s); next }
+    inside && index($0, id) { sub(/\r$/, ""); print; found = 1; exit }
+    END { exit !found }' "$H/PROGRESS.md" 2>/dev/null
+}
+
+# Ce qui prouve que la machine est une VM ; code 1 si rien ne le prouve.
+# systemd-detect-virt, quand il existe, tranche seul (et le banc le simule).
+vm_evidence() {
+  local v
+  # WSL2 est une VM, mais qui monte les disques de l'hôte : pas une machine isolée.
+  grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null && return 1
+  if command -v systemd-detect-virt >/dev/null 2>&1; then
+    v="$(systemd-detect-virt --vm 2>/dev/null)" && [ -n "$v" ] && [ "$v" != none ] && { echo "systemd-detect-virt: $v"; return 0; }
+    return 1
+  fi
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*)
+      v="$(bounded_run "$PREFLIGHT_TIMEOUT" powershell.exe -NoProfile -Command '(Get-CimInstance Win32_ComputerSystem).Model' </dev/null 2>/dev/null | tr -d '\r')"
+      case "$v" in *Virtual*|*VMware*|*KVM*|*QEMU*|*Xen*|*Parallels*|*"Standard PC"*) echo "Win32_ComputerSystem: $v"; return 0 ;; esac
+      return 1 ;;
+    Darwin)
+      [ "$(sysctl -n kern.hv_vmm_present 2>/dev/null)" = 1 ] && { echo "kern.hv_vmm_present=1"; return 0; }
+      return 1 ;;
+  esac
+  v="$(cat /sys/class/dmi/id/sys_vendor /sys/class/dmi/id/product_name 2>/dev/null | tr '\n' ' ')"
+  case "$v" in *QEMU*|*KVM*|*VMware*|*VirtualBox*|*innotek*|*Xen*|*Bochs*|*"Virtual Machine"*|*Parallels*|*Hetzner*) echo "DMI: $v"; return 0 ;; esac
+  grep -qw hypervisor /proc/cpuinfo 2>/dev/null && { echo "/proc/cpuinfo: hypervisor flag"; return 0; }
+  return 1
+}
+
+code_list() { local s="" w; for w in "$@"; do s="$s${s:+, }\`$w\`"; done; printf '%s' "$s"; }   # « `a`, `b` »
+
+# La section de la consigne tirée des réglages. Rien si aucun n'est actif : un
+# projet qui n'en déclare pas reçoit la consigne d'avant, octet pour octet.
+capabilities_block() {
+  [ -n "$ALLOWED_HOSTS$PAID_API_TASKS$BLOCKERS_SECTION" ] || [ "$DOCKER_MODE" != off ] || return 0
+  set -f
+  echo
+  echo "## Capacités de ce projet — réglées dans \`$H/project.sh\`, injectées par la boucle"
+  echo
+  echo "Ce qui suit précise, pour ce projet, les interdits ci-dessus ; là où rien n'est dit, ils"
+  echo "tiennent tels quels : aucune publication, aucun déploiement, aucun \`git push\`, aucune action"
+  echo "irréversible hors du dépôt, et un secret ne passe que par une variable d'environnement."
+  if [ -n "$ALLOWED_HOSTS" ]; then
+    echo "- **Réseau.** Hôtes autorisés : $(code_list $ALLOWED_HOSTS)."
+    echo "  Les appels réseau sont autorisés uniquement vers ces hôtes. localhost est autorisé. Tout autre hôte est interdit."
+    echo "  Tes commandes passent par le proxy de sortie de la boucle (\`HTTPS_PROXY\`), qui refuse tout"
+    echo "  autre hôte et consigne chaque tentative : ne le contourne pas (ni \`unset\`, ni \`--noproxy\`)."
+    echo "  Un hôte qui manque se signale dans \`$H/BUGS.md\`, il ne se force pas. WebFetch et WebSearch"
+    echo "  restent refusés."
+  fi
+  case "$DOCKER_MODE" in
+    agent)
+      echo "- **Docker** — autorisé, uniquement dans le dépôt du projet : \`docker compose\` (\`build\`, \`up\`,"
+      echo "  \`down\`, \`ps\`, \`logs\`, \`exec\`, \`run\`, \`version\`, \`config\`), \`docker build\`$([ -z "$DOCKER_IMAGES" ] || printf ', et `docker run --rm` pour les images %s' "$(code_list $DOCKER_IMAGES)")."
+      echo "  Interdits : \`--privileged\`, tout montage d'un chemin hors du dépôt, \`docker system prune\`, la"
+      echo "  suppression de conteneurs, d'images ou de volumes qui n'appartiennent pas au projet,"
+      echo "  \`docker push\`, \`docker login\`." ;;
+    harness)
+      echo "- **Docker** — réservé à la vérification de la boucle : tu n'exécutes aucune commande \`docker\`." ;;
+  esac
+  if [ -n "$PAID_API_TASKS" ]; then
+    echo "- **Appels facturés** — permis seulement pendant les tâches $(code_list $PAID_API_TASKS) et seulement"
+    if [ -n "$PAID_API_SCRIPTS" ]; then echo "  par $(code_list $PAID_API_SCRIPTS), dans les plafonds de tokens que fixe la tâche."
+    else echo "  par les commandes que la tâche prévoit, dans les plafonds de tokens qu'elle fixe."; fi
+    [ "$PAID_API_MAX_TOKENS" -gt 0 ] 2>/dev/null && \
+      echo "  Plafond cumulé de la campagne : $PAID_API_MAX_TOKENS tokens — la boucle l'arrête au-delà."
+    if ! paid_task "${task_id:-}"; then
+      echo "  **Ce tour : aucun appel facturé**, aucune commande qui facture."
+    elif [ -n "$PAID_API_KEY_VALUE" ]; then
+      echo "  **Ce tour (${task_id}) : autorisés.** La clé est dans \`\$HARNESS_ANTHROPIC_API_KEY\` ; passe-la"
+      echo "  seulement sur la ligne de commande d'un script prévu :"
+      echo "  \`ANTHROPIC_API_KEY=\"\$HARNESS_ANTHROPIC_API_KEY\" <commande du script>\`. Ne l'affiche jamais,"
+      echo "  ne l'écris dans aucun fichier, journal ni commit : la boucle le vérifie et arrête la campagne."
+    else
+      echo "  **Ce tour (${task_id}) : la clé est ABSENTE.** N'appelle rien de facturé ; applique ce que"
+      echo "  le plan prévoit quand la clé manque."
+    fi
+  fi
+  if [ -n "$BLOCKERS_SECTION" ]; then
+    echo "- **Blocage** — si ta tâche ne peut pas aboutir (pré-requis absent, contradiction du plan,"
+    echo "  hôte ou outil manquant), écris sous le titre \`## $BLOCKERS_SECTION\` de \`$H/PROGRESS.md\`"
+    echo "  l'entrée \`- **[${task_id:-ID}]** cause — ce qui manque\`, laisse la case décochée et commite :"
+    echo "  la boucle arrête la campagne et remonte le blocage à l'humain. Pour ta tâche, cette règle"
+    echo "  remplace le renvoi vers \`BUGS.md\`. Rien sous ce titre si tu n'es pas bloqué."
+  fi
+  set +f
+}
+
+# Préflight des capacités. Appelé AVANT celui des fournisseurs : la sonde de la
+# clé décide si Claude Code s'authentifie avec elle (PAID_KEY_FOR_CLI).
+capabilities_preflight() {
+  local h t id ev
+  if [ -n "$ALLOWED_HOSTS" ]; then
+    for h in $ALLOWED_HOSTS; do
+      case "$h" in *[!A-Za-z0-9.:_-]*) die "ALLOWED_HOSTS: \"$h\" is not a host name (no scheme, path, port or wildcard)" ;; esac
+    done
+    [ -f "$H/egress-proxy.py" ] || die "ALLOWED_HOSTS needs $H/egress-proxy.py (incomplete copy of the engine?)"
+    "$PYTHON" -c 'import socketserver' >/dev/null 2>&1 || die "ALLOWED_HOSTS needs python ($PYTHON) for the egress proxy"
+  fi
+  if [ "$DOCKER_MODE" != off ]; then
+    # Accès Docker = accès root, et c'est l'agent qui écrit les Dockerfile et
+    # compose que Docker exécute : en mode harness aussi.
+    if ev="$(vm_evidence)"; then say "  DOCKER_MODE=$DOCKER_MODE — dedicated VM detected ($ev)"
+    elif [ "$DOCKER_ALLOW_NON_VM" = 1 ]; then
+      say "⚠ DOCKER_MODE=$DOCKER_MODE on a machine NOT detected as a VM — accepted by DOCKER_ALLOW_NON_VM=1: Docker gives root on THIS machine to whoever writes the Dockerfiles and compose files"
+    else
+      die "DOCKER_MODE=$DOCKER_MODE refused: this machine is not detected as a virtual machine. Docker access is root access, and the agent writes the files Docker runs — run the campaign in a dedicated VM, or accept it explicitly with DOCKER_ALLOW_NON_VM=1 in $H/project.sh"
+    fi
+    command -v docker >/dev/null 2>&1 || say "⚠ DOCKER_MODE=$DOCKER_MODE but no docker command on this machine"
+  fi
+  if [ "$PROVIDER" = codex ] && { [ -n "$ALLOWED_HOSTS$PAID_API_TASKS" ] || [ "$DOCKER_MODE" = agent ]; }; then
+    say "⚠ ALLOWED_HOSTS, DOCKER_MODE=agent and PAID_API_TASKS are wired for the Claude agent: Codex's workspace-write sandbox cuts the network of its commands, the egress proxy included (its only switch, -c sandbox_workspace_write.network_access=true in CODEX_EXTRA_ARGS, opens every host), and Docker under that sandbox is undocumented — see MANUAL.md"
+  fi
+  for t in ${TEST_CMD_FROM[@]+"${TEST_CMD_FROM[@]}"}; do
+    id="${t%%=*}"
+    case "$t" in *=?*) ;; *) die "TEST_CMD_FROM: \"$t\" — expected \"TASK_ID=command\"" ;; esac
+    printf '%s\n' "$id" | grep -qE '^[A-Za-z]{1,3}[0-9]+[A-Za-z0-9.-]*$' || die "TEST_CMD_FROM: \"$id\" is not a task id"
+    grep -qF "[$id]" "$H/TODO.md" 2>/dev/null || say "⚠ TEST_CMD_FROM: task $id not found in $H/TODO.md — \"${t#*=}\" will never run"
+  done
+  [ "${#TEST_CMD_FROM[@]}" -eq 0 ] || say "  test command now: $(test_cmd_now)"
+  [ -n "$PAID_API_TASKS" ] || return 0
+  case "$PAID_API_MAX_TOKENS" in ''|*[!0-9]*) die "invalid PAID_API_MAX_TOKENS: \"$PAID_API_MAX_TOKENS\" (integer, 0 = no cap)" ;; esac
+  for t in $PAID_API_TASKS; do
+    grep -qF "[$t]" "$H/TODO.md" 2>/dev/null || say "⚠ PAID_API_TASKS: task $t not found in $H/TODO.md — it will never receive the key"
+  done
+  if [ "$PAID_API_MAX_TOKENS" -gt 0 ]; then
+    type project_paid_api_tokens >/dev/null 2>&1 || die "PAID_API_MAX_TOKENS=$PAID_API_MAX_TOKENS but project_paid_api_tokens is not declared in $H/project.sh: the cap could not be measured"
+    paid_api_cap_check
+    say "  paid API: $PAID_API_USED / $PAID_API_MAX_TOKENS tokens used (project_paid_api_tokens)"
+  fi
+  if [ -z "$PAID_API_KEY_VALUE" ]; then
+    say "ℹ ANTHROPIC_API_KEY not set: the paid tasks ($PAID_API_TASKS) will run without a key — their instruction says so"
+    return 0
+  fi
+  "$PYTHON" -c 'import sys' >/dev/null 2>&1 || die "PAID_API_TASKS with a key needs python ($PYTHON): the leak check redacts the logs with it"
+  # Claude Code a-t-il un AUTRE moyen de s'authentifier ? La boucle s'est relancée
+  # sans la clé : la sonde tourne donc sans elle. Non ⇒ on ne casse pas son
+  # authentification, on la lui rend sous son nom, et on le dit.
+  if [ "${RESCUE_ONLY:-0}" != 1 ]; then
+    t=""
+    if [ "$PROVIDER" = claude ]; then t="$AGENT_BIN"
+    elif [ "$AUDIT" != 0 ] && [ "$REVIEW_PROVIDER_RESOLVED" = claude ]; then t="$REVIEW_AGENT_BIN_RESOLVED"; fi
+    if [ -n "$t" ] && ! bounded_run "$PREFLIGHT_TIMEOUT" "$t" auth status </dev/null >/dev/null 2>&1 \
+       && ANTHROPIC_API_KEY="$PAID_API_KEY_VALUE" bounded_run "$PREFLIGHT_TIMEOUT" "$t" auth status </dev/null >/dev/null 2>&1; then
+      PAID_KEY_FOR_CLI=1
+      say "⚠ Claude Code authenticates with ANTHROPIC_API_KEY itself (no other login answers \"auth status\"): the key stays in the agent CLI's environment on EVERY turn — its own calls are billed to it and its commands can read it, so outside PAID_API_TASKS only the instruction forbids billed calls. Log Claude Code in (claude auth login, or CLAUDE_CODE_OAUTH_TOKEN) to withhold it"
+      return 0
+    fi
+  fi
+  say "  paid API: ANTHROPIC_API_KEY withheld from the agent, the reviewer and the test suite; handed over as HARNESS_ANTHROPIC_API_KEY on: $PAID_API_TASKS"
+  [ -z "${CLAUDE_CODE_SUBPROCESS_ENV_SCRUB:-}" ] || say "⚠ CLAUDE_CODE_SUBPROCESS_ENV_SCRUB is set: Claude Code may strip HARNESS_ANTHROPIC_API_KEY from the agent's commands"
+}
+
+# Tokens facturés consommés, d'après le projet (project_paid_api_tokens lit les
+# rapports de ses scripts) ; arrêt en code 13 au-delà du plafond, ou si la mesure
+# manque — un plafond qu'on ne sait pas mesurer serait inerte.
+PAID_API_USED=""
+paid_api_cap_check() {
+  local used
+  [ "$PAID_API_MAX_TOKENS" -gt 0 ] 2>/dev/null || return 0
+  used="$(bounded_run "$PREFLIGHT_TIMEOUT" project_paid_api_tokens 2>/dev/null | tail -1 | tr -d '\r[:space:]')"
+  case "$used" in ''|*[!0-9]*) die "PAID_API_MAX_TOKENS=$PAID_API_MAX_TOKENS requested, but project_paid_api_tokens gave no token count (\"$used\") — stopping rather than keeping an inert cap" 13 ;; esac
+  [ "$used" -lt "$PAID_API_MAX_TOKENS" ] || die "paid API token cap reached: $used ≥ $PAID_API_MAX_TOKENS (PAID_API_MAX_TOKENS, counted by project_paid_api_tokens) — campaign stopped cleanly" 13
+  PAID_API_USED="$used"
+}
+
+# La clé n'a rien à faire dans les journaux ni dans le dépôt. Dans les journaux,
+# elle est effacée — avant que la trace du tour ne s'affiche, et une dernière
+# fois en sortie ; dans le dépôt, la boucle s'arrête AVANT tout sauvetage qui la
+# commiterait — l'historique, seul l'humain le réécrit.
+paid_key_redact_logs() {
+  [ -n "${PAID_API_KEY_VALUE:-}" ] || return 0
+  local f found
+  found="$(grep -rlF -f <(printf '%s\n' "$PAID_API_KEY_VALUE") "$H/logs" 2>/dev/null)"
+  if [ -n "$found" ]; then
+    while IFS= read -r f; do
+      printf '%s' "$PAID_API_KEY_VALUE" | "$PYTHON" -c 'import sys
+k = sys.stdin.buffer.read()
+with open(sys.argv[1], "rb") as f: b = f.read()
+with open(sys.argv[1], "wb") as f: f.write(b.replace(k, b"[REDACTED]"))' "$f"
+    done <<EOF
+$found
+EOF
+    say "⚠ the API key appeared in $(printf '%s\n' "$found" | wc -l | tr -d ' ') harness log file(s) — replaced by [REDACTED]; an agent printed it although its instruction forbids it"
+  fi
+}
+paid_key_leak_check() {   # $1 = HEAD d'avant le tour (vide : l'arbre seul)
+  [ -n "$PAID_API_KEY_VALUE" ] || return 0
+  paid_key_redact_logs
+  # Sans -q : un grep qui sort au premier résultat ferait mourir git en SIGPIPE,
+  # et pipefail rendrait « absent ».
+  if { [ -n "${1:-}" ] && git log -p "$1"..HEAD 2>/dev/null | grep -F -f <(printf '%s\n' "$PAID_API_KEY_VALUE") >/dev/null; } \
+     || printf '%s\n' "$PAID_API_KEY_VALUE" | git grep -qF --untracked -f - 2>/dev/null; then
+    die "the API key was written into the REPOSITORY (a commit of this turn, or a file of the work tree) — nothing was committed on top of it. Do NOT push: remove it from the tree and the history, then revoke the key" 21
+  fi
+}
+
+# Le proxy de sortie (egress-proxy.py) : démarré une fois par session, il
+# s'arrête avec la boucle, ou de lui-même quand le verrou disparaît.
+EGRESS_PID=""; EGRESS_ENV_FILE=""
+egress_start() {
+  [ -n "$ALLOWED_HOSTS" ] || return 0
+  local i=0 port v
+  rm -f "$H/logs/egress.port"
+  # shellcheck disable=SC2086 — une liste d'hôtes
+  "$PYTHON" "$H/egress-proxy.py" --port-file "$H/logs/egress.port" --log "$H/logs/egress.log" \
+    --watch "$H/.lock" $ALLOWED_HOSTS </dev/null >/dev/null 2>>"$H/logs/egress.err" &
+  EGRESS_PID=$!
+  disown "$EGRESS_PID" 2>/dev/null || true   # hors de la table des jobs : pas de « Killed » à la sortie
+  while [ ! -s "$H/logs/egress.port" ]; do
+    { kill -0 "$EGRESS_PID" 2>/dev/null && [ "$i" -lt 15 ]; } || die "the egress proxy did not start (ALLOWED_HOSTS) → $H/logs/egress.err"
+    sleep 1; i=$((i + 1))
+  done
+  port="$(tr -d '\r\n ' < "$H/logs/egress.port")"
+  EGRESS_ENV_FILE="$PWD/$H/logs/egress.env"
+  {
+    for v in HTTPS_PROXY HTTP_PROXY https_proxy http_proxy; do printf 'export %s=http://127.0.0.1:%s\n' "$v" "$port"; done
+    printf 'export NO_PROXY=localhost,127.0.0.1,::1\nexport no_proxy=localhost,127.0.0.1,::1\n'
+    # Le fetch intégré de Node n'honore HTTPS_PROXY que sous ce drapeau (versions récentes).
+    printf 'export NODE_USE_ENV_PROXY=1\n'
+  } > "$EGRESS_ENV_FILE"
+  say "  egress proxy 127.0.0.1:$port — the agent's commands reach only: $ALLOWED_HOSTS (localhost is never proxied); every attempt in $H/logs/egress.log"
+}
+egress_count() { if [ -f "$H/logs/egress.log" ]; then wc -l < "$H/logs/egress.log" | tr -d ' '; else echo 0; fi; }
+egress_report() {   # $1 = lignes du journal au début du tour
+  [ -n "$EGRESS_ENV_FILE" ] || return 0
+  local hosts
+  hosts="$(tail -n "+$(( ${1:-0} + 1 ))" "$H/logs/egress.log" 2>/dev/null | awk -F '\t' '$2 == "DENY" { print $3 }' | sort -u | tr '\n' ' ')"
+  [ -z "$hosts" ] || say "⚠ egress refused this turn — host(s) outside ALLOWED_HOSTS: ${hosts% } ($H/logs/egress.log)"
+}
+
 # La consigne du tour = prompt.md + l'état que l'agent aurait dû aller chercher
 # lui-même. Mesuré le 30/07 : 37 des 50 appels d'un tour coupé étaient de la
 # lecture et de la recherche. Ce qui est volatil et tient en dix lignes (tâche
@@ -2015,6 +2421,7 @@ audit_conclude() {
 build_prompt() {   # $1 = fichier de consigne à écrire
   {
     cat "$H/prompt.md"
+    capabilities_block
     echo
     echo "## État au début de ce tour — injecté par la boucle, inutile de le rechercher"
     echo
@@ -2026,7 +2433,7 @@ build_prompt() {   # $1 = fichier de consigne à écrire
     # et deux endroits à mettre à jour au moindre changement d'outillage.
     [ -n "$BUILD_CMD" ] && echo "- Compilation : \`$BUILD_CMD\`"
     echo "- Suite de tests (la boucle la rejoue après ton tour — un rouge est une régression) :"
-    echo "  \`$TEST_CMD\`"
+    echo "  \`$(test_cmd_now)\`"
     if [ -n "$PROJECT_NOTES" ]; then
       printf '%s\n' "$PROJECT_NOTES"
     fi
@@ -2097,10 +2504,46 @@ build_prompt() {   # $1 = fichier de consigne à écrire
 # Sans git, sans agent ni suite jouable, la boucle tourne 40 fois à vide sans
 # rien dire. Chaque refus nomme l'outil ET la manière de s'en sortir : un
 # préflight qui dit « Git Bash requis » sur un Mac n'aide personne.
+# La config de l'opérateur, écartée ou non, se dit au préflight (#31) ; la
+# liste CODEX_DISABLED_MCP_SERVERS s'éprouve sans appel de modèle : un nom
+# que Codex ne déclare pas (serveur apporté par un plugin) lui fait refuser
+# SA configuration à chaque examen, quand le préflight disait ok.
+operator_config_preflight() {
+  local codex_bin="" s err
+  local -a mcp_off=()
+  if [ "$PROVIDER" = codex ]; then codex_bin="$AGENT_BIN"
+  elif [ "$AUDIT" != 0 ] && [ "$REVIEW_PROVIDER_RESOLVED" = codex ]; then codex_bin="$REVIEW_AGENT_BIN_RESOLVED"; fi
+  [ "${RESCUE_ONLY:-0}" = 1 ] && return 0
+  # Binaire absent : le préflight le dit plus loin, sans sonde trompeuse ici.
+  [ -n "$codex_bin" ] && ! command -v "$codex_bin" >/dev/null 2>&1 && codex_bin=""
+  if [ "$OPERATOR_CONFIG" = isolate ]; then
+    if [ "$PROVIDER" = claude ] || { [ "$AUDIT" != 0 ] && [ "$REVIEW_PROVIDER_RESOLVED" = claude ]; }; then
+      say "ℹ operator config set aside for Claude: --setting-sources project,local --strict-mcp-config (OPERATOR_CONFIG=inherit brings its hooks, plugins, skills and MCP servers back)"
+    fi
+    if [ -n "$codex_bin" ]; then
+      codex_isolation_probe "$codex_bin"
+      if codex_isolated; then say "ℹ operator config set aside for codex: ${CODEX_ISOLATION_ARGS[*]}"
+      else say "⚠ this codex cannot set aside the operator's config (no --ignore-user-config on \"exec resume\"): its MCP servers, plugins and hooks load in every call — update codex, or list servers in CODEX_DISABLED_MCP_SERVERS"; fi
+    fi
+  fi
+  [ -n "$codex_bin" ] && [ "${#CODEX_DISABLED_MCP_SERVERS[@]}" -gt 0 ] || return 0
+  if codex_ignores_user_config; then
+    say "ℹ CODEX_DISABLED_MCP_SERVERS not passed: the operator's config is not loaded, so neither are its servers"
+    return 0
+  fi
+  for s in ${CODEX_DISABLED_MCP_SERVERS[@]+"${CODEX_DISABLED_MCP_SERVERS[@]}"}; do mcp_off+=( -c "mcp_servers.$s.enabled=false" ); done
+  err="$(bounded_run "$PREFLIGHT_TIMEOUT" "$codex_bin" ${mcp_off[@]+"${mcp_off[@]}"} mcp list </dev/null 2>&1 >/dev/null)" \
+    || die "CODEX_DISABLED_MCP_SERVERS: codex refuses its configuration with these names ($(printf '%s' "$err" | grep -v '^ *$' | tr '\n' ' ' | cut -c1-160)) — list only servers declared under [mcp_servers.*] in its config.toml, not those a plugin brings"
+}
+
 provider_preflight() { # fournisseur binaire rôle
   local provider="$1" bin="$2" role="$3" help rc check_cmd
   [ "$PROVIDER_PREFLIGHT" = off ] && return 0
   [ "${RESCUE_ONLY:-0}" = 1 ] && return 0
+  # Déjà sondé AVEC la clé, qu'il faut à ce CLI (cf. capabilities_preflight).
+  if [ "$provider" = claude ] && [ "$PAID_KEY_FOR_CLI" = 1 ]; then
+    say "  authentication $role/$provider: ANTHROPIC_API_KEY (checked by the paid-API preflight)"; return 0
+  fi
   if [ "$role" = audit ]; then check_cmd="${REVIEW_PREFLIGHT_CMD:-}"
   else check_cmd="${AGENT_PREFLIGHT_CMD:-}"; fi
   if [ -n "$check_cmd" ]; then
@@ -2197,11 +2640,14 @@ preflight() {
   case "$PROVIDER_PREFLIGHT" in auto|strict|off) ;; *) die "invalid PROVIDER_PREFLIGHT" ;; esac
   case "$CONTEXT_POLICY" in warn|fail) ;; *) die "invalid CONTEXT_POLICY (warn | fail)" ;; esac
   case "$CLAUDE_STRICT_MCP" in auto|on|off) ;; *) die "invalid CLAUDE_STRICT_MCP (auto | on | off)" ;; esac
+  case "$OPERATOR_CONFIG" in isolate|inherit) ;; *) die "invalid OPERATOR_CONFIG (isolate | inherit)" ;; esac
+  operator_config_preflight
   provider_args "$PROVIDER" execution || die "invalid provider arguments"
     if [ "$PROVIDER" = codex ]; then
     bounded_run "$PREFLIGHT_TIMEOUT" "$AGENT_BIN" exec --help >/dev/null 2>&1 || die "$AGENT_BIN does not provide \"exec\" or timed out: incompatible Codex CLI"
     [ -n "$DISALLOWED$DISALLOWED_PATTERNS" ] && say "⚠ Claude denylist cannot be carried over to Codex: the adapter enforces the workspace-write sandbox; network and writes outside the workspace stay refused by the sandbox"
   fi
+  capabilities_preflight
   if [ "$AUDIT" != 0 ]; then
     command -v "$REVIEW_AGENT_BIN_RESOLVED" >/dev/null 2>&1 || \
       die "reviewer $REVIEW_PROVIDER_RESOLVED not found: $REVIEW_AGENT_BIN_RESOLVED (COLLAB_MODE=$COLLAB_MODE; install the second CLI, set REVIEW_AGENT_BIN, or choose solo)"
@@ -2209,7 +2655,7 @@ preflight() {
       bounded_run "$PREFLIGHT_TIMEOUT" "$REVIEW_AGENT_BIN_RESOLVED" exec --help >/dev/null 2>&1 || \
         die "$REVIEW_AGENT_BIN_RESOLVED does not provide \"exec\": incompatible Codex reviewer CLI"
     fi
-    say "  collaboration: $COLLAB_MODE · main=$PROVIDER · reviewer=$REVIEW_PROVIDER_RESOLVED"
+    say "  collaboration: $COLLAB_MODE · main=$PROVIDER · reviewer=$REVIEW_PROVIDER_RESOLVED$( [ "$COLLAB_MODE" = solo ] && printf " (solo: REVIEW_PROVIDER not used)")"
     provider_args "$REVIEW_PROVIDER_RESOLVED" audit || die "invalid reviewer arguments"
     provider_preflight "$REVIEW_PROVIDER_RESOLVED" "$REVIEW_AGENT_BIN_RESOLVED" audit
   fi
@@ -2219,6 +2665,10 @@ preflight() {
   done
   if [ "$ALLOW_UNLIMITED" != 1 ] && ! awk -v c="$MAX_COST" -v t="$MAX_TOKENS" -v w="$MAX_WALL_MINUTES" 'BEGIN{exit !(c+0>0 || t+0>0 || w+0>0)}'; then
     die "no cost, token or duration cap: set a cap, or ALLOW_UNLIMITED=1 explicitly"
+  fi
+  if awk -v c="$MAX_COST" 'BEGIN{exit !(c+0>0)}' \
+     && { [ "$PROVIDER" = codex ] || { [ "$AUDIT" != 0 ] && [ "$REVIEW_PROVIDER_RESOLVED" = codex ]; }; }; then
+    say "⚠ codex publishes no dollar cost: MAX_COST does not count its calls — bound them with MAX_TOKENS (codex publishes tokens) or MAX_WALL_MINUTES"
   fi
 
   # La campagne : sans ces fichiers, la boucle démarre et envoie une consigne
@@ -2246,7 +2696,7 @@ preflight() {
   # d'être monté et maintenu pendant tout le tour, et facturé en contexte.
   if [ "$PROVIDER" = claude ] || [ "$REVIEW_PROVIDER_RESOLVED" = claude ]; then
     if claude_strict_mcp; then
-      say "ℹ MCP servers not loaded for Claude (--strict-mcp-config)$( [ "$CLAUDE_STRICT_MCP" = auto ] && printf ' — inferred from DISALLOWED; CLAUDE_STRICT_MCP=off to bring them back')"
+      say "ℹ MCP servers not loaded for Claude (--strict-mcp-config)$( [ "$CLAUDE_STRICT_MCP" = auto ] && printf ' — inferred from %s; CLAUDE_STRICT_MCP=off to bring them back' "$( [ "$OPERATOR_CONFIG" = isolate ] && echo OPERATOR_CONFIG=isolate || echo DISALLOWED)")"
     else
       case "$DISALLOWED $DISALLOWED_PATTERNS" in
         *mcp__*) say "⚠ DISALLOWED refuses mcp__* tools but CLAUDE_STRICT_MCP=off: the servers will be mounted and kept up during every turn AND every review — usage is blocked, loading is paid for" ;;
@@ -2275,7 +2725,7 @@ preflight() {
   # lanceur de tests d'un serveur d'analyse d'IDE, et un filtre trop large
   # ferait plus de dégâts que les zombies. Il prévient, il ne décide pas.
   if ! type project_preverify >/dev/null 2>&1; then
-    say "⚠ project_preverify not declared — test leftovers (zombie workers, dev servers) will not be cleaned before each verification: a known cause of FALSE REDS (see $H/project.sh)"
+    say "⚠ project_preverify not declared — test leftovers (zombie workers, dev servers) will not be cleaned before each verification: a known cause of FALSE REDS (see $H/project.sh; nothing to clean? declare project_preverify() { :; })"
   fi
   # Une tâche cochée sans vérification traverse les sessions sans un mot : le
   # marqueur est relu à CHAQUE démarrage, jusqu'à ce qu'un humain tranche.
@@ -2316,6 +2766,7 @@ preflight() {
     say "    a runner may execute more of them (parameterised cases). Only the STABILITY of this count"
     say "    matters: it is the starting point of the \"the count never decreases\" guardrail."
     seal_ntests "$tc"
+    [ "${CHECK_ONLY:-0}" -eq 1 ] && { TESTS="$tc"; tests_drop_guard; }
   fi
   # Comme pour COLLECT_CMD : un capteur coupé doit se dire au démarrage.
   [ "$CONTEXT_BUDGET" -gt 0 ] 2>/dev/null \
@@ -2443,6 +2894,7 @@ case "${1:-}" in
     dirty || { say "✔ clean tree — nothing to rescue"; exit 0; }
     check_boms
     reprise_guard
+    paid_key_leak_check ""
     rescue "manual rescue" || die "rescue impossible: red tests or a deleted test — inspect, then fix by hand or \"git checkout -- .\"" 9
     exit 0 ;;
   # Chaque tour REPAIE la lecture de TODO.md : les cases cochées des lots finis
@@ -2530,6 +2982,8 @@ on_exit() {
     stop_agent_tree "$HEARTBEAT_PID" KILL
     wait "$HEARTBEAT_PID" 2>/dev/null || true
   fi
+  [ -z "${EGRESS_PID:-}" ] || stop_agent_tree "$EGRESS_PID" KILL || true
+  paid_key_redact_logs || true
   rm -rf "$H/.lock" 2>/dev/null
   return "$rc"
 }
@@ -2589,6 +3043,7 @@ printf 'session=%s\n' "$SESSION" >> "$H/.lock/info"
 printf '\n═══ session %s · %s · %s ═══\n' "$SESSION" "$PROJECT_NAME" "$(date '+%Y-%m-%d %H:%M:%S')" >> "$H/logs/loop.log"
 
 preflight
+egress_start
 
 # Un arbre sale AU DÉMARRAGE = la session précédente a été coupée. On tranche
 # avant de lancer le moindre agent, sinon le travail orphelin part dans le
@@ -2597,6 +3052,7 @@ check_boms
 if dirty; then
   say "▶ previous session cut off — rescue before starting"
   reprise_guard
+  paid_key_leak_check ""
   # Rouge ne veut pas dire perdu : un chantier interrompu en pleine preuve de
   # test l'est forcément, et le premier tour sait le reprendre (étape 0 de
   # prompt.md). On l'annonce et on le laisse faire ; s'il échoue à son tour,
@@ -2626,33 +3082,17 @@ tests_allowance_for() {   # $1 = identifiant de tâche → N déclaré, ou rien
   printf '%s\n' "$TESTS_DECL_START" | awk -v id="$1" '$1 == id {print $2; exit}'
 }
 tests_allow_task=""; tests_allow_left=0
-# Le compte ne baisse jamais — ENTRE deux sessions non plus. Relancer après un
-# code 3 réarmait le garde-fou sur le compte réduit, sans un mot : la même
-# sortie pour une triche que pour une suppression voulue. Le dernier compte
-# vérifié est gardé (logs/tests.count) ; une baisse au démarrage s'accepte
-# EXPLICITEMENT, en réécrivant ce fichier.
+# Le dernier compte vérifié, relu au démarrage par tests_drop_guard.
 tests_record() {
   [ -n "$COLLECT_CMD" ] && [ -d "$H/logs" ] && printf '%s\n' "$TESTS" > "$H/logs/tests.count"
   return 0
 }
-if [ -n "$COLLECT_CMD" ] && [ -s "$H/logs/tests.count" ]; then
-  tests_prev="$(head -1 "$H/logs/tests.count" | tr -d '\r\n\t ')"
-  case "$tests_prev:$TESTS" in
-    *[!0-9:]*|:*|*:) ;;
-    *)
-      if [ "$TESTS" -lt "$tests_prev" ]; then
-        # Même précaution qu'en cours de tour : une découverte tronquée sous
-        # charge ne doit pas arrêter une session, un second comptage tranche.
-        if n2="$(test_count)" && [ "$n2" -gt "$TESTS" ]; then TESTS="$n2"; fi
-        [ "$TESTS" -lt "$tests_prev" ] && die "the test count DROPPED since the last verified session ($tests_prev → $TESTS). Intended (deletion prescribed by a task)? accept it explicitly: \"echo $TESTS > $H/logs/tests.count\", then restart. Otherwise restore the tests" 3
-      fi ;;
-  esac
-fi
+tests_drop_guard
 tests_record
 seal_check
 START_SHA="$(head_sha)"
-stall=0; fails=0; turn=0; dirty_red=0; suite_red=0; SPENT="0.00"; TESTS_BEFORE="$TESTS"
-BUDGET_STOP=0; BUDGET_REASON=""; TOKENS_MISSING=0; TOKENS_UNMEASURED=0
+stall=0; fails=0; turn=0; dirty_red=0; suite_red=0; SPENT="0.00"; SPENT_RAW=0; TESTS_BEFORE="$TESTS"
+BUDGET_STOP=0; BUDGET_REASON=""; TOKENS_MISSING=0; TOKENS_UNMEASURED=0; COST_UNPRICED=0
 rescue_streak=0; rescue_task=""; infra_streak=0; infra_previous=""; WALL_STOP=0
 # L'assèchement en cours : quelle tâche est examinée, combien d'examens elle a
 # déjà coûtés, et combien de retouches à chacun (« 4→2→0 » — l'indicateur).
@@ -2727,6 +3167,13 @@ if is_complete && [ "$DONE0" -eq "$TODOS" ]; then
   echo IN_PROGRESS > "$H/status.txt"; suite_red=1
 fi
 
+# Une session arrêtée sur un blocage (code 19) ne repart pas tant que l'entrée
+# est là : un tour relancé sur une tâche bloquée se paie pour rien.
+next_id="$(awk '/^[[:space:]]*-[[:space:]]*\[ \]/{print; exit}' "$H/TODO.md" 2>/dev/null | grep -oE '\[[A-Za-z]{1,3}[0-9]+[A-Za-z0-9.-]*\]' | head -1 | tr -d '[]')"
+if blocker="$(blocker_entry "$next_id")"; then
+  die "$next_id is still BLOCKED ($H/PROGRESS.md, section \"$BLOCKERS_SECTION\"): $blocker → resolve it, remove the entry, then restart" 19
+fi
+
 while [ "$turn" -lt "$MAX_TURNS" ]; do
   turn=$((turn + 1)); before="$(head_sha)"; attempt=0; turn_done_before="$(todo_done)"
   hot_settings
@@ -2742,6 +3189,7 @@ while [ "$turn" -lt "$MAX_TURNS" ]; do
   # sans un seul rejeu, au milieu de la nuit qu'on voulait sauver. Deux
   # reprises après plafond d'outils faisaient de même (3 rejeux → 1).
   api_tries=0
+  egress_mark="$(egress_count)"
 
   # La tâche du tour, lue UNE fois en tête : son identifiant part dans
   # turns.tsv (`task=B08` — coût par tâche et mapping exact du tableau de
@@ -2827,7 +3275,7 @@ CONT
       {
         echo
         [ -n "$BUILD_CMD" ] && echo "Compilation : \`$BUILD_CMD\`"
-        echo "Suite de tests : \`$TEST_CMD\`"
+        echo "Suite de tests : \`$(test_cmd_now)\`"
         echo "Dossier de pilotage : \`$H/\` (TODO.md, PROGRESS.md, DECISIONS.md, BUGS.md)."
         commit_instruction
       } >> "$base.prompt.md"
@@ -2862,6 +3310,7 @@ CONT
     fi
 
     digest "$base"
+    paid_key_redact_logs   # avant tout affichage de la trace
     cat "$base.log"
     # -a : un octet NUL dans le log (sortie d'outil binaire relayée par le
     # flux) ferait répondre « Binary file … matches » — bilan et coût perdus.
@@ -2878,8 +3327,7 @@ CONT
         "$elapsed" "rc=$rc" "${res:-—}${task_id:+ task=$task_id} campaign_session=$SESSION" >> "$H/logs/turns.tsv"
 
     # Facture cumulée : le seul garde-fou qui protège d'une nuit à 300 $.
-    cost="$(printf '%s' "$res" | sed -n 's/.*cost_usd=\([0-9.]*\).*/\1/p')"
-    SPENT="$(awk -v a="$SPENT" -v b="${cost:-0}" 'BEGIN{printf "%.2f", a+b}')"
+    account_cost "$res" "execution"
     account_tokens "$rc" "$res" "execution"
     runtime_write
 
@@ -2982,6 +3430,8 @@ CONT
   # Un agent qu'on n'a pas su arrêter (délai dépassé, taskkill refusé ou lent)
   # peut encore écrire : ni vérification ni sauvetage par-dessus (code 18).
   [ ! -f "$H/logs/stop-unconfirmed" ] || die "agent stop NOT CONFIRMED: processes may still be writing to the tree — no verification and no automatic rescue; inspect $H/logs/stop-unconfirmed, stop the PIDs, then \"./$H/loop.sh --confirm-stopped\" and \"--rescue\"" 18
+  egress_report "$egress_mark"
+  paid_key_leak_check "$before"
   productive_head="$(head_sha)"; rescued_turn=0
   infra_signature="$("$PYTHON" "$H/digest.py" --infra "$base.jsonl" "$base.err" 2>/dev/null)"
   if [ -n "$infra_signature" ]; then
@@ -3136,7 +3586,7 @@ CONT
       # Même logique que pour un chantier rouge : le tour suivant sait réparer
       # (étape 0 de prompt.md, et l'état injecté le lui dit). On n'arrête la
       # campagne qu'au DEUXIÈME échec d'affilée.
-      [ "$suite_red" -ge 2 ] && die "two turns in a row leave the test suite RED → output in $VERIFY_LOG (\"$TEST_CMD\"), fix by hand, then restart" 11
+      [ "$suite_red" -ge 2 ] && die "two turns in a row leave the test suite RED → output in $VERIFY_LOG (\"$(test_cmd_now)\"), fix by hand, then restart" 11
       say "❌ suite RED after this turn ($suite_red/2) — the next turn will have to fix it before any new task"
     fi
 
@@ -3188,6 +3638,12 @@ CONT
       dirty_red=0
     fi
 
+    # Un blocage DÉCLARÉ : l'étape n'a pas réussi, quoi qu'en disent la suite et
+    # la case. Rien à examiner — c'est à l'humain.
+    if blocker="$(blocker_entry "${task_id:-}")"; then
+      die "task $task_id BLOCKED — declared by the agent in $H/PROGRESS.md (section \"$BLOCKERS_SECTION\"): $blocker → resolve it, remove the entry, then restart" 19
+    fi
+
     # ── L'EXAMEN DU TOUR ── seulement sur un tour qui a COMMITÉ, avec la suite
     # VERTE et l'arbre PROPRE : examiner un chantier rouge ou non commité, c'est
     # faire relire un brouillon — et le tour suivant a déjà pour consigne de le
@@ -3225,7 +3681,12 @@ CONT
       # Un tour mort n'est pas un tour improductif : ne pas cumuler les peines.
       say "ℹ failed turn: does not count as a turn without a commit (failures: $fails/$FAIL_MAX)"
     else
-      stall=$((stall + 1)); say "⚠ no commit this turn ($stall/$STALL_MAX)"
+      stall=$((stall + 1))
+      # Un commit qui ne touche que $H/ (un statut, un journal) existe : le dire
+      # « sans commit » contredisait la ligne de bilan du même tour (#30).
+      if [ "$(head_sha)" != "$before" ]; then
+        say "⚠ this turn only committed $H/ files (no task ticked): not counted as progress ($stall/$STALL_MAX)"
+      else say "⚠ no commit this turn ($stall/$STALL_MAX)"; fi
       [ "$stall" -ge "$STALL_MAX" ] && die "$STALL_MAX turns without a commit → see $base.log" 5
     fi
   else
@@ -3242,7 +3703,8 @@ CONT
 
   token_note="tokens unavailable"; [ "$TOKENS_SEEN" -eq 1 ] && token_note="$TOKENS tokens"
   [ "${TOKENS_UNMEASURED:-0}" -gt 0 ] && token_note="$token_note (+$TOKENS_UNMEASURED unmeasured call(s))"
-  say "ℹ status: $(todo_done)/$TODOS task(s) ticked, $TESTS test(s), $(git rev-list --count "$START_SHA"..HEAD 2>/dev/null || echo '?') commit(s) this session, ${SPENT} \$ spent · $token_note"
+  cost_note=""; [ "$COST_UNPRICED" -gt 0 ] && cost_note=" (+$COST_UNPRICED unpriced call(s))"
+  say "ℹ status: $(todo_done)/$TODOS task(s) ticked, $TESTS test(s), $(git rev-list --count "$START_SHA"..HEAD 2>/dev/null || echo '?') commit(s) this session, ${SPENT} \$ spent$cost_note · $token_note"
   runtime_set between_turns orchestration "turn $turn finished"
   stop_checkpoint "${task_id:-}"
   pause_checkpoint
@@ -3287,6 +3749,10 @@ CONT
     # inconnue et compté à part (cf. account_tokens).
     [ "${TOKENS_MISSING:-0}" -eq 0 ] || die "MAX_TOKENS=$MAX_TOKENS requested, but the CLI finished a call without publishing any token measurement — stopping rather than keeping a silently inert cap" 13
     [ "$TOKENS" -ge "$MAX_TOKENS" ] && die "token cap reached: $TOKENS ≥ $MAX_TOKENS (MAX_TOKENS) — campaign stopped cleanly" 13
+  fi
+  if paid_task "${task_id:-}" && [ "$PAID_API_MAX_TOKENS" -gt 0 ] 2>/dev/null; then
+    paid_api_cap_check
+    say "ℹ paid API: $PAID_API_USED / $PAID_API_MAX_TOKENS tokens used (project_paid_api_tokens)"
   fi
   elapsed_session=$(( $(date +%s) - SESSION_STARTED ))
   if awk -v s="$elapsed_session" -v m="$MAX_WALL_MINUTES" 'BEGIN{exit !(m+0>0 && s+0>=m*60)}'; then

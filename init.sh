@@ -17,7 +17,7 @@
 #   ./harness/init.sh --export <folder>
 #   ./harness/init.sh --commands-only
 #   known stacks: dotnet node python go rust maven gradle make
-#                 flutter dart php autre
+#                 flutter dart php other
 #
 # `--commands-only` regenerates `.claude/commands/` from the templates — the
 # missing ones AND the ones that already exist — without touching a single
@@ -72,6 +72,7 @@ while [ $# -gt 0 ]; do
     *) die "unknown option: $1" ;;
   esac
 done
+[ "$STACK" = autre ] && STACK=other   # l'ancien nom, toujours accepté
 
 [ -d "$HERE/templates" ] || die "$H/templates/ missing: the harness copy is incomplete"
 
@@ -139,7 +140,7 @@ write_manifest() {   # $1 = destination, $2 = version exportée
 # plutôt qu'une exclusion : une exclusion oublie le fichier qu'on vient
 # d'ajouter et laisse fuir une campagne ; une inclusion ne livre au pire qu'un
 # kit incomplet, et `loop.sh` le dit à la première seconde.
-ENGINE_FILES="loop.sh parallel.sh digest.py init.sh lint.sh fake-agent.sh selftest.sh regression-tests.sh monitor-selftest.cjs monitor-server.py monitor-server-test.py harness-monitor.html README.md MANUAL.md PORTAGE.md LICENSE VERSION .gitattributes"
+ENGINE_FILES="loop.sh parallel.sh digest.py egress-proxy.py init.sh lint.sh fake-agent.sh selftest.sh regression-tests.sh monitor-selftest.cjs monitor-server.py monitor-server-test.py harness-monitor.html README.md MANUAL.md PORTAGE.md CHANGELOG.md SECURITY.md LICENSE VERSION .gitattributes"
 ENGINE_DIRS="templates ci assets"
 # Jamais exportés : ils appartiennent à la CAMPAGNE du projet d'origine. Un kit
 # qui les embarque fait échouer le préflight du projet d'accueil sur un fichier
@@ -388,7 +389,9 @@ detect_stack() {
   { [ -f build.gradle ] || [ -f build.gradle.kts ]; } && { echo gradle; return; }
   { [ -f pyproject.toml ] || [ -f setup.py ] || [ -f requirements.txt ]; } && { echo python; return; }
   [ -f Makefile ]          && { echo make;   return; }
-  echo autre
+  # Un projet Python sans manifeste (scripts et tests seuls) existe (#30).
+  git ls-files -- '*.py' 2>/dev/null | grep -q . && { echo python; return; }
+  echo other
 }
 [ -n "$STACK" ] || STACK="$(detect_stack)"
 
@@ -424,7 +427,7 @@ stack_defaults() {   # $1 = pile
     T_BUILD=''
     T_COLLECT="git grep -hoE '(^|[^a-zA-Z])(it|test)(\.[a-z]+)?[[:space:]]*\(' -- '*.test.*' '*.spec.*'"
     T_PATTERN='\('
-    T_TESTPATHS='(^|/)(test|tests|__tests__|spec)/|\.(test|spec)\.[jt]sx?$'
+    T_TESTPATHS='(^|/)(test|tests|__tests__|spec)/|\.(test|spec)\.[cm]?[jt]sx?$'
     T_CODEPATHS='\.(js|jsx|ts|tsx|mjs|cjs|vue|svelte)$' ;;
   python)
     T_TEST='python -m pytest -q'
@@ -551,7 +554,7 @@ sig_stack() {   # $1 = chemin d'un fichier-signature → nom de pile
     go.mod)         echo go ;;
     Cargo.toml)     echo rust ;;
     *.csproj)       echo dotnet ;;
-    *)              echo autre ;;
+    *)              echo other ;;
   esac
 }
 
@@ -702,6 +705,8 @@ AGENT_BIN="\${AGENT_BIN:-claude}"
 AGENT_PROVIDER="\${AGENT_PROVIDER:-auto}"
 # Topologie de collaboration. \`solo\` reste compatible avec une machine qui n'a
 # qu'un CLI ; les commandes interactives lancent explicitement cross-review.
+# REVIEW_PROVIDER ne sert qu'hors solo : en solo, le fournisseur principal
+# s'examine lui-même.
 COLLAB_MODE="\${COLLAB_MODE:-solo}"
 REVIEW_PROVIDER="\${REVIEW_PROVIDER:-other}"
 CLAUDE_BIN="\${CLAUDE_BIN:-claude}"
@@ -721,6 +726,12 @@ PROVIDER_PREFLIGHT="\${PROVIDER_PREFLIGHT:-auto}"
 # Secondes accordées à l'arrêt d'un arbre de processus et à sa confirmation ;
 # au-delà, code 18 et marqueur logs/stop-unconfirmed (cf. --confirm-stopped).
 STOP_TIMEOUT="\${STOP_TIMEOUT:-10}"
+# La configuration PERSONNELLE de l'opérateur — hooks, plugins, skills et
+# serveurs MCP de son poste — reste hors des tours et des examens :
+# \`isolate\` (le défaut). \`inherit\` la laisse entrer : à réserver au projet
+# qui a besoin d'un serveur MCP ou d'un fournisseur réglé dans cette config.
+# En isolate, Codex prend son modèle par défaut à lui : fixe MODEL et AUDIT_MODEL.
+OPERATOR_CONFIG="\${OPERATOR_CONFIG:-isolate}"
 AGENT_PREFLIGHT_CMD="\${AGENT_PREFLIGHT_CMD:-}"
 REVIEW_PREFLIGHT_CMD="\${REVIEW_PREFLIGHT_CMD:-}"
 # Le bac à sable de Codex peut exécuter l'agent sous un AUTRE compte que le
@@ -870,6 +881,8 @@ fi
 # workers de test zombies qui verrouillent un fichier, serveur de dev resté
 # vivant sur le port de l'application. Vécu : trois arrêts injustifiés et un
 # COMPLETE légitime rejeté, uniquement à cause de ces deux causes.
+# Rien à nettoyer ici ? « project_preverify() { :; } » le dit en clair, et
+# fait taire l'avertissement du préflight.
 # project_preverify() {
 #   pkill -f "mon-runner-de-tests" 2>/dev/null
 #   true
@@ -886,7 +899,47 @@ DISALLOWED="\${DISALLOWED:-WebFetch WebSearch Artifact CronCreate CronList CronD
 # espaces), séparés par « | ». Par défaut : la PUBLICATION est refusée
 # MÉCANIQUEMENT — la boucle travaille, l'humain livre après relecture. Un agent
 # de clôture a déjà poussé et ouvert une PR sur la foi d'un fichier du projet.
-DISALLOWED_PATTERNS="\${DISALLOWED_PATTERNS:-Bash(git push:*)|Bash(gh pr create:*)|Bash(gh pr merge:*)|Bash(gh release:*)}"
+# Les issues aussi : la règle 4 de CLAUDE.md s'adresse à l'humain, pas à
+# l'agent (#31). Un projet qui veut que l'agent en ouvre le décide ici.
+DISALLOWED_PATTERNS="\${DISALLOWED_PATTERNS:-Bash(git push:*)|Bash(gh pr create:*)|Bash(gh pr merge:*)|Bash(gh release:*)|Bash(gh issue create:*)|Bash(gh api:*)}"
+
+# ── Les capacités du projet ── ce que l'agent peut faire AU-DELÀ du défaut (aucun
+# réseau, aucun Docker, aucun appel facturé). Toutes COUPÉES par défaut : la
+# boucle en tire, à chaque tour, une section de la consigne — prompt.md n'est
+# pas à retoucher. Ce que la boucle tient elle-même et ce qui n'est QUE dit à
+# l'agent : MANUAL.md, « Les capacités du projet ». Câblées pour Claude.
+#
+# Hôtes joignables par les commandes de l'agent, séparés par des espaces (nom
+# seul : ni schéma, ni port, ni joker). Non vide ⇒ un proxy de sortie local ne
+# laisse passer qu'eux ; localhost reste permis. Garde-fou, pas barrière.
+ALLOWED_HOSTS="\${ALLOWED_HOSTS:-}"
+# Docker : off, harness (la boucle seule : suite de tests, project_preverify),
+# agent (l'agent aussi, commandes listées dans sa consigne). Exige une VM
+# détectée ; DOCKER_ALLOW_NON_VM=1 l'accepte ailleurs — décision HUMAINE, Docker
+# donne root sur la machine à qui écrit les Dockerfile. DOCKER_IMAGES : les
+# images permises à \`docker run --rm\` (mode agent).
+DOCKER_MODE="\${DOCKER_MODE:-off}"
+DOCKER_IMAGES="\${DOCKER_IMAGES:-}"
+DOCKER_ALLOW_NON_VM="\${DOCKER_ALLOW_NON_VM:-0}"
+# Appels facturés : les tâches qui reçoivent ANTHROPIC_API_KEY (sous le nom
+# HARNESS_ANTHROPIC_API_KEY ; hors d'elles, ni l'agent ni la suite ne la voient),
+# les seules commandes qui peuvent facturer, et un plafond de tokens cumulé
+# (0 = aucun) que mesure project_paid_api_tokens.
+PAID_API_TASKS="\${PAID_API_TASKS:-}"
+PAID_API_SCRIPTS="\${PAID_API_SCRIPTS:-}"
+PAID_API_MAX_TOKENS="\${PAID_API_MAX_TOKENS:-0}"
+# Obligatoire avec un plafond : un entier sur stdout, les tokens déjà facturés,
+# lus dans les rapports des scripts. Sans mesure, la boucle refuse de démarrer.
+# project_paid_api_tokens() {
+#   cat reports/*.tokens 2>/dev/null | awk '{ n += \$1 } END { print n + 0 }'
+# }
+# Titre de PROGRESS.md sous lequel l'agent déclare sa tâche bloquée
+# (« - **[T7]** cause ») : la boucle s'arrête en code 19. Vide = coupé.
+BLOCKERS_SECTION="\${BLOCKERS_SECTION:-}"
+# Commandes ajoutées à TEST_CMD à partir d'une tâche, « ID=commande » : jouées
+# dès que la tâche est celle du tour ou qu'elle est cochée. Tableau Bash, par
+# exemple : TEST_CMD_FROM=('T8=./scripts/e2e.sh' 'T9=./scripts/build-images.sh')
+TEST_CMD_FROM=()
 EOF
   note "✔ $H/project.sh written"
 fi

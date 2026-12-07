@@ -21,8 +21,25 @@ set -uo pipefail
 
 if [ "${1:-}" = auth ] || [ "${1:-}" = login ]; then
   [ "${2:-}" = --help ] && { echo 'status'; exit 0; }
+  # FAKE_AUTH_NEEDS_KEY=1 : un CLI qui ne s'authentifie qu'avec ANTHROPIC_API_KEY.
+  if [ "${2:-}" = status ] && [ "${FAKE_AUTH_NEEDS_KEY:-0}" = 1 ] && [ -z "${ANTHROPIC_API_KEY:-}" ]; then exit 1; fi
   [ "${2:-}" = status ] && exit "${FAKE_AUTH_STATUS:-0}"
 fi
+
+# Sondes de l'isolation (#31) : ni scénario ni quota. FAKE_CODEX_FEATURES
+# (séparées par des virgules) imite un codex récent, qui accepte
+# --ignore-user-config à la reprise et liste ses fonctions ; vide, un codex
+# 0.153.4, qui ne l'accepte pas.
+if [ "${1:-}" = features ] && [ "${2:-}" = list ]; then
+  for f in $(printf '%s' "${FAKE_CODEX_FEATURES:-}" | tr ',' ' '); do printf '%s  stable  true\n' "$f"; done
+  exit 0
+fi
+if [ "${1:-}" = exec ] && [ "${2:-}" = resume ] && [ "${3:-}" = --help ]; then
+  printf 'Usage: codex exec resume [OPTIONS]\n  -c, --config <key=value>\n'
+  [ -n "${FAKE_CODEX_FEATURES:-}" ] && printf '      --enable <FEATURE>\n      --disable <FEATURE>\n      --ignore-user-config\n'
+  exit 0
+fi
+case " $* " in *" mcp list "*) exit "${FAKE_MCP_LIST_RC:-0}" ;; esac
 
 # Le préflight Codex vérifie l'existence du sous-commande `exec`. Cette sonde ne
 # doit consommer ni scénario ni quota du faux agent.
@@ -45,6 +62,7 @@ if [ "${1:-}" = exec ] && [ "${2:-}" = resume ]; then
     case "$a" in
       -c|--config|-m|--model|-i|--image|--enable|--disable|--thread-source) expect_value=1 ;;
       -|--json|--last|--all|--strict-config|--skip-git-repo-check|--ephemeral|--dangerously-*|-c*|-m*) ;;
+      --ignore-user-config) [ -n "${FAKE_CODEX_FEATURES:-}" ] || { echo "error: unexpected argument '$a' found" >&2; exit 2; } ;;
       --*|-?) echo "error: unexpected argument '$a' found" >&2; exit 2 ;;
     esac
   done
@@ -101,6 +119,16 @@ done >> "$(dirname "$STATE")/$ARGV"
 [ -n "$STDIN_PROMPT" ] && printf '<PROMPT_STDIN>\n' >> "$(dirname "$STATE")/$ARGV"
 n=$(cat "$STATE" 2>/dev/null || echo 0)
 n=$((n + 1)); echo "$n" > "$STATE"
+# Ce que l'environnement de l'appel PORTE — la présence, jamais une valeur. Et
+# ce qu'un agent trouverait chez la boucle elle-même (/proc/<pid>/environ).
+loopenv=na
+lpid="$(sed -n 's/^pid=//p' harness/.lock/info 2>/dev/null | head -1 | tr -d '\r')"
+if [ -n "$lpid" ] && [ -r "/proc/$lpid/environ" ]; then
+  if tr '\0' '\n' < "/proc/$lpid/environ" | grep -q '^ANTHROPIC_API_KEY=.'; then loopenv=key; else loopenv=clean; fi
+fi
+printf '%s n=%s ANTHROPIC_API_KEY=%s HARNESS_ANTHROPIC_API_KEY=%s HTTPS_PROXY=%s loopenv=%s\n' \
+  "$([ "$is_audit" -eq 1 ] && echo audit || echo turn)" "$n" "${ANTHROPIC_API_KEY:+set}" \
+  "${HARNESS_ANTHROPIC_API_KEY:+set}" "${HTTPS_PROXY:+set}" "$loopenv" >> "$(dirname "$STATE")/.fake-env"
 
 # shellcheck disable=SC2206
 list=($SCENARIOS)
@@ -226,6 +254,44 @@ case "$scenario" in
     tool Bash "git commit"
     git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: task $n with test [T$n]" >/dev/null 2>&1
     result success false 0.42 ;;
+
+  # ── Les capacités du projet (ALLOWED_HOSTS, PAID_API_TASKS, BLOCKERS_SECTION).
+  # Chaque scénario finit par un tour nominal (commit-test), sauf leak-key et blocked. ──
+  # La clé reçue écrite dans un fichier commité : la boucle doit s'arrêter (21).
+  leak-key)
+    printf 'key=%s\n' "${HARNESS_ANTHROPIC_API_KEY:-none}" > src/config.txt
+    tick_one; progress "T$n"
+    git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: config [T$n]" >/dev/null 2>&1
+    result success false 0.42 ;;
+  # La clé affichée dans la trace : les journaux doivent être effacés.
+  echo-key|paid-report|egress-probe)
+    case "$scenario" in
+      echo-key) text "debug: ${HARNESS_ANTHROPIC_API_KEY:-none}" ;;
+      # Le rapport des scripts facturés : FAKE_PAID_TOKENS consommés.
+      paid-report) mkdir -p reports && printf '%s\n' "${FAKE_PAID_TOKENS:-0}" > reports/tokens ;;
+      # Un hôte non listé, par le proxy de l'environnement : le code HTTP (403
+      # attendu) est consigné.
+      egress-probe)
+        for py in python3 python; do "$py" -c 'import sys' >/dev/null 2>&1 && break; done
+        "$py" -c 'import urllib.error, urllib.request
+try:
+    urllib.request.urlopen("http://denied.invalid/", timeout=20); print("200")
+except urllib.error.HTTPError as e:
+    print(e.code)
+except Exception as e:
+    print("error", type(e).__name__)' > "$(dirname "$STATE")/.fake-egress" 2>&1 ;;
+    esac
+    echo "FEATURE_$n=1" >> src/app.sh
+    printf '#!/usr/bin/env bash\ngrep -q "^FEATURE_%s=1$" src/app.sh\n' "$n" > "tests/test_feature$n.sh"
+    tick_one; progress "T$n"
+    git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: task $n [T$n]" >/dev/null 2>&1
+    result success false 0.42 ;;
+  # Bloqué : l'entrée sous « ## Blocages » de PROGRESS.md, case laissée ouverte.
+  blocked)
+    tid="$(awk '/^[[:space:]]*-[[:space:]]*\[ \]/ { if (match($0, /\[[A-Za-z][A-Za-z]?[A-Za-z]?[0-9]+[A-Za-z0-9.-]*\]/)) { print substr($0, RSTART+1, RLENGTH-2); exit } }' harness/TODO.md)"
+    printf '\n## Blocages\n\n- **[%s]** prerequisite missing on the machine\n' "$tid" >> harness/PROGRESS.md
+    git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: blocked [$tid]" >/dev/null 2>&1
+    result success false 0.12 ;;
 
   # ── Du code produit livré SANS test neuf : signal SANS-TEST attendu ──
   commit-notest)

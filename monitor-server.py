@@ -5,6 +5,8 @@ import functools
 import json
 import os
 import re
+import signal
+import sys
 from pathlib import Path
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
@@ -117,6 +119,13 @@ def serve(directory, port=0):
         temporary.write_text(own_state, encoding="utf-8")
         os.replace(temporary, state)
         print("http://127.0.0.1:{}/harness-monitor.html".format(server.server_port), flush=True)
+        # Un arrêt par signal (kill, terminal fermé) passe par `finally` : sans
+        # quoi monitor.state gardait un port mort (#30).
+        # shortcut: un kill -9 ou un TerminateProcess Windows ne s'attrape pas ;
+        # l'état reste alors périmé jusqu'au prochain lancement, qui le réécrit.
+        for name in ("SIGTERM", "SIGHUP", "SIGBREAK"):
+            if hasattr(signal, name):
+                signal.signal(getattr(signal, name), lambda *_: sys.exit(0))
         try:
             server.serve_forever()
         finally:

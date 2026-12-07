@@ -295,6 +295,33 @@ ARGS
   # un `unbound variable`, sans un mot du vrai coupable. Mesuré.
   ARGS_DIR="$d"
 
+  # Codex récent : la config de l'opérateur est écartée par ce que CE CLI sait
+  # faire, sondé au préflight — jamais une fonction qu'il ne liste pas, un
+  # --disable inconnu ferait échouer chaque appel. La liste par serveur ne passe
+  # plus : nommer un serveur non chargé casse la configuration (#31).
+  d="$(setup isolation-codex)"
+  printf 'CODEX_DISABLED_MCP_SERVERS=(test_server)\n' >> "$d/harness/project.sh"
+  ( cd "$d" && git add harness/project.sh && git commit -qm 'banc : isolation codex' ) >/dev/null 2>&1
+  ENV="AGENT_PROVIDER=codex FAKE_STREAM_PROVIDER=codex FAKE_CODEX_FEATURES=plugins,apps,hooks,browser_use" MT=1 run_loop "$d" parent-ready; got=$?
+  x=""
+  grep -qxF -- '--ignore-user-config' "$d/harness/logs/.fake-argv" || x="$x config"
+  for f in plugins apps hooks; do grep -A1 -xF -- '--disable' "$d/harness/logs/.fake-argv" | grep -qxF "$f" || x="$x $f"; done
+  grep -qxF browser_use "$d/harness/logs/.fake-argv" && x="$x fonction-non-demandee"
+  grep -q 'test_server' "$d/harness/logs/.fake-argv" && x="$x serveur-nomme"
+  grep -q 'operator config set aside for codex' "$d.out" || x="$x preflight-muet"
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  [ -z "$x" ] && ok "isolation-codex (config de l'opérateur écartée selon ce que le CLI liste)" || ko "isolation-codex :$x"
+
+  # Un nom que codex ne déclare pas (serveur apporté par un plugin) lui fait
+  # refuser SA configuration à chaque appel : le préflight l'éprouve, gratis.
+  d="$(setup isolation-codex-nom-inconnu)"
+  printf 'CODEX_DISABLED_MCP_SERVERS=(serveur_de_plugin)\n' >> "$d/harness/project.sh"
+  ( cd "$d" && git add harness/project.sh && git commit -qm 'banc : nom inconnu' ) >/dev/null 2>&1
+  ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh AGENT_PROVIDER=codex FAKE_MCP_LIST_RC=1 \
+      bash harness/loop.sh --check > "$d.out" 2>&1 ); got=$?
+  { [ "$got" -ne 0 ] && grep -q 'codex refuses its configuration' "$d.out"; } \
+    && ok "isolation-codex-nom-inconnu (refusé au préflight)" || ko "isolation-codex-nom-inconnu code=$got : $(tail -1 "$d.out")"
+
   # `off` coupe l'injection ; un réglage explicite du projet la remplace au lieu
   # de s'y ajouter — sinon le nôtre, venant APRÈS dans argv, écraserait le sien.
   d="$(setup safe-directory-reglable)"
@@ -349,6 +376,7 @@ ARGS
   x=""
   grep -q 'most EXPENSIVE' "$d.solo"     || x="$x solo-sans-cout"
   grep -q 'blind spots' "$d.solo"  || x="$x solo-sans-angles-morts"
+  grep -q 'REVIEW_PROVIDER not used' "$d.solo" || x="$x solo-reglage-ignore-en-silence"   # #30
   grep -q 'most EXPENSIVE' "$d.croise"   || x="$x croise-sans-cout"
   grep -q 'blind spots' "$d.croise" && x="$x croise-angles-morts-hors-sujet"
   grep -q 'most EXPENSIVE' "$d.regle"    && x="$x crie-alors-que-regle"
@@ -717,6 +745,9 @@ if [ "$FILTER" = "" ] || case "regressions-2.5" in *"$FILTER"*) true ;; *) false
   grep -q 'declare it on the task line' "$d.out" || x="$x procedure-muette"
   ENV="AUDIT=1" MT=1 run_loop "$d" "nothing"; got=$?
   { [ "$got" -eq 3 ] && grep -q 'DROPPED since the last verified session' "$d.out"; } || x="$x relance-rearme-en-silence($got)"
+  # `--check` dit la même chose que le lancement, au lieu de passer (#30).
+  ( cd "$d" && env AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 bash ./harness/loop.sh --check > "$d.check" 2>&1 ); got=$?
+  { [ "$got" -eq 3 ] && grep -q 'DROPPED since the last verified session' "$d.check"; } || x="$x check-passe($got)"
   ( cd "$d" && ls tests | grep -c '^test_.*\.sh$' > harness/logs/tests.count )
   ENV="AUDIT=1" MT=1 run_loop "$d" "nothing"; got=$?
   grep -q 'review OWED' "$d.out" || x="$x examen-du-non-rejoue"
@@ -901,6 +932,12 @@ if [ "$FILTER" = "" ] || case "parallele" in *"$FILTER"*) true ;; *) false ;; es
   [ "$(grep -c 'fake agent' "$d/harness/PROGRESS.md")" -eq 3 ] || x="$x progress"
   [ "$(head -1 "$d/harness/logs/tests.count" 2>/dev/null)" = 5 ] || x="$x tests-count"
   [ -n "$(git -C "$d" status --porcelain)" ] && x="$x arbre-sale"
+  # L'intégration porte le sujet du travail, pas le statut de l'ouvrier (#30).
+  # Les journaux des ouvriers survivent, et la campagne a son total (#29).
+  [ -f "$d/harness/logs/parallel/logs/T1-r0/loop.log" ] || x="$x journaux-perdus"
+  [ "$(grep -c 'task=T[123] ' "$d/harness/logs/turns.tsv" 2>/dev/null)" -ge 3 ] || x="$x tours-absents-du-chef"
+  grep -q 'campaign total: [1-9][0-9]* turn(s) by the workers' "$d.par.out" || x="$x total-absent"
+  git -C "$d" log --first-parent --format=%s | grep 'integrate \[T' | grep >/dev/null -e 'campaign status' && x="$x sujet-statut"
   [ -z "$x" ] && ok "par-lot-vert (3 ouvriers, 3 merges vérifiés, COMPLETE, ménage fait)" \
               || { ko "par-lot-vert :$x"; tail -12 "$d.par.out"; }
 
@@ -999,6 +1036,53 @@ if [ "$FILTER" = "" ] || case "parallele" in *"$FILTER"*) true ;; *) false ;; es
   ( cd "$d" && bash ./harness/parallel.sh 1 --check > "$d.check.out" 2>&1 ); got=$?
   { [ "$got" -ne 0 ] && grep -q 'dirty' "$d.check.out"; } \
     && ok "par-arbre-sale (préflight refuse)" || ko "par-arbre-sale code=$got"
+  # `--check` accepté avant N aussi (#30) : on atteint le même préflight.
+  ( cd "$d" && bash ./harness/parallel.sh --check 1 > "$d.check2.out" 2>&1 ); got=$?
+  { [ "$got" -ne 0 ] && grep -q 'dirty' "$d.check2.out"; } \
+    && ok "par-check-avant-N (préflight atteint)" || ko "par-check-avant-N code=$got : $(head -1 "$d.check2.out")"
+
+  # ── Plafond de CAMPAGNE, pas d'ouvrier (#29) ──
+  # Une ligne de coût datée du futur compte pour CE lancement : le chef la voit
+  # sans qu'aucun ouvrier ait à tourner. 5 $ dépensés sur 50 : l'ouvrier part
+  # avec 45 $. Puis 3 $ de plafond : aucun ouvrier ne part, code 10.
+  d="$(setup par-plafond-campagne)"
+  par_todo "$d" '- [ ] **[T1]** [P] première'
+  mkdir -p "$d/harness/logs" && printf '*\n' > "$d/harness/logs/.gitignore"   # comme le pose le moteur
+  printf '2999-01-01 00:00:00\tT0\tessai1\t1s\trc=0\tsubtype=success cost_usd=5.00 total_tokens=10\n' >> "$d/harness/logs/turns.tsv"
+  ENV="MAX_COST=50" run_par "$d" 1 'commit-task complete'; got1=$?
+  par_todo "$d" '- [x] **[T1]** [P] première' '- [ ] **[T2]** [P] deuxième'
+  ENV="MAX_COST=3" run_par "$d" 1 'commit-task complete'; got2=$?
+  x=""
+  [ "$got1" -eq 0 ] || x="$x run1=$got1"
+  grep -q 'cost cap: 45.00 ' "$d"/harness/logs/parallel/worker-t1.out 2>/dev/null || x="$x reste-non-transmis"
+  [ "$got2" -eq 10 ] || x="$x run2=$got2"
+  grep -q 'campaign cost cap reached' "$d.par.out" || x="$x motif-absent"
+  grep -q '^- \[ \] \*\*\[T2\]' "$d/harness/TODO.md" || x="$x T2-lancee"
+  [ -z "$x" ] && ok "par-plafond-campagne (l'ouvrier part avec le reste, plus rien ne part au plafond)" \
+              || { ko "par-plafond-campagne :$x"; tail -6 "$d.par.out"; }
+
+  # ── Un identifiant repris par une campagne suivante repart (#29) ──
+  d="$(setup par-id-repris)"
+  par_todo "$d" '- [ ] **[T1]** [P] première'
+  run_par "$d" 1 'commit-task complete'; got1=$?
+  par_todo "$d" '- [ ] **[T1]** [P] nouvelle campagne, même identifiant'
+  run_par "$d" 1 'commit-task complete'; got2=$?
+  x=""
+  [ "$got1" -eq 0 ] || x="$x run1=$got1"
+  [ "$got2" -eq 0 ] || x="$x run2=$got2"
+  grep -q 'treated as a new task' "$d.par.out" || x="$x non-signale"
+  grep -q '^- \[x\] \*\*\[T1\]' "$d/harness/TODO.md" || x="$x T1-non-cochee"
+  [ -z "$x" ] && ok "par-id-repris (ancien « integrated » ignoré, la tâche est refaite)" \
+              || { ko "par-id-repris :$x"; tail -6 "$d.par.out"; }
+
+  # Les capacités du projet ne sont tenues que par loop.sh : refusées ici.
+  d="$(setup par-capacites)"
+  par_todo "$d" '- [ ] **[T1]** [P] première'
+  printf "TEST_CMD_FROM=('T1=true')\n" >> "$d/harness/project.sh"
+  ( cd "$d" && git add -A && git commit -qm 'banc : capacité' ) >/dev/null 2>&1
+  ( cd "$d" && bash ./harness/parallel.sh 1 --check > "$d.check.out" 2>&1 ); got=$?
+  { [ "$got" -eq 1 ] && grep -q 'not supported by parallel.sh' "$d.check.out"; } \
+    && ok "par-capacites (TEST_CMD_FROM refusé : loop.sh seul les tient)" || ko "par-capacites code=$got"
 
   # ── VERIFY_RETRIES au chef, aligné sur verify_suite (#34) ──
   # Suite rouge chez le CHEF seulement (l'ouvrier n'a pas de logs/parallel), runs

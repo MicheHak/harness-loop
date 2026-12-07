@@ -35,7 +35,7 @@ campagne en cours, sans confirmation possible ensuite.
 cd <racine du dépôt d'accueil>
 [ -f harness/project.sh ] && bash -c '. harness/project.sh; echo "PROJECT_NAME=$PROJECT_NAME"'
 basename "$PWD"
-wc -l < harness/logs/turns.tsv 2>/dev/null || echo "0 (pas de tours joués)"
+cat harness/logs/turns.tsv 2>/dev/null | wc -l   # 0 : aucun tour joué
 ```
 
 Arrête et rends la main à l'humain si **l'une** de ces conditions est vraie :
@@ -76,18 +76,21 @@ vrai problème est que rien de ce dossier n'appartient à ce dépôt.
 cd <racine du dépôt d'accueil>
 rm -f  harness/SPEC.md harness/TODO.md harness/PROGRESS.md harness/DECISIONS.md \
        harness/BUGS.md harness/CLAUDE.md harness/prompt.md harness/project.sh \
-       harness/status.txt harness/LESSONS.md
+       harness/status.txt harness/LESSONS.md harness/.project-id
 rm -rf harness/logs
-ls harness/
+ls -A harness/
 ```
 
-**Preuve à donner** : la sortie de `ls harness/`. Il doit rester exactement le
+**Preuve à donner** : la sortie de `ls -A harness/`. Il doit rester exactement le
 moteur — la liste `ENGINE_FILES` d'`init.sh` — `loop.sh`, `parallel.sh`,
-`digest.py`, `init.sh`, `lint.sh`, `fake-agent.sh`, `selftest.sh`,
+`digest.py`, `egress-proxy.py`, `init.sh`, `lint.sh`, `fake-agent.sh`, `selftest.sh`,
 `regression-tests.sh`, `monitor-selftest.cjs`, `monitor-server.py`,
 `monitor-server-test.py`, `harness-monitor.html`, `README.md`, `MANUAL.md`,
-`PORTAGE.md`, `LICENSE`, `VERSION`, `.gitattributes` — et les dossiers
-`templates/`, `ci/` et `assets/` — et rien d'autre.
+`PORTAGE.md`, `CHANGELOG.md`, `SECURITY.md`, `LICENSE`, `VERSION`,
+`.gitattributes` — les dossiers `templates/`, `ci/` et `assets/`, et
+`ENGINE.manifest` si le dossier vient d'un `--export` — et rien d'autre.
+`.project-id` est l'identité du projet d'ORIGINE : `init.sh` en pose une
+neuve à l'étape suivante.
 
 > `LESSONS.md` est l'historique des leçons du moteur, propre à son installation
 > d'origine. Facultatif au portage : le supprimer ne perd rien d'exécutable.
@@ -255,7 +258,25 @@ se déclare principal (`AGENT_PROVIDER`, `AGENT_BIN`) et lance avec
 `COLLAB_MODE=cross-review`; `REVIEW_PROVIDER=other` sélectionne alors l'autre
 fournisseur. `dual-review` fait examiner chaque livraison par les deux
 fournisseurs. `solo` conserve un examen indépendant mais chez le fournisseur
-principal. Les modes croisés exigent que les deux CLI soient installés.
+principal (`REVIEW_PROVIDER` n'y sert pas). Les modes croisés exigent que les
+deux CLI soient installés.
+
+`OPERATOR_CONFIG=isolate` (le défaut) tient la configuration **personnelle** de
+l'opérateur hors des tours et des examens : hooks, plugins, skills et serveurs
+MCP de son poste. Claude reçoit `--setting-sources project,local
+--strict-mcp-config` (les réglages du projet hôte restent) ; Codex reçoit ce que
+SON CLI sait faire, sondé au préflight (`--ignore-user-config`, `--disable
+plugins|apps|hooks`). Codex prend alors son modèle par défaut à lui : fixe
+`MODEL` et `AUDIT_MODEL`. `inherit` laisse tout entrer — à réserver au projet
+qui a besoin d'un serveur MCP ou d'un fournisseur réglé dans cette config.
+
+`AGENT_PREFLIGHT_CMD` / `REVIEW_PREFLIGHT_CMD` remplacent la vérification
+d'authentification du préflight par une commande du projet (code non nul =
+lancement refusé) : pour un CLI enveloppé, ou un compte qu'`auth status` ne
+voit pas.
+
+**Preuve** : les lignes `operator config set aside` du préflight, ou la raison
+d'un `inherit`.
 
 ### `DISALLOWED` — la barrière Claude, dépendante de la MACHINE
 
@@ -269,8 +290,17 @@ claude mcp list
 ```
 
 **Preuve** : la sortie de `claude mcp list`, et la valeur finale de `DISALLOWED`.
-Chaque serveur listé doit y figurer, préfixé de `mcp__`. Si un serveur doit
+Chaque serveur listé doit y figurer, préfixé de `mcp__`. Le préfixe se forme sur
+le nom AFFICHÉ, chaque caractère hors `[A-Za-z0-9_-]` devenant `_` :
+`claude.ai Mon Serveur` → `mcp__claude_ai_Mon_Serveur`. Si un serveur doit
 rester autorisé, dis **lequel et pourquoi** — c'est une décision, pas un oubli.
+En `OPERATOR_CONFIG=isolate`, aucun serveur n'est chargé : la liste reste la
+barrière de `inherit`.
+
+Côté Codex, `CODEX_DISABLED_MCP_SERVERS` coupe des serveurs en `inherit`. N'y
+nomme que des serveurs déclarés sous `[mcp_servers.*]` dans sa `config.toml`,
+pas ceux qu'apporte un plugin : Codex refuserait sa configuration à chaque
+appel. Le préflight l'éprouve (`codex mcp list`, sans appel de modèle).
 
 ### `MODEL` — le réglage le plus cher, et le seul qu'on oublie
 

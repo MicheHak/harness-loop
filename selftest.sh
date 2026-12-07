@@ -60,6 +60,8 @@ setup() {   # $1 = nom du cas → dépôt dans $ROOT/$1
     # VERSION fait partie du moteur : sans elle, le préflight annoncerait une
     # version « inconnue » et le cas qui le vérifie ne prouverait rien.
     [ -f "$HERE/VERSION" ] && cp "$HERE/VERSION" harness/
+    # Le proxy de sortie (ALLOWED_HOSTS) : un fichier du moteur, lui aussi.
+    [ -f "$HERE/egress-proxy.py" ] && cp "$HERE/egress-proxy.py" harness/
     chmod +x harness/loop.sh harness/fake-agent.sh
 
     cat > harness/project.sh <<'EOF'
@@ -534,7 +536,7 @@ if [ "$FILTER" = "" ] || case "argv-denylist" in *"$FILTER"*) true ;; *) false ;
   grep -q 'MCP servers not loaded' "$d.out" || x="$x preflight-muet"
   d="$(setup "argv-strict-mcp-sans-mcp")"
   ( cd "$d" && FAKE_SCENARIOS=nothing AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \
-      DISALLOWED="WebFetch" bash ./harness/loop.sh >"$d.out" 2>&1 )
+      DISALLOWED="WebFetch" OPERATOR_CONFIG=inherit bash ./harness/loop.sh >"$d.out" 2>&1 )
   grep -qxF -- '--strict-mcp-config' "$d/harness/logs/.fake-argv" 2>/dev/null && x="$x pose-sans-raison"
   d="$(setup "argv-strict-mcp-off")"
   ( cd "$d" && FAKE_SCENARIOS=nothing AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \
@@ -543,6 +545,23 @@ if [ "$FILTER" = "" ] || case "argv-denylist" in *"$FILTER"*) true ;; *) false ;
   grep -q 'loading is paid for' "$d.out" || x="$x off-sans-avertissement"
   [ -z "$x" ] && ok "argv-strict-mcp (posé si DISALLOWED refuse un mcp__*, jamais sinon, off annoncé)" \
               || ko "argv-strict-mcp :$x"
+
+  # La config PERSONNELLE de l'opérateur (hooks, plugins, skills, MCP) reste
+  # hors des tours et des examens par défaut ; inherit la ramène (#31).
+  d="$(setup "argv-isolation")"
+  ( cd "$d" && FAKE_SCENARIOS=nothing AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \
+      DISALLOWED="WebFetch" bash ./harness/loop.sh >"$d.out" 2>&1 )
+  x=""
+  grep -A1 -xF -- '--setting-sources' "$d/harness/logs/.fake-argv" 2>/dev/null | grep -qxF 'project,local' || x="$x reglages-de-l-operateur"
+  grep -qxF -- '--strict-mcp-config' "$d/harness/logs/.fake-argv" 2>/dev/null || x="$x mcp-du-compte"
+  grep -q 'operator config set aside for Claude' "$d.out" || x="$x preflight-muet"
+  d="$(setup "argv-isolation-inherit")"
+  ( cd "$d" && FAKE_SCENARIOS=nothing AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \
+      DISALLOWED="WebFetch" OPERATOR_CONFIG=inherit bash ./harness/loop.sh >"$d.out" 2>&1 )
+  grep -qxF -- '--setting-sources' "$d/harness/logs/.fake-argv" 2>/dev/null && x="$x inherit-ignore"
+  [ -f "$d/harness/logs/.fake-argv" ] || x="$x inherit-sans-tour"
+  [ -z "$x" ] && ok "argv-isolation (réglages et MCP de l'opérateur écartés, inherit les ramène)" \
+              || ko "argv-isolation :$x"
 
   # Les motifs À ESPACES (Bash(git push:*)…) : impossibles dans DISALLOWED
   # (découpé sur les espaces), ils passent par DISALLOWED_PATTERNS séparés par
@@ -700,6 +719,19 @@ expect "plafond-de-jetons-codex" 13 "costly" "token cap reached"
 # mordait pas au premier tour (#27).
 ENV="MAX_TOKENS=950" MT=1 \
 expect "plafond-de-jetons-claude-cache" 13 "costly" "token cap reached"
+# `modelUsage` compte aussi le second modèle du CLI, que `usage` oublie ; le coût
+# l'inclut déjà, les jetons doivent suivre la même base (#30). 10+100+200 et 5
+# pour le principal, 40 et 3 pour le second : 358, pas 315.
+if [ "$FILTER" = "" ] || case "jetons-modelusage" in *"$FILTER"*) true ;; *) false ;; esac; then
+  mu="$ROOT/modelusage.jsonl"
+  printf '%s\n' '{"type":"result","subtype":"success","usage":{"input_tokens":10,"cache_creation_input_tokens":100,"cache_read_input_tokens":200,"output_tokens":5},"modelUsage":{"principal":{"inputTokens":10,"outputTokens":5,"cacheReadInputTokens":200,"cacheCreationInputTokens":100},"second":{"inputTokens":40,"outputTokens":3}}}' > "$mu"
+  mu_py=python3; command -v python3 >/dev/null 2>&1 && python3 -c '' 2>/dev/null || mu_py=python
+  mu_line="$("$mu_py" "$HERE/digest.py" "$mu" 2>&1 | grep '^HARNESS_RESULT')"
+  case "$mu_line" in
+    *"cached_tokens=200 output_tokens=8 total_tokens=358"*) ok "jetons-modelusage (le second modèle du CLI est compté)" ;;
+    *) ko "jetons-modelusage : $mu_line" ;;
+  esac
+fi
 ENV="MAX_TOKENS=500 FAKE_OMIT_USAGE=1" \
 expect "plafond-de-jetons-indisponible" 13 "costly" "(no|any) token measurement"
 ENV="MAX_WALL_MINUTES=0.0001" \
@@ -917,12 +949,19 @@ if [ "$FILTER" = "" ] || case "examen" in *"$FILTER"*) true ;; *) false ;; esac;
   # fournisseur pour l'examen et le runtime expose son logo pendant ce rôle.
   run_examen "examen-croise" "commit-test complete" "audit-clean audit-clean" 3 \
              COLLAB_MODE=cross-review REVIEW_AGENT_BIN=./harness/fake-agent.sh \
-             MAX_TOKENS=10000
+             MAX_TOKENS=10000 MAX_COST=50
   x=""
   [ "$EXAMEN_RC" -eq 0 ] || x="$x code=$EXAMEN_RC"
   ls "$EXAMEN_DIR"/harness/logs/audit-1-*-codex.log >/dev/null 2>&1 || x="$x avis-codex-absent"
   grep -q 'provider=openai' "$EXAMEN_DIR"/harness/logs/audit-1-*-codex.log 2>/dev/null || x="$x flux-reviewer-incorrect"
   grep -q 'collaboration: cross-review.*main=claude.*reviewer=codex' "$EXAMEN_DIR.out" || x="$x roles-non-annonces"
+  # Codex ne publie pas de dollars : son examen n'est pas gratuit pour autant (#34).
+  grep -q 'codex publishes no dollar cost: MAX_COST does not count' "$EXAMEN_DIR.out" || x="$x preflight-muet"
+  grep -q 'review (codex) call published no dollar cost' "$EXAMEN_DIR.out" || x="$x cout-tu"
+  grep -q 'unpriced call(s))' "$EXAMEN_DIR.out" || x="$x bilan-sans-appels-non-chiffres"
+  grep -q 'cost_usd=?' "$EXAMEN_DIR/harness/logs/audit.tsv" 2>/dev/null || x="$x faux-zero-dans-audit.tsv"
+  grep -qE '	REVIEW	model=.*cost_usd=\?.*total_tokens=[0-9]' "$EXAMEN_DIR/harness/logs/turns.tsv" 2>/dev/null || x="$x examen-absent-de-turns.tsv"
+  grep -q '^reviewer: codex · model: ' "$EXAMEN_DIR"/harness/logs/audit-1-*-codex.log 2>/dev/null || x="$x modele-absent-du-compte-rendu"
   [ -z "$x" ] && ok "examen-croise (Claude rédige, Codex examine)" \
               || ko "examen-croise :$x"
 
@@ -1421,7 +1460,7 @@ if [ "$FILTER" = "" ] || case "demarrage" in *"$FILTER"*) true ;; *) false ;; es
   # et le garde-fou anti-triche devient inerte. Chaque pile est donc sourcée et
   # ses réglages relus. Mesuré : node, go, maven et gradle sortaient mutilés.
   stack_ko=""
-  for s in dotnet node python go rust maven gradle make flutter dart php autre; do
+  for s in dotnet node python go rust maven gradle make flutter dart php other; do
     sd="$ROOT/stack-$s"; mkdir -p "$sd/harness"
     ( cd "$sd" && git init -q . && cp -r "$HERE/templates" harness/ \
         && cp "$HERE/init.sh" harness/ && bash harness/init.sh --stack "$s" >/dev/null 2>&1 )
@@ -1450,9 +1489,9 @@ if [ "$FILTER" = "" ] || case "demarrage" in *"$FILTER"*) true ;; *) false ;; es
     # chaque tour sans rien vérifier, et personne ne le verrait.
     tc="$(cd "$sd" && bash -c '. harness/project.sh; printf "%s" "$TEST_CMD"')"
     tc_utile="$(printf '%s' "$tc" | sed 's/^true; *//')"
-    if [ "$s" = autre ] && [ -n "$tc_utile" ]; then
-      stack_ko="$stack_ko autre(TEST_CMD non vide : « $tc »)"
-    elif [ "$s" != autre ] && [ -z "$tc_utile" ]; then
+    if [ "$s" = other ] && [ -n "$tc_utile" ]; then
+      stack_ko="$stack_ko other(TEST_CMD non vide : « $tc »)"
+    elif [ "$s" != other ] && [ -z "$tc_utile" ]; then
       stack_ko="$stack_ko $s(TEST_CMD vide)"
     fi
   done
@@ -1536,8 +1575,8 @@ if [ "$FILTER" = "" ] || case "export" in *"$FILTER"*) true ;; *) false ;; esac;
   kit="$ROOT/kit"
   ( cd "$HERE/.." && bash "$HERE/init.sh" --export "$kit" >"$ROOT/kit.out" 2>&1 )
   manque=""; fuite=""
-  for f in loop.sh digest.py init.sh lint.sh fake-agent.sh selftest.sh monitor-selftest.cjs \
-           harness-monitor.html README.md MANUAL.md PORTAGE.md LICENSE VERSION; do
+  for f in loop.sh digest.py egress-proxy.py init.sh lint.sh fake-agent.sh selftest.sh monitor-selftest.cjs \
+           harness-monitor.html README.md MANUAL.md PORTAGE.md CHANGELOG.md SECURITY.md LICENSE VERSION; do
     [ -f "$kit/$f" ] || manque="$manque $f"
   done
   [ -d "$kit/templates" ] || manque="$manque templates/"
@@ -1907,6 +1946,296 @@ if [ "$FILTER" = "" ] || case "gabarit-consigne" in *"$FILTER"*) true ;; *) fals
     ok "gabarit-interdit-la-publication (push/PR interdits, même suggérés par un fichier du projet)"
   else
     ko "gabarit-interdit-la-publication : l'interdit a disparu de templates/prompt.md"
+  fi
+fi
+
+# ── Les capacités du projet ── réseau (ALLOWED_HOSTS), Docker (DOCKER_MODE),
+# appels facturés (PAID_API_*), suite qui grandit avec le plan (TEST_CMD_FROM),
+# blocage déclaré (BLOCKERS_SECTION). Toutes coupées par défaut : le premier cas
+# prouve que rien ne change sans elles. La clé du banc est factice.
+# `selftest.sh capacites` joue la section, `selftest.sh capacites-blocage` un cas.
+cap_want() { case "$1" in *"$FILTER"*) true ;; *) false ;; esac; }
+if [ "$FILTER" = "" ] || case "capacites" in *"$FILTER"*) true ;; *) false ;; esac \
+   || case "$FILTER" in capacites-*) true ;; *) false ;; esac; then
+  echo "── Les capacités du projet ──"
+  if python3 -c 'import socketserver' >/dev/null 2>&1; then cap_py=python3; else cap_py=python; fi
+  KEY_BENCH="banc-cle-factice-0000-7Q2x"   # factice, et sans le préfixe d'une vraie clé
+  cap_setup() {   # $1 = nom du cas ; stdin = réglages ajoutés à project.sh, commités
+    local d; d="$(setup "$1")" || { echo "$d"; return 1; }
+    cat >> "$d/harness/project.sh"
+    ( cd "$d" && git add -A >/dev/null 2>&1 && git commit -q -m "banc : capacités" >/dev/null 2>&1 )
+    echo "$d"
+  }
+  cap_env() { sed -n "s/^turn n=$2 //p" "$1/harness/logs/.fake-env" 2>/dev/null; }   # dépôt, tour
+  cap_prompt() { ls "$1"/harness/logs/turn-"$2"-*.prompt.md 2>/dev/null | head -1; }
+  cap_turns() { cat "$1/harness/logs/.fake-turn" 2>/dev/null || echo 0; }
+  cap_verdict() {   # nom, défauts relevés, dépôt
+    if [ -z "$2" ]; then ok "$1"; else ko "$1 :$2"; tail -4 "$3.out" 2>/dev/null | sed 's/^/      /'; fi
+  }
+  cap_check() {   # dépôt, PATH en tête, réglages d'environnement → code de --check
+    # Le faux agent, comme run_loop : sans lui, --check interroge le vrai CLI de la
+    # machine — vert sur un poste connecté, rouge en CI et sur une VM sans session.
+    # shellcheck disable=SC2086
+    ( cd "$1" && { [ -z "$2" ] || PATH="$2:$PATH"; } && export PATH && env AGENT_BIN=./harness/fake-agent.sh $3 bash ./harness/loop.sh --check > "$1.out" 2>&1 )
+  }
+  # systemd-detect-virt fait foi quand il existe : deux faux, l'un sur une VM, l'autre non.
+  mkdir -p "$ROOT/vm-oui" "$ROOT/vm-non"
+  printf '#!/bin/sh\necho kvm\n' > "$ROOT/vm-oui/systemd-detect-virt"
+  printf '#!/bin/sh\necho none\nexit 1\n' > "$ROOT/vm-non/systemd-detect-virt"
+  chmod +x "$ROOT/vm-oui/systemd-detect-virt" "$ROOT/vm-non/systemd-detect-virt"
+
+  if cap_want capacites-defaut-inchange; then
+    d="$(cap_setup capacites-defaut-inchange </dev/null)"
+    ENV="ANTHROPIC_API_KEY=$KEY_BENCH" MT=1 run_loop "$d" "commit-test"; got=$?; x=""
+    [ "$got" -eq 6 ] || x="$x code=$got"
+    grep -q 'Capacités de ce projet' "$(cap_prompt "$d" 1)" 2>/dev/null && x="$x section-injectee"
+    case "$(cap_env "$d" 1)" in "ANTHROPIC_API_KEY=set HARNESS_ANTHROPIC_API_KEY= HTTPS_PROXY= "*) ;; *) x="$x env=[$(cap_env "$d" 1)]" ;; esac
+    cap_verdict "capacites-defaut-inchange (sans réglage : consigne d'avant, aucun proxy, clé intacte)" "$x" "$d"
+  fi
+
+  # La clé hors des tâches facturées : ni l'agent, ni la suite de tests, ni la
+  # boucle elle-même (/proc/<pid>/environ) ; sous un autre nom pendant T2. Sous Linux,
+  # environ garde l'environnement INITIAL : un simple `unset` y laisserait la clé ;
+  # sous Git Bash, il suit l'environnement courant — seul Linux éprouve la relance.
+  if cap_want capacites-cle-retenue; then
+    d="$(cap_setup capacites-cle-retenue <<'EOF'
+PAID_API_TASKS="T2"
+PAID_API_SCRIPTS="scripts/smoke.py"
+EOF
+)"
+    printf '#!/usr/bin/env bash\n[ -z "${ANTHROPIC_API_KEY:-}${HARNESS_ANTHROPIC_API_KEY:-}" ]\n' > "$d/tests/test_sans_cle.sh"
+    ( cd "$d" && git add -A >/dev/null 2>&1 && git commit -q -m "banc : la suite ne voit pas la clé" >/dev/null 2>&1 )
+    ENV="ANTHROPIC_API_KEY=$KEY_BENCH" MT=2 run_loop "$d" "commit-test commit-test"; got=$?; x=""
+    [ "$got" -eq 6 ] || x="$x code=$got"
+    case "$(cap_env "$d" 1)" in "ANTHROPIC_API_KEY= HARNESS_ANTHROPIC_API_KEY= "*) ;; *) x="$x tour1=[$(cap_env "$d" 1)]" ;; esac
+    case "$(cap_env "$d" 2)" in "ANTHROPIC_API_KEY= HARNESS_ANTHROPIC_API_KEY=set "*) ;; *) x="$x tour2=[$(cap_env "$d" 2)]" ;; esac
+    grep -q 'loopenv=key' "$d/harness/logs/.fake-env" 2>/dev/null && x="$x cle-dans-l-environ-de-la-boucle"
+    grep -q 'ANTHROPIC_API_KEY withheld' "$d.out" || x="$x retenue-non-annoncee"
+    grep -q 'Ce tour : aucun appel facturé' "$(cap_prompt "$d" 1)" 2>/dev/null || x="$x consigne1"
+    grep -q 'Ce tour (T2) : autorisés' "$(cap_prompt "$d" 2)" 2>/dev/null || x="$x consigne2"
+    grep -rqF "$KEY_BENCH" "$d/harness/logs" "$d.out" 2>/dev/null && x="$x cle-dans-les-journaux"
+    cap_verdict "capacites-cle-retenue (clé absente hors T2 et de la boucle, HARNESS_ANTHROPIC_API_KEY pendant T2, jamais la suite)" "$x" "$d"
+  fi
+
+  # Claude Code qui ne s'authentifie QU'avec la clé : la lui retirer casserait la
+  # campagne ; on la lui laisse, et on le dit.
+  if cap_want capacites-cle-cli; then
+    d="$(cap_setup capacites-cle-cli <<'EOF'
+PAID_API_TASKS="T2"
+EOF
+)"
+    ENV="ANTHROPIC_API_KEY=$KEY_BENCH FAKE_AUTH_NEEDS_KEY=1" MT=1 run_loop "$d" "commit-test"; got=$?; x=""
+    [ "$got" -eq 6 ] || x="$x code=$got"
+    grep -q 'authenticates with ANTHROPIC_API_KEY itself' "$d.out" || x="$x avertissement-absent"
+    case "$(cap_env "$d" 1)" in "ANTHROPIC_API_KEY=set HARNESS_ANTHROPIC_API_KEY= "*) ;; *) x="$x tour1=[$(cap_env "$d" 1)]" ;; esac
+    cap_verdict "capacites-cle-cli (CLI sans autre connexion : clé laissée au CLI, avertissement)" "$x" "$d"
+  fi
+
+  if cap_want capacites-cle-absente; then
+    d="$(cap_setup capacites-cle-absente <<'EOF'
+PAID_API_TASKS="T1"
+EOF
+)"
+    ENV="ANTHROPIC_API_KEY=" MT=1 run_loop "$d" "commit-test"; got=$?; x=""
+    [ "$got" -eq 6 ] || x="$x code=$got"
+    grep -q 'ANTHROPIC_API_KEY not set' "$d.out" || x="$x non-annoncee"
+    grep -q 'la clé est ABSENTE' "$(cap_prompt "$d" 1)" 2>/dev/null || x="$x consigne"
+    cap_verdict "capacites-cle-absente (tâche facturée sans clé : dit à l'agent, la campagne continue)" "$x" "$d"
+  fi
+
+  if cap_want capacites-fuite-depot; then
+    d="$(cap_setup capacites-fuite-depot <<'EOF'
+PAID_API_TASKS="T1"
+EOF
+)"
+    ENV="ANTHROPIC_API_KEY=$KEY_BENCH" MT=2 run_loop "$d" "leak-key commit-test"; got=$?; x=""
+    [ "$got" -eq 21 ] || x="$x code=$got"
+    grep -q 'written into the REPOSITORY' "$d.out" || x="$x message"
+    [ "$(cap_turns "$d")" = 1 ] || x="$x tours=$(cap_turns "$d")"
+    cap_verdict "capacites-fuite-depot (clé commitée : arrêt 21, aucun tour de plus)" "$x" "$d"
+  fi
+
+  if cap_want capacites-fuite-journal; then
+    d="$(cap_setup capacites-fuite-journal <<'EOF'
+PAID_API_TASKS="T1"
+EOF
+)"
+    ENV="ANTHROPIC_API_KEY=$KEY_BENCH" MT=1 run_loop "$d" "echo-key"; got=$?; x=""
+    [ "$got" -eq 6 ] || x="$x code=$got"
+    grep -q 'appeared in [0-9]* harness log file' "$d.out" || x="$x non-annoncee"
+    grep -rqF "$KEY_BENCH" "$d/harness/logs" 2>/dev/null && x="$x cle-restee-dans-logs"
+    grep -qF "$KEY_BENCH" "$d.out" && x="$x cle-affichee-par-la-boucle"
+    grep -rqF '[REDACTED]' "$d/harness/logs" 2>/dev/null || x="$x rien-efface"
+    cap_verdict "capacites-fuite-journal (clé affichée par l'agent : effacée des journaux avant tout affichage)" "$x" "$d"
+  fi
+
+  if cap_want capacites-plafond; then
+    d="$(cap_setup capacites-plafond <<'EOF'
+PAID_API_TASKS="T1 T2"
+PAID_API_MAX_TOKENS=1000
+project_paid_api_tokens() { cat reports/tokens 2>/dev/null || echo 0; }
+EOF
+)"
+    ENV="ANTHROPIC_API_KEY=$KEY_BENCH FAKE_PAID_TOKENS=5000" MT=3 run_loop "$d" "paid-report commit-test"; got=$?; x=""
+    [ "$got" -eq 13 ] || x="$x code=$got"
+    grep -q 'paid API token cap reached: 5000' "$d.out" || x="$x message"
+    [ "$(cap_turns "$d")" = 1 ] || x="$x tours=$(cap_turns "$d")"
+    cap_verdict "capacites-plafond (PAID_API_MAX_TOKENS dépassé : arrêt 13 après le tour)" "$x" "$d"
+  fi
+
+  if cap_want capacites-plafond-sans-mesure; then
+    d="$(cap_setup capacites-plafond-sans-mesure <<'EOF'
+PAID_API_TASKS="T1"
+PAID_API_MAX_TOKENS=1000
+EOF
+)"
+    cap_check "$d" "" ""; got=$?; x=""
+    [ "$got" -eq 1 ] || x="$x code=$got"
+    grep -q 'project_paid_api_tokens is not declared' "$d.out" || x="$x message"
+    cap_verdict "capacites-plafond-sans-mesure (un plafond sans mesure est refusé au préflight)" "$x" "$d"
+  fi
+
+  # Docker = root : refusé hors d'une VM, sauf acceptation explicite.
+  if cap_want capacites-docker-vm; then
+    d="$(cap_setup capacites-docker-vm <<'EOF'
+DOCKER_MODE="harness"
+EOF
+)"
+    x=""
+    cap_check "$d" "$ROOT/vm-non" ""; got=$?
+    { [ "$got" -eq 1 ] && grep -q 'not detected as a virtual machine' "$d.out"; } || x="$x hors-vm-accepte(code=$got)"
+    cap_check "$d" "$ROOT/vm-non" "DOCKER_ALLOW_NON_VM=1"; got=$?
+    { [ "$got" -eq 0 ] && grep -q 'accepted by DOCKER_ALLOW_NON_VM=1' "$d.out"; } || x="$x acceptation-ignoree(code=$got)"
+    cap_check "$d" "$ROOT/vm-oui" ""; got=$?
+    { [ "$got" -eq 0 ] && grep -q 'dedicated VM detected (systemd-detect-virt: kvm)' "$d.out"; } || x="$x vm-refusee(code=$got)"
+    cap_verdict "capacites-docker-vm (hors VM refusé, accepté par DOCKER_ALLOW_NON_VM=1, VM acceptée)" "$x" "$d"
+  fi
+
+  if cap_want capacites-docker-argv; then
+    d="$(cap_setup capacites-docker-argv <<'EOF'
+DOCKER_MODE="agent"
+DOCKER_IMAGES="alpine caddy:2"
+EOF
+)"
+    ( PATH="$ROOT/vm-oui:$PATH"; export PATH; MT=1 run_loop "$d" "commit-test" ); got=$?; x=""
+    [ "$got" -eq 6 ] || x="$x code=$got"
+    for p in 'Bash(docker push:*)' 'Bash(docker login:*)' 'Bash(docker system prune:*)'; do
+      grep -qxF -- "$p" "$d/harness/logs/.fake-argv" 2>/dev/null || x="$x sans:$p"
+    done
+    grep -qxF -- 'Bash(docker:*)' "$d/harness/logs/.fake-argv" 2>/dev/null && x="$x docker-entier-refuse"
+    grep -q 'docker run --rm` pour les images `alpine`, `caddy:2`.' "$(cap_prompt "$d" 1)" 2>/dev/null || x="$x consigne"
+    grep -qF '`run`, `version`, `config`)' "$(cap_prompt "$d" 1)" 2>/dev/null || x="$x consigne-sans-version-config"
+    d2="$(cap_setup capacites-docker-argv-harness <<'EOF'
+DOCKER_MODE="harness"
+EOF
+)"
+    ( PATH="$ROOT/vm-oui:$PATH"; export PATH; MT=1 run_loop "$d2" "commit-test" ); got=$?
+    grep -qxF -- 'Bash(docker:*)' "$d2/harness/logs/.fake-argv" 2>/dev/null || x="$x harness:docker-permis(code=$got)"
+    cap_verdict "capacites-docker-argv (agent : push/login/prune refusés au CLI ; harness : docker refusé)" "$x" "$d"
+  fi
+
+  # La suite grandit avec le plan : la commande de T2 se joue à partir de T2,
+  # jamais avant. Elle note le nombre de cases cochées à chaque passage.
+  if cap_want capacites-etapes; then
+    d="$(cap_setup capacites-etapes <<'EOF'
+TEST_CMD_FROM=('T2=bash stage.sh')
+EOF
+)"
+    printf '#!/usr/bin/env bash\ngrep -c "\\[x\\]" harness/TODO.md >> ../capacites-etapes.stage\nexit 0\n' > "$d/stage.sh"
+    ( cd "$d" && git add -A >/dev/null 2>&1 && git commit -q -m "banc : commande d'étape" >/dev/null 2>&1 )
+    MT=2 run_loop "$d" "commit-test commit-test"; got=$?; x=""
+    [ "$got" -eq 6 ] || x="$x code=$got"
+    grep -q 'stage.sh' "$(cap_prompt "$d" 1)" 2>/dev/null && x="$x annoncee-des-T1"
+    grep -q 'bash run-tests.sh && bash stage.sh' "$(cap_prompt "$d" 2)" 2>/dev/null || x="$x absente-de-la-consigne-T2"
+    if [ ! -s "$ROOT/capacites-etapes.stage" ]; then x="$x jamais-jouee"
+    elif grep -qvx '[2-9]' "$ROOT/capacites-etapes.stage"; then x="$x jouee-avant-T2($(tr '\n' ' ' < "$ROOT/capacites-etapes.stage"))"; fi
+    cap_verdict "capacites-etapes (TEST_CMD_FROM : la commande de T2 jouée à partir de T2 seulement)" "$x" "$d"
+  fi
+
+  # Blocage déclaré : arrêt 19 ; relancée, la boucle refuse sans lancer d'agent.
+  if cap_want capacites-blocage; then
+    d="$(cap_setup capacites-blocage <<'EOF'
+BLOCKERS_SECTION="Blocages"
+EOF
+)"
+    MT=3 run_loop "$d" "blocked commit-test"; got=$?; x=""
+    { [ "$got" -eq 19 ] && grep -q 'task T1 BLOCKED' "$d.out"; } || x="$x arret(code=$got)"
+    grep -q 'remonte le blocage' "$(cap_prompt "$d" 1)" 2>/dev/null || x="$x consigne"
+    MT=3 run_loop "$d" "commit-test"; got=$?
+    { [ "$got" -eq 19 ] && grep -q 'T1 is still BLOCKED' "$d.out"; } || x="$x relance(code=$got)"
+    [ "$(cap_turns "$d")" = 1 ] || x="$x tours=$(cap_turns "$d")"
+    cap_verdict "capacites-blocage (entrée sous « Blocages » : arrêt 19, relance refusée sans agent)" "$x" "$d"
+  fi
+
+  # Le proxy seul : un hôte listé passe, un autre reçoit 403 (HTTP et CONNECT),
+  # tout est consigné, et il s'arrête quand le verrou disparaît.
+  if cap_want capacites-proxy-unitaire; then
+    mkdir -p "$ROOT/proxy-unitaire"
+    if out="$("$cap_py" - "$HERE/egress-proxy.py" "$ROOT/proxy-unitaire" 2>&1 <<'PY'
+import os, socket, subprocess, sys, threading, time
+proxy, work = sys.argv[1], sys.argv[2]
+os.makedirs(work + "/lock", exist_ok=True)
+up = socket.socket(); up.bind(("127.0.0.1", 0)); up.listen(1)
+def serve():
+    c, _ = up.accept(); c.recv(65536)
+    c.sendall(b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok"); c.close()
+threading.Thread(target=serve, daemon=True).start()
+p = subprocess.Popen([sys.executable, proxy, "--port-file", work + "/port", "--log", work + "/log",
+                      "--watch", work + "/lock", "127.0.0.1"])
+for _ in range(150):
+    if os.path.exists(work + "/port"): break
+    time.sleep(0.1)
+port = int(open(work + "/port").read())
+def ask(req):
+    s = socket.create_connection(("127.0.0.1", port), timeout=10); s.sendall(req); data = b""
+    while b"\r\n" not in data:
+        chunk = s.recv(65536)
+        if not chunk: break
+        data += chunk
+    s.close(); return data.split(b"\r\n", 1)[0]
+errors = []
+r = ask(b"GET http://127.0.0.1:%d/ HTTP/1.0\r\n\r\n" % up.getsockname()[1])
+if b" 200 " not in r: errors.append("allow-http=%r" % r)
+r = ask(b"GET http://denied.invalid/ HTTP/1.1\r\nHost: denied.invalid\r\n\r\n")
+if b" 403 " not in r: errors.append("deny-http=%r" % r)
+r = ask(b"CONNECT denied.invalid:443 HTTP/1.1\r\n\r\n")
+if b" 403 " not in r: errors.append("deny-connect=%r" % r)
+log = open(work + "/log", encoding="utf-8").read()
+if "DENY\tdenied.invalid:443" not in log or "ALLOW\t127.0.0.1:" not in log: errors.append("log=%r" % log)
+os.rmdir(work + "/lock")
+try: p.wait(timeout=10)
+except subprocess.TimeoutExpired: p.kill(); errors.append("survit-au-verrou")
+print(" ".join(errors)); sys.exit(1 if errors else 0)
+PY
+)"; then
+      ok "capacites-proxy-unitaire (hôte listé : 200 ; autre : 403 en HTTP et CONNECT ; journal ; arrêt avec le verrou)"
+    else
+      ko "capacites-proxy-unitaire : $out"
+    fi
+  fi
+
+  # Le proxy en campagne : les commandes de l'agent le reçoivent, un hôte non
+  # listé est refusé, le tour le signale, et le proxy meurt avec la boucle.
+  if cap_want capacites-proxy-campagne; then
+    d="$(cap_setup capacites-proxy-campagne <<'EOF'
+ALLOWED_HOSTS="allowed.invalid"
+EOF
+)"
+    MT=1 run_loop "$d" "egress-probe"; got=$?; x=""
+    [ "$got" -eq 6 ] || x="$x code=$got"
+    case "$(cap_env "$d" 1)" in *"HTTPS_PROXY=set"*) ;; *) x="$x proxy-non-transmis" ;; esac
+    [ "$(tr -d '\r\n' < "$d/harness/logs/.fake-egress" 2>/dev/null)" = 403 ] || x="$x sonde=$(tr -d '\r\n' < "$d/harness/logs/.fake-egress" 2>/dev/null)"
+    grep -q "DENY	denied.invalid:80" "$d/harness/logs/egress.log" 2>/dev/null || x="$x journal"
+    grep -q 'egress refused this turn — host(s) outside ALLOWED_HOSTS: denied.invalid:80' "$d.out" || x="$x tour-muet"
+    grep -q 'NO_PROXY=localhost' "$d/harness/logs/egress.env" 2>/dev/null || x="$x localhost-proxifie"
+    grep -qF 'Les appels réseau sont autorisés uniquement vers ces hôtes. localhost est autorisé. Tout autre hôte est interdit.' \
+      "$(cap_prompt "$d" 1)" 2>/dev/null || x="$x phrase-consigne"
+    grep -q 'Killed' "$d.out" && x="$x arret-bruyant"
+    port="$(tr -d '\r\n ' < "$d/harness/logs/egress.port" 2>/dev/null)"
+    if [ -n "$port" ] && "$cap_py" -c 'import socket, sys; socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=3)' "$port" 2>/dev/null; then
+      x="$x proxy-survit-a-la-boucle"
+    fi
+    cap_verdict "capacites-proxy-campagne (commandes de l'agent via le proxy, hôte non listé refusé et signalé, proxy arrêté)" "$x" "$d"
   fi
 fi
 
