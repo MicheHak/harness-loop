@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="fr">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -390,9 +390,9 @@
 
 <div class="veil" id="veil" hidden>
   <div class="veil-card" id="veil-card">
-    <b id="veil-title">FINI</b>
+    <b id="veil-title">DONE</b>
     <p id="veil-sub"></p>
-    <span class="pmeta">clic ou Échap pour fermer</span>
+    <span class="pmeta">click or Esc to close</span>
   </div>
 </div>
 
@@ -400,7 +400,7 @@
   <div class="hrow">
     <span class="dot" id="dot"></span>
     <h1 id="runname">harness</h1>
-    <span class="state-label" id="statelabel">connexion…</span>
+    <span class="state-label" id="statelabel">connecting…</span>
     <span class="spacer"></span>
     <span class="provider-pill" id="provider-pill" hidden>
       <img id="provider-logo" alt="">
@@ -409,59 +409,59 @@
     <span class="pmeta" id="clock"></span>
   </div>
   <div class="kpis">
-    <div class="kpi" id="w-turn"><b id="k-turn">—</b><span>tour</span></div>
-    <div class="kpi cost" id="w-spent"><b id="k-spent">—</b><span>coût cumulé</span></div>
-    <div class="kpi" id="w-tokens"><b id="k-tokens">—</b><span>jetons cumulés</span></div>
-    <div class="kpi" id="w-live"><b id="k-live">—</b><span>tour en cours</span></div>
-    <div class="kpi" id="w-ctx"><b id="k-ctx">—</b><span>contexte de l'agent</span></div>
-    <div class="kpi" id="w-todo"><b id="k-todo">—</b><span>tâches</span></div>
-    <div class="kpi" id="w-med"><b id="k-med">—</b><span>durée médiane</span></div>
-    <div class="kpi" id="w-fail"><b id="k-fail">—</b><span>échecs</span></div>
-    <div class="kpi" id="w-verdict"><b id="k-verdict">—</b><span>suite (par la boucle)</span></div>
-    <div class="kpi" id="w-guards"><b id="k-guards">—</b><span>garde-fous</span></div>
-    <div class="kpi" id="w-retry"><b id="k-retry">—</b><span>reprises / rejeux</span></div>
+    <div class="kpi" id="w-turn"><b id="k-turn">—</b><span>turn</span></div>
+    <div class="kpi cost" id="w-spent"><b id="k-spent">—</b><span>total cost</span></div>
+    <div class="kpi" id="w-tokens"><b id="k-tokens">—</b><span>total tokens</span></div>
+    <div class="kpi" id="w-live"><b id="k-live">—</b><span>current turn</span></div>
+    <div class="kpi" id="w-ctx"><b id="k-ctx">—</b><span>agent context</span></div>
+    <div class="kpi" id="w-todo"><b id="k-todo">—</b><span>tasks</span></div>
+    <div class="kpi" id="w-med"><b id="k-med">—</b><span>median duration</span></div>
+    <div class="kpi" id="w-fail"><b id="k-fail">—</b><span>failures</span></div>
+    <div class="kpi" id="w-verdict"><b id="k-verdict">—</b><span>suite (by the loop)</span></div>
+    <div class="kpi" id="w-guards"><b id="k-guards">—</b><span>guardrails</span></div>
+    <div class="kpi" id="w-retry"><b id="k-retry">—</b><span>resumes / API retries</span></div>
   </div>
   <div class="banners" id="banners"></div>
 </header>
 
 <div class="ribbons">
   <div id="w-dur">
-    <div class="lbl"><span>durée par tour · rayé = reprise · ambre = max_turns · gris = prévisionnel</span><span id="rib-note"></span></div>
+    <div class="lbl"><span>duration per turn · striped = API retry · amber = max_turns · grey = forecast</span><span id="rib-note"></span></div>
     <div class="ribbon dur" id="rib-dur"></div>
   </div>
 </div>
 
 <div class="flow-wrap" id="w-flow">
-  <div class="lbl"><span>flux du tour en cours · largeur = temps passé</span>
+  <div class="lbl"><span>current turn flow · width = time spent</span>
     <span style="display:inline-flex;gap:14px;align-items:center">
       <span class="flow-live" id="flow-live" hidden><b><i></i><i></i><i></i></b><span id="flow-live-txt"></span></span>
       <span id="flow-note"></span>
     </span></div>
   <div class="flow" id="flow"></div>
   <div class="flow-legend">
-    <span><i style="background:var(--ok)"></i>étape ok</span>
-    <span><i style="background:var(--err)"></i>échec</span>
+    <span><i style="background:var(--ok)"></i>step ok</span>
+    <span><i style="background:var(--err)"></i>failed</span>
     <span><i style="background:var(--info);opacity:.5"></i>message</span>
-    <span><i style="background:var(--faint);opacity:.4"></i>réflexion</span>
-    <span><i style="background:var(--warn)"></i>en cours</span>
+    <span><i style="background:var(--faint);opacity:.4"></i>thinking</span>
+    <span><i style="background:var(--warn)"></i>in progress</span>
   </div>
 </div>
 
 <main>
   <nav class="tabs">
-    <label>Statistiques <select id="history-scope" class="ghost"><option value="session">session courante</option><option value="campaign">toute la campagne</option></select></label>
-    <button class="tab on" data-tab="tasks"   type="button">tâches</button>
-    <button class="tab"    data-tab="board"   type="button">lots · todo</button>
-    <button class="tab"    data-tab="review"  type="button">revue humaine</button>
-    <button class="tab"    data-tab="stream"  type="button">direct · tour en cours</button>
-    <button class="tab"    data-tab="tools"   type="button">outils du tour</button>
+    <label>Statistics <select id="history-scope" class="ghost"><option value="session">current session</option><option value="campaign">whole campaign</option></select></label>
+    <button class="tab on" data-tab="tasks"   type="button">tasks</button>
+    <button class="tab"    data-tab="board"   type="button">batches · todo</button>
+    <button class="tab"    data-tab="review"  type="button">human review</button>
+    <button class="tab"    data-tab="stream"  type="button">live · current turn</button>
+    <button class="tab"    data-tab="tools"   type="button">turn tools</button>
     <button class="tab"    data-tab="budget"  type="button">budget</button>
     <button class="tab"    data-tab="looplog" type="button">supervision</button>
   </nav>
 
   <section class="panel pane on" id="pane-tasks">
     <div class="phead">
-      <span class="pname">tâches</span>
+      <span class="pname">tasks</span>
       <span class="pmeta" id="rib-todo-note"></span>
     </div>
     <div class="tgrid-wrap">
@@ -472,15 +472,15 @@
 
   <section class="panel pane" id="pane-board">
     <div class="phead">
-      <span class="pname">lots · TODO.md</span>
-      <span class="pmeta"><button class="ghost" id="toggle-done" type="button">déplier les lots finis</button></span>
+      <span class="pname">batches · TODO.md</span>
+      <span class="pmeta"><button class="ghost" id="toggle-done" type="button">expand finished batches</button></span>
     </div>
     <div class="board" id="board"></div>
   </section>
 
   <section class="panel pane" id="pane-review">
     <div class="phead">
-      <span class="pname">revue humaine</span>
+      <span class="pname">human review</span>
       <span class="pmeta" id="review-meta"></span>
     </div>
     <div class="stream" id="review"></div>
@@ -488,7 +488,7 @@
 
   <section class="panel pane" id="pane-stream">
     <div class="phead">
-      <span class="pname">direct · tour en cours</span>
+      <span class="pname">live · current turn</span>
       <span class="pmeta" id="live-meta"></span>
     </div>
     <div class="stream" id="stream"></div>
@@ -496,7 +496,7 @@
 
   <section class="panel pane" id="pane-tools">
     <div class="phead">
-      <span class="pname">outils du tour</span>
+      <span class="pname">turn tools</span>
       <span class="pmeta" id="tools-meta"></span>
     </div>
     <div class="tools" id="tools"></div>
@@ -504,7 +504,7 @@
 
   <section class="panel pane" id="pane-budget">
     <div class="phead">
-      <span class="pname">budget · dépensé, projeté, plafond</span>
+      <span class="pname">budget · spent, projected, cap</span>
       <span class="pmeta" id="budget-meta"></span>
     </div>
     <div class="chart" id="budget"></div>
@@ -512,7 +512,7 @@
 
   <section class="panel pane" id="pane-looplog">
     <div class="phead">
-      <span class="pname">supervision · ce que la boucle décide</span>
+      <span class="pname">supervision · what the loop decides</span>
       <span class="pmeta" id="loop-meta"></span>
     </div>
     <div class="stream" id="looplog"></div>
@@ -809,8 +809,8 @@ function costChartSvg(t, sessionCap){
     ? `<line x1="${L}" y1="${py(t.limit).toFixed(1)}" x2="${W-R}" y2="${py(t.limit).toFixed(1)}"
              stroke="var(--err)" stroke-width="1.5"/>
        <text x="${W-R}" y="${(py(t.limit)-7).toFixed(1)}" text-anchor="end" font-size="10"
-             fill="var(--err)">plafond ${t.limit} $</text>`
-    : `<text x="${L}" y="${T+12}" font-size="10" fill="var(--faint)">plafond non annoncé par la boucle</text>`;
+             fill="var(--err)">cap ${t.limit} $</text>`
+    : `<text x="${L}" y="${T+12}" font-size="10" fill="var(--faint)">cap not announced by the loop</text>`;
   /* Repère « fin de session » (MAX_TURNS) : quand la campagne estimée dépasse
      la session en cours, la projection continue au-delà de ce trait — c'est le
      budget des SESSIONS SUIVANTES qu'on lit à droite. */
@@ -818,7 +818,7 @@ function costChartSvg(t, sessionCap){
     ? `<line x1="${px(sessionCap).toFixed(1)}" y1="${T}" x2="${px(sessionCap).toFixed(1)}" y2="${H-B}"
              stroke="var(--faint)" stroke-width="1" stroke-dasharray="2 4"/>
        <text x="${(px(sessionCap)+4).toFixed(1)}" y="${T+12}" font-size="10"
-             fill="var(--faint)">fin de session T${sessionCap}</text>`
+             fill="var(--faint)">session end T${sessionCap}</text>`
     : '';
   return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet"
                style="width:100%;height:auto;display:block" role="img">
@@ -861,7 +861,7 @@ function parseTodo(raw){
 
     const t = line.match(/^\s*-\s+\[( |x|X)\]\s+(.*)$/);
     if (t){
-      if (!lot){ lot = {name: 'Sans lot', tasks: []}; lots.push(lot); }
+      if (!lot){ lot = {name: 'No batch', tasks: []}; lots.push(lot); }
       const body = t[2];
       // Trois écritures d'identifiant rencontrées, toutes légitimes :
       //   « A2 — texte »        lots nommés par lettre (campagne d'audit)
@@ -961,14 +961,14 @@ function taskGrid(lots, audits, stats){
       let k, etat;
       if (t.done){
         k = 'g' + Math.min(4, Math.max(1, a ? a.rounds : 1));
-        etat = 'faite';
+        etat = 'done';
       } else if (now && s && s.lastRc){
         k = 'ko';
-        etat = 'en cours — le dernier tour a échoué (rc=' + s.lastRc + ')';
+        etat = 'in progress — the last turn failed (rc=' + s.lastRc + ')';
       } else if (now){
-        k = 'now';  etat = 'en cours';
+        k = 'now';  etat = 'in progress';
       } else {
-        k = 'todo'; etat = 'à faire';
+        k = 'todo'; etat = 'to do';
       }
       // Un seul liseré : deux ne se superposent pas. La relecture humaine
       // passe devant l'histoire des échecs — c'est elle qui demande une action.
@@ -979,12 +979,12 @@ function taskGrid(lots, audits, stats){
       // qui n'attribue pas les tours, la carte rétrécit au lieu de s'emplir de
       // tirets. Un tiret occupe la place d'une mesure et se lit comme une panne.
       const meta = [];
-      if (s && s.turns.length) meta.push('tours : T' + s.turns.join(', T'));
-      if (s && s.cost)         meta.push('coût : ' + s.cost.toFixed(2) + ' $');
-      if (a) meta.push('examen : ' + a.rounds + ' tour(s), retouches ' + a.hist.join('→')
-                       + (a.verdict === 'retouches' ? ' (en cours)' : ''));
-      if (s && s.sansTest)             meta.push('commit sans test neuf — à relire');
-      else if (t.done && s && s.fails) meta.push(s.fails + ' tour(s) en échec avant d\'aboutir');
+      if (s && s.turns.length) meta.push('turns: T' + s.turns.join(', T'));
+      if (s && s.cost)         meta.push('cost: ' + s.cost.toFixed(2) + ' $');
+      if (a) meta.push(a.rounds + ' review(s), fixes ' + a.hist.join('→')
+                       + (a.verdict === 'retouches' ? ' (in progress)' : ''));
+      if (s && s.sansTest)             meta.push('commit without a new test — to review');
+      else if (t.done && s && s.fails) meta.push(s.fails + ' failed turn(s) before success');
 
       // Libellé tronqué : un TODO autoportant porte des lignes de 400
       // caractères, et une carte de cette taille est illisible autant qu'inutile.
@@ -1016,15 +1016,15 @@ function taskGrid(lots, audits, stats){
 function gridLegend(f){
   const sw = st => '<i style="' + st + '"></i>';
   const L = [];
-  L.push('<span>' + sw('background:var(--faint);opacity:.32') + 'à faire</span>');
+  L.push('<span>' + sw('background:var(--faint);opacity:.32') + 'to do</span>');
   L.push(f && f.audit
     ? '<span>' + sw('background:var(--ok);opacity:.34') + sw('background:var(--ok);opacity:.56')
-      + sw('background:var(--ok);opacity:.78') + sw('background:var(--ok)') + 'faite · 1 à 4 examens</span>'
-    : '<span>' + sw('background:var(--ok);opacity:.56') + 'faite</span>');
-  L.push('<span>' + sw('background:var(--warn)') + 'en cours</span>');
-  if (f && f.ko) L.push('<span>' + sw('background:var(--err)') + 'tour en échec</span>');
-  if (f && f.st) L.push('<span>' + sw('background:var(--ok);opacity:.56;box-shadow:inset 0 -3px 0 var(--warn)') + 'sans test neuf</span>');
-  if (f && f.fx) L.push('<span>' + sw('background:var(--ok);opacity:.56;box-shadow:inset 0 -3px 0 var(--err)') + 'a coûté un échec</span>');
+      + sw('background:var(--ok);opacity:.78') + sw('background:var(--ok)') + 'done · 1 to 4 reviews</span>'
+    : '<span>' + sw('background:var(--ok);opacity:.56') + 'done</span>');
+  L.push('<span>' + sw('background:var(--warn)') + 'in progress</span>');
+  if (f && f.ko) L.push('<span>' + sw('background:var(--err)') + 'failed turn</span>');
+  if (f && f.st) L.push('<span>' + sw('background:var(--ok);opacity:.56;box-shadow:inset 0 -3px 0 var(--warn)') + 'no new test</span>');
+  if (f && f.fx) L.push('<span>' + sw('background:var(--ok);opacity:.56;box-shadow:inset 0 -3px 0 var(--err)') + 'had a failed turn</span>');
   return L.join('');
 }
 
@@ -1118,13 +1118,13 @@ function parseLoopLog(raw, history = false){
     // « ───── TOUR 3 / 8 · 18:04:00 ───── » : le second nombre est le plafond
     // DEMANDÉ pour cette session (MAX_TURNS). Sans lui, le KPI « tour » ne dit
     // pas où on en est — T3 sur 3 et T3 sur 40 ne racontent pas la même chose.
-    const t = msg.match(/TOUR\s+(\d+)\s*\/\s*(\d+)/);
+    const t = msg.match(/^─+ TURN (\d+) \/ (\d+)/);
     if (t) cap = +t[2];
     // Bannière de démarrage : « … · 12 tour(s) max » et, si le moteur l'annonce,
     // le plafond de dépense. Sans lui, le graphe de budget ne trace AUCUNE
     // ligne de limite plutôt qu'une ligne inventée.
-    const p = msg.match(/(\d+)\s*tour\(s\)\s*max/);          if (p) planned = +p[1];
-    const c = msg.match(/plafond de co[ûu]t\s*:?\s*([\d.]+)/); if (c) costCap = +c[1];
+    const p = msg.match(/^\s*provider: .*· (\d+) turn\(s\) max/); if (p) planned = +p[1];
+    const c = msg.match(/^\s*cost cap: ([\d.]+)/);                if (c) costCap = +c[1];
     let kind = 'sys';
     if (msg.startsWith('❌')) kind = 'ko';
     else if (msg.startsWith('⚠')) kind = 'rl';
@@ -1155,38 +1155,41 @@ function loopSignals(rows){
              audits: 0, auditFixes: 0, auditGiveUp: 0, auditOff: false, auditDown: 0};
   for (const r of rows){
     const m = r.msg;
-    if (/DISALLOWED vide/.test(m))
-      S.guards.push({k:'err', t:"Aucun refus d'outil : l'agent tourne avec le réseau et les serveurs MCP ouverts (<code>DISALLOWED</code> vide dans <code>project.sh</code>). C'est la seule barrière du harness."});
-    else if (/COLLECT_CMD vide/.test(m))
-      S.guards.push({k:'warn', t:"Garde-fou « des tests ont disparu » <b>désactivé</b> : <code>COLLECT_CMD</code> est vide dans <code>project.sh</code>."});
-    else if (/0 test détecté/.test(m))
-      S.guards.push({k:'warn', t:"0 test découvert : le garde-fou anti-suppression est <b>inerte</b>. Vérifier <code>COLLECT_PATTERN</code> — il doit retenir exactement une ligne par test."});
-    else if (/ni timeout ni gtimeout/.test(m))
-      S.guards.push({k:'warn', t:"Ni <code>timeout</code> ni <code>gtimeout</code> : un tour bloqué ne sera pas interrompu."});
-    else if (/introuvable — traces gardées brutes/.test(m))
-      S.guards.push({k:'warn', t:"Python absent : les traces restent brutes (<code>.jsonl</code>), le digest lisible n'est pas produit."});
+    if (/^⚠⚠ DISALLOWED empty/.test(m))
+      S.guards.push({k:'err', t:"No tool denial: the agent runs with the network and MCP servers open (<code>DISALLOWED</code> empty in <code>project.sh</code>). It is the harness's only barrier."});
+    else if (/^⚠ COLLECT_CMD empty/.test(m))
+      S.guards.push({k:'warn', t:"“Tests have disappeared” guardrail <b>disabled</b>: <code>COLLECT_CMD</code> is empty in <code>project.sh</code>."});
+    else if (/^⚠ 0 tests detected/.test(m))
+      S.guards.push({k:'warn', t:"0 tests discovered: the anti-deletion guardrail is <b>inert</b>. Check <code>COLLECT_PATTERN</code> — it must keep exactly one line per test."});
+    else if (/^ℹ neither timeout nor gtimeout/.test(m))
+      S.guards.push({k:'warn', t:"Neither <code>timeout</code> nor <code>gtimeout</code>: a stuck turn will not be interrupted."});
+    else if (/^⚠ .* not found — traces kept raw/.test(m))
+      S.guards.push({k:'warn', t:"Python missing: traces stay raw (<code>.jsonl</code>), the readable digest is not produced."});
 
-    if (/suite verte/.test(m)) { S.suite = true;  S.suiteAt = r.at; }
-    else if (/suite ROUGE après ce tour/.test(m)) { S.suite = false; S.suiteAt = r.at; }
+    if (/^✔ suite green \(verified by the loop/.test(m)) { S.suite = true;  S.suiteAt = r.at; }
+    else if (/^❌ suite RED after this turn/.test(m)) { S.suite = false; S.suiteAt = r.at; }
 
     // L'examen. Compté ici plutôt que dans turns.tsv parce que c'est la BOUCLE
     // qui tranche : un verdict rendu n'est pas une décision, l'assèchement si.
-    if (/^✔ EXAMEN/.test(m)) S.audits++;
-    if (/^⚠ EXAMEN .* retouche\(s\)/.test(m)) { S.audits++; S.auditFixes++; }
-    if (/EXAMEN .*ABANDONNÉ/.test(m)) S.auditGiveUp++;
-    if (/examen indisponible/.test(m)) S.auditDown++;
-    if (/examen DÉSACTIVÉ/.test(m)) S.auditOff = true;
+    if (/^✔ REVIEW/.test(m)) S.audits++;
+    if (/^⚠ REVIEW of .*: \d+ fix\(es\) — review /.test(m)) { S.audits++; S.auditFixes++; }
+    if (/^⚠ REVIEW of .* ABANDONED after /.test(m)) S.auditGiveUp++;
+    if (/^⚠ (review unavailable for this turn|verdict "RETOUCHES 0" refused .*→ review unavailable$|review: \d+ fix\(es\) announced but unreadable report → review unavailable)/.test(m)) S.auditDown++;
+    if (/^⚠ review DISABLED/.test(m)) S.auditOff = true;
 
-    if (/sauvetage commité/.test(m)) S.rescues++;
-    if (/FLAKE/.test(m)) S.flakes++;
-    if (/reprise de la session/.test(m)) S.resumes++;
-    if (/erreur transitoire de l'API/.test(m)) S.retries++;
-    if (/chantier rouge laissé en place/.test(m)) S.redLeft++;
-    else if (/^✔ commit/.test(m) || /suite verte/.test(m)) S.redLeft = 0;
+    if (/^✔ rescue committed:/.test(m)) S.rescues++;
+    if (/^⚠ FLAKE:/.test(m)) S.flakes++;
+    if (/^⚠ tool-call cap reached — resuming session/.test(m)) S.resumes++;
+    if (/^⚠ transient API error/.test(m)) S.retries++;
+    // A green suite does not clean the tree (the work may be unrescuable, e.g. a
+    // deleted test): only a commit does. The code-9 stop writes no "(2/2)" line.
+    if (/^⚠ red work tree left in place/.test(m)) S.redLeft++;
+    else if (/^❌ two turns in a row leave an uncommitted red work tree/.test(m)) S.redLeft = 2;
+    else if (/^✔ (commit|rescue committed)/.test(m)) S.redLeft = 0;
 
-    const st = m.match(/état\s*:\s*(\d+)\/(\d+) tâche.*?,\s*(\d+) test/);
+    const st = m.match(/^ℹ status: (\d+)\/(\d+) task\(s\) ticked, (\d+) test/);
     if (st) S.tests = +st[3];
-    const sp = m.match(/([\d.]+)\s*\$ dépensés/);
+    const sp = m.match(/^ℹ status: .*, ([\d.]+) \$ spent/);
     if (sp) S.spent = parseFloat(sp[1]);
 
     if (r.kind === 'ko') S.stop = m;      // le dernier ❌ gagne : c'est le motif d'arrêt
@@ -1258,8 +1261,8 @@ const VERDICTS = [
   // d'avertissements du build, ce qui n'est pas du tout la même information.
   {re: /Passed!\s*-?\s*Failed:\s*(\d+),\s*Passed:\s*(\d+)/i, pick: m => ({label: m[2]+' ok, '+m[1]+' ko', ok: m[1] === '0'})},
   {re: /Failed!\s*-?\s*Failed:\s*(\d+),\s*Passed:\s*(\d+)/i, pick: m => ({label: m[2]+' ok, '+m[1]+' ko', ok: false})},
-  {re: /Failed!\s*-?\s*Failed:\s*(\d+)/i,                pick: m => ({label: m[1]+' tests en échec', ok: false})},
-  {re: /\berror\s+(CS\d+|CA\d+|MSB\d+)/i,                pick: m => ({label: 'erreur '+m[1], ok: false})},
+  {re: /Failed!\s*-?\s*Failed:\s*(\d+)/i,                pick: m => ({label: m[1]+' tests failed', ok: false})},
+  {re: /\berror\s+(CS\d+|CA\d+|MSB\d+)/i,                pick: m => ({label: 'error '+m[1], ok: false})},
   // jest / vitest : « Tests: 3 failed, 45 passed, 48 total »
   {re: /Tests?:\s*(?:(\d+)\s+failed,\s*)?(\d+)\s+passed,\s*(\d+)\s+total/i,
    pick: m => ({label: m[2]+'/'+m[3]+' tests', ok: !m[1] || m[1] === '0'})},
@@ -1267,7 +1270,7 @@ const VERDICTS = [
   {re: /(\d+)\s+passed(?:,\s*(\d+)\s+failed)?/i,         pick: m => ({label: m[1]+' ok'+(m[2]?', '+m[2]+' ko':''), ok: !m[2] || m[2] === '0'})},
   {re: /(\d+)\s+failed,\s*(\d+)\s+passed/i,              pick: m => ({label: m[2]+' ok, '+m[1]+' ko', ok: m[1] === '0'})},
   // go test / cargo : un FAIL suffit, sinon ok
-  {re: /^(FAIL|--- FAIL)\b/im,                           pick: () => ({label: 'go/cargo : FAIL', ok: false})},
+  {re: /^(FAIL|--- FAIL)\b/im,                           pick: () => ({label: 'go/cargo: FAIL', ok: false})},
   {re: /test result:\s*(ok|FAILED)\.\s*(\d+)\s+passed;\s*(\d+)\s+failed/i,
    pick: m => ({label: m[2]+' ok, '+m[3]+' ko', ok: m[1].toLowerCase() === 'ok'})},
   // maven / gradle : « Tests run: 48, Failures: 0, Errors: 0 »
@@ -1275,7 +1278,7 @@ const VERDICTS = [
    pick: m => ({label: m[1]+' tests, '+(+m[2]+ +m[3])+' ko', ok: m[2] === '0' && m[3] === '0'})},
   // générique, en dernier : « 12/12 tests »
   {re: /(\d+)\s*\/\s*(\d+)\s*(?:tests?|réussis?)/i,      pick: m => ({label: m[1]+'/'+m[2]+' tests', ok: m[1] === m[2]})},
-  {re: /(\d+)\s+(?:avertissement|warning)/i,             pick: m => ({label: m[1]+' avertissement(s)', ok: m[1] === '0'})},
+  {re: /(\d+)\s+(?:avertissement|warning)/i,             pick: m => ({label: m[1]+' warning(s)', ok: m[1] === '0'})},
 ];
 function sniffVerdict(text){
   if (!text || text.length > 200000) return null;
@@ -1286,15 +1289,15 @@ function sniffVerdict(text){
 function stderrNotice(raw, result, exitCode = null){
   const lines = raw.replace(/\u001b\[[0-9;]*m/g, '').split(/\r?\n/).filter(s => s.trim());
   const failed = (exitCode != null && exitCode !== 0) || (result && result.is_error);
-  if (failed) return {kind:'err', category:'failure', text:lines.join('\n') || `code de sortie : ${exitCode == null ? 'événement terminal en erreur' : exitCode}`, label:'Échec du tour — diagnostic'};
-  if (!result && exitCode === 0) return {kind:'warn', category:'missing_result', text:lines.join('\n'), label:'CLI terminé sans événement JSON final — résultat non confirmé'};
+  if (failed) return {kind:'err', category:'failure', text:lines.join('\n') || `exit code: ${exitCode == null ? 'terminal event in error' : exitCode}`, label:'Turn failed — diagnostic'};
+  if (!result && exitCode === 0) return {kind:'warn', category:'missing_result', text:lines.join('\n'), label:'CLI ended without a final JSON event — result not confirmed'};
   if (!lines.length) return null;
   // Seul cet avertissement précis est purement informatif. Les autres
   // diagnostics (ACL, authentification, réseau...) restent visibles.
   const actionable = lines.filter(s => !/\bWARN\s+codex_core::shell_snapshot: Failed to create shell snapshot for powershell: Shell snapshot not supported yet for PowerShell\s*$/i.test(s));
-  if (!actionable.length) return {kind:'info', category:'warning_non_fatal', text:lines.join('\n'), label:'Avertissement PowerShell non bloquant'};
+  if (!actionable.length) return {kind:'info', category:'warning_non_fatal', text:lines.join('\n'), label:'Non-blocking PowerShell warning'};
   return {kind:'warn', category:'warning_non_fatal', text:actionable.join('\n'),
-    label:result ? 'Tour terminé — diagnostic stderr' : 'Diagnostic stderr — ne prouve pas un arrêt du tour'};
+    label:result ? 'Turn finished — stderr diagnostic' : 'stderr diagnostic — does not prove the turn stopped'};
 }
 
 function readLive(events){
@@ -1311,7 +1314,7 @@ function readLive(events){
 
     if (type === 'thread.started'){
       provider = 'openai'; session = e.thread_id || session;
-      rows.push({g:'·', kind:'sys', ts, arg:'thread Codex ' + String(session).slice(0,8)});
+      rows.push({g:'·', kind:'sys', ts, arg:'Codex thread ' + String(session).slice(0,8)});
       continue;
     }
 
@@ -1353,7 +1356,7 @@ function readLive(events){
       apiErr = null;
       result = {subtype:'success', is_error:false, session_id:session,
                 usage:u, total_tokens:(u.total_tokens || (u.input_tokens||0) + (u.output_tokens||0))};
-      rows.push({g:'✓', kind:'sys', ts, arg:'fin de tour Codex'});
+      rows.push({g:'✓', kind:'sys', ts, arg:'Codex turn end'});
       continue;
     }
     if (type === 'turn.failed' || type === 'error'){
@@ -1393,7 +1396,7 @@ function readLive(events){
             thinkVisible++;
             rows.push({g:'~', kind:'think', ts, arg: b.thinking.replace(/\s+/g,' ').slice(0,400)});
           } else {
-            rows.push({g:'~', kind:'think', ts, arg:'réflexion (contenu non transmis par le CLI)'});
+            rows.push({g:'~', kind:'think', ts, arg:'thinking (content not sent by the CLI)'});
           }
           continue;
         }
@@ -1435,7 +1438,7 @@ function readLive(events){
       const st = (e.rate_limit_info || {}).status;
       if (st && st !== 'allowed'){
         rateLimit++;
-        rows.push({g:'!', kind:'rl', ts, arg:'limite de débit API : ' + st});
+        rows.push({g:'!', kind:'rl', ts, arg:'API rate limit: ' + st});
       }
       continue;
     }
@@ -1445,7 +1448,7 @@ function readLive(events){
       // cumul des deltas qui donne le total du tour.
       if (e.subtype === 'thinking_tokens'){ thinkTokens += (e.estimated_tokens_delta || 0); continue; }
       if (e.subtype === 'init'){ model = e.model || model; provider = e.provider || provider; session = e.session_id || session; rows.push({g:'·', kind:'sys', ts, arg:'session ' + String(e.session_id||'').slice(0,8) + ' · ' + (e.model||'')}); continue; }
-      rows.push({g:'·', kind:'sys', ts, arg: String(e.subtype||'système')});
+      rows.push({g:'·', kind:'sys', ts, arg: String(e.subtype||'system')});
       continue;
     }
 
@@ -1455,7 +1458,7 @@ function readLive(events){
       if (e.api_error_status) apiErr = e.api_error_status;
       const v = sniffVerdict(e.result || ''); if (v) verdict = v;
       rows.push({g:'✓', kind: e.is_error ? 'ko' : 'sys', ts,
-                 arg:'fin de tour · ' + (e.subtype||'') + ' · ' + (e.num_turns||'?') + ' tours agent'});
+                 arg:'turn end · ' + (e.subtype||'') + ' · ' + (e.num_turns||'?') + ' agent turns'});
       if ((e.result || '').trim())
         rows.push({g:'“', kind:'say', ts, arg: String(e.result).replace(/\s+/g,' ').slice(0,600)});
       continue;
@@ -1484,7 +1487,7 @@ function ctxWindow(model){
    ========================================================================= */
 const $ = id => document.getElementById(id);
 const esc = escHtml;   // défini plus haut, dans la zone que le banc peut évaluer
-const hms = t => t ? new Date(t).toLocaleTimeString('fr-FR',{hour12:false}) : '';
+const hms = t => t ? new Date(t).toLocaleTimeString('en-GB',{hour12:false}) : '';
 const secs = s => s == null ? '—' : s < 60 ? s + 's' : Math.floor(s/60) + 'm' + String(s%60).padStart(2,'0');
 const ago = t => { const s = Math.round((Date.now()-t)/1000);
   return s < 60 ? s+'s' : s < 3600 ? Math.round(s/60)+'min' : Math.round(s/3600)+'h'; };
@@ -1542,15 +1545,15 @@ function render(){
   // Le verrou tranche AVANT l'heuristique d'inactivité : sans lui, « l'agent
   // réfléchit depuis 10 min » et « la campagne est arrêtée depuis 1 h » sont
   // indiscernables — les deux se traduisaient par « silencieux ».
-  let cls = 'run', label = 'en cours';
-  if (!S.ok){ cls=''; label='hors ligne'; }
-  else if (HEALTH.interrupted){ cls='bad'; label='interrompu'; }
-  else if (R.state === 'failed'){ cls='bad'; label='échec'; }
-  else if (certifiedDone){ cls='done'; label='terminé'; }
-  else if (R.state === 'pausing'){ cls='stall'; label='pause demandée · vérification avant arrêt'; }
-  else if (S.locked === false && !HEALTH.active){ cls=''; label='arrêtée'; }
-  else if (S.lastLineAt && (Date.now()-S.lastLineAt)/60000 > CONFIG.stallMin && !finished){ cls='stall'; label='silencieux'; }
-  else if (finished){ cls='stall'; label='entre deux tours'; }
+  let cls = 'run', label = 'running';
+  if (!S.ok){ cls=''; label='offline'; }
+  else if (HEALTH.interrupted){ cls='bad'; label='interrupted'; }
+  else if (R.state === 'failed'){ cls='bad'; label='failed'; }
+  else if (certifiedDone){ cls='done'; label='done'; }
+  else if (R.state === 'pausing'){ cls='stall'; label='pause requested · checking before stop'; }
+  else if (S.locked === false && !HEALTH.active){ cls=''; label='stopped'; }
+  else if (S.lastLineAt && (Date.now()-S.lastLineAt)/60000 > CONFIG.stallMin && !finished){ cls='stall'; label='silent'; }
+  else if (finished){ cls='stall'; label='between turns'; }
   // Le verrou conditionne toute animation « ça travaille » : lui seul distingue
   // une boucle vivante d'une campagne arrêtée depuis une heure.
   document.body.classList.toggle('running', HEALTH.active);
@@ -1567,11 +1570,11 @@ function render(){
     const active = HEALTH.active && !finished;
     const logo = $('provider-logo');
     logo.src = provider.logo;
-    logo.alt = `Logo ${provider.name}`;
+    logo.alt = `${provider.name} logo`;
     logo.className = provider.id;
     $('provider-name').textContent = provider.name;
-    $('provider-role').textContent = `${active ? '' : 'dernière '}${reviewing ? 'review' : 'exécution'}`;
-    providerPill.title = `${provider.name} · ${reviewing ? 'review du diff' : 'travail sur la tâche'}${L.model ? ` · ${L.model}` : ''}`;
+    $('provider-role').textContent = `${active ? '' : 'last '}${reviewing ? 'review' : 'execution'}`;
+    providerPill.title = `${provider.name} · ${reviewing ? 'diff review' : 'work on the task'}${L.model ? ` · ${L.model}` : ''}`;
   }
 
   /* Un KPI dont la SOURCE n'existe pas disparaît, au lieu d'afficher « — ».
@@ -1590,7 +1593,7 @@ function render(){
   // dans loop.log. Le seul « T3 » ne disait pas s'il restait un tour ou trente.
   kpi('turn',  turnNo ? 'T' + turnNo + (LL.cap ? ' / ' + LL.cap : '') : null);
   kpi('spent', spent ? spent.toFixed(2) + ' $' : null);
-  kpi('tokens', totalTokens ? (totalTokens < 1000 ? String(totalTokens) : (totalTokens/1000).toLocaleString('fr-FR',{maximumFractionDigits:1}) + 'k') : null);
+  kpi('tokens', totalTokens ? (totalTokens < 1000 ? String(totalTokens) : (totalTokens/1000).toLocaleString('en-GB',{maximumFractionDigits:1}) + 'k') : null);
   /* Cumul INCOMPLET : des appels coupés ou en échec n'ont publié aucune mesure.
      Le moteur les compte (tokens_unmeasured) et ne les efface jamais dans la
      session ; on affiche « +N? » — combien d'appels, jamais combien de jetons. */
@@ -1598,10 +1601,10 @@ function render(){
   if (unmeasured > 0){
     const k = $('k-tokens');
     k.textContent = (k.textContent === '—' ? '?' : k.textContent) + ' +' + unmeasured + '?';
-    k.title = unmeasured + ' appel(s) sans mesure de jetons : cumul incomplet';
+    k.title = unmeasured + ' call(s) without a token measurement: total incomplete';
     $('w-tokens').hidden = false;
   }
-  kpi('live',  finished ? 'fini' : (liveSec != null ? secs(liveSec) : null));
+  kpi('live',  finished ? 'done' : (liveSec != null ? secs(liveSec) : null));
 
   /* Contexte de l'agent sur SON tour — pas celui de cette page. Un tour qui
      approche du plafond est un tour qui va se faire compacter (ou tomber) : le
@@ -1609,13 +1612,13 @@ function render(){
      ailleurs. Sans modèle connu, on montre les jetons plutôt qu'un faux ratio. */
   const ctxMax = ctxWindow(L.model);
   const ctxPct = ctxMax && L.ctxTokens ? Math.round(L.ctxTokens / ctxMax * 100) : null;
-  kpi('ctx', !L.ctxTokens ? null : ctxPct != null ? ctxPct + ' %'
+  kpi('ctx', !L.ctxTokens ? null : ctxPct != null ? ctxPct + '%'
                                    : Math.round(L.ctxTokens/1000) + 'k');
   $('w-ctx').className = 'kpi' + (ctxPct >= 90 ? ' bad' : ctxPct >= 70 ? ' warn' : '');
   if (L.ctxTokens)
-    $('w-ctx').title = `${L.ctxTokens.toLocaleString('fr-FR')} jetons` +
-      (ctxMax ? ` sur ${(ctxMax/1000000 >= 1 ? ctxMax/1000000 + ' M' : ctxMax/1000 + ' k')}` : '') +
-      (L.model ? ` · ${L.model}` : '') + ' · dernier message de l\'agent';
+    $('w-ctx').title = `${L.ctxTokens.toLocaleString('en-GB')} tokens` +
+      (ctxMax ? ` of ${(ctxMax/1000000 >= 1 ? ctxMax/1000000 + ' M' : ctxMax/1000 + ' k')}` : '') +
+      (L.model ? ` · ${L.model}` : '') + ' · last message from the agent';
   kpi('todo', allTasks.length ? doneTasks + '/' + allTasks.length : null);
   kpi('med',  medDur != null ? secs(medDur) : null);
   kpi('fail', turns.length ? String(fails) : null);
@@ -1623,51 +1626,53 @@ function render(){
 
   /* --- bandeaux : uniquement ce qui demande une action ------------------- */
   const B = [];
-  if (!S.ok) B.push(['err', 'Fichiers injoignables. Vérifie que <code>monitor-server.py</code> tourne depuis le dossier du harness et que le tunnel SSH est ouvert si nécessaire.']);
+  if (!S.ok) B.push(['err', 'Files unreachable. Check that <code>monitor-server.py</code> runs from the harness folder and that the SSH tunnel is open if needed.']);
   // Les garde-fous désactivés passent AVANT tout le reste, coût compris : une
   // campagne peut se dérouler « parfaitement » avec l'anti-triche inerte, et
   // c'est précisément ce que personne ne remarque.
-  for (const g of SIG.guards) B.push([g.k, '<b>Garde-fou inactif.</b> ' + g.t]);
-  if (spent >= CONFIG.budgetAlert) B.push(['err', `Budget : ${spent.toFixed(2)} $ cumulés, seuil à ${CONFIG.budgetAlert} $.`]);
+  for (const g of SIG.guards) B.push([g.k, '<b>Guardrail inactive.</b> ' + g.t]);
+  if (spent >= CONFIG.budgetAlert) B.push(['err', `Budget: ${spent.toFixed(2)} $ total, threshold at ${CONFIG.budgetAlert} $.`]);
   if (SIG.suite === false)
-    B.push(['err', `Suite de tests <b>ROUGE</b> après le dernier tour (vérifiée par la boucle à ${esc(SIG.suiteAt||'')}). Le tour suivant doit la réparer avant toute nouvelle tâche ; au deuxième échec d'affilée la campagne s'arrête.`]);
+    B.push(['err', `Test suite <b>RED</b> after the last turn (checked by the loop at ${esc(SIG.suiteAt||'')}). The next turn must fix it before any new task; on the second failure in a row the campaign stops.`]);
   if (SIG.rescues)
-    B.push(['warn', `${SIG.rescues} commit(s) de <b>sauvetage</b> : la boucle a commité elle-même le travail d'un tour coupé. Les tests étaient verts, mais <b>personne n'a relu la tâche</b> — la case peut être cochée à tort. La dette est inscrite dans <code>BUGS.md</code>.`]);
+    B.push(['warn', `${SIG.rescues} <b>rescue</b> commit(s): the loop itself committed the work of a cut-off turn. The tests were green, but <b>nobody reviewed the task</b> — the task may be ticked wrongly. The debt is recorded in <code>BUGS.md</code>.`]);
   // Un examen ABANDONNÉ est la seule sortie de l'assèchement qui laisse du
   // travail douteux commité : le moteur a renoncé, il n'y a plus que l'humain.
   if (SIG.auditGiveUp)
-    B.push(['warn', `${SIG.auditGiveUp} examen(s) <b>abandonnés au plafond</b> : la boucle a renoncé à faire corriger les retouches et les a consignées dans <code>BUGS.md</code>. Ce travail est commité et <b>personne ne l'a validé</b>.`]);
+    B.push(['warn', `${SIG.auditGiveUp} review(s) <b>abandoned at the cap</b>: the loop gave up on getting the fixes made and recorded them in <code>BUGS.md</code>. This work is committed and <b>nobody has validated it</b>.`]);
   if (SIG.auditOff)
-    B.push(['warn', `<b>Examen désactivé</b> (<code>AUDIT=0</code>) : la boucle vérifie que rien ne casse, personne ne vérifie que les tâches sont faites.`]);
+    B.push(['warn', `<b>Review disabled</b> (<code>AUDIT=0</code>): the loop checks that nothing breaks, nobody checks that the tasks are done.`]);
   if (SIG.auditDown)
-    B.push(['warn', `${SIG.auditDown} examen(s) sans verdict lisible : l'examinateur n'a rien rendu d'exploitable. Non bloquant, mais ces tours-là sont passés sans relecture.`]);
+    B.push(['warn', `${SIG.auditDown} review(s) without a readable verdict: the reviewer returned nothing usable. Not blocking, but those turns went through without review.`]);
   if (SIG.flakes)
-    B.push(['warn', `${SIG.flakes} FLAKE(s) : suite rouge au 1er run, verte au rejeu — la campagne continue, mais c'est un signal de <b>santé de la suite</b> (verrous résiduels, workers zombies). Détail dans <code>turns.tsv</code>.`]);
-  if (SIG.redLeft)
-    B.push(['warn', `Chantier laissé <b>rouge</b> et non commité (${SIG.redLeft}/2). Le tour suivant tentera de le reprendre.`]);
-  if (L.rateLimit) B.push(['warn', `Limite de débit API atteinte ${L.rateLimit} fois pendant ce tour.`]);
-  if (L.apiErr) B.push(['err', 'Erreur API rapportée par le tour : <code>' + esc(L.apiErr) + '</code>']);
+    B.push(['warn', `${SIG.flakes} FLAKE(s): suite red on the 1st run, green on the re-run — the campaign continues, but it is a signal about <b>suite health</b> (leftover locks, zombie workers). Details in <code>turns.tsv</code>.`]);
+  if (SIG.redLeft >= 2)
+    B.push(['err', `Work tree left <b>red</b> and not committed two turns in a row: the campaign stopped (code 9). Inspect <code>git status</code> and <code>git diff</code>.`]);
+  else if (SIG.redLeft)
+    B.push(['warn', `Work tree left <b>red</b> and not committed (${SIG.redLeft}/2). The next turn will try to pick it up.`]);
+  if (L.rateLimit) B.push(['warn', `API rate limit hit ${L.rateLimit} time(s) during this turn.`]);
+  if (L.apiErr) B.push(['err', 'API error reported by the turn: <code>' + esc(L.apiErr) + '</code>']);
   // Un diagnostic peut accompagner une réussite ou un tour encore actif.
   const diagnostic = stderrNotice(S.err, L.result, S.liveExitCode);
-  if (diagnostic) B.push([diagnostic.kind, esc(diagnostic.label) + ' :<br><code>' + esc(diagnostic.text.slice(0,300)) + '</code>']);
+  if (diagnostic) B.push([diagnostic.kind, esc(diagnostic.label) + ':<br><code>' + esc(diagnostic.text.slice(0,300)) + '</code>']);
   if (HEALTH.interrupted)
-    B.push(['err', `<b>Exécution interrompue.</b> Le verrou existe encore, mais le heartbeat n'a plus été rafraîchi depuis plus de ${CONFIG.heartbeatStaleSec}s. Le processus a probablement été tué brutalement.${R.reason ? ' Dernier état : ' + esc(R.reason) + '.' : ''}`]);
+    B.push(['err', `<b>Run interrupted.</b> The lock still exists, but the heartbeat has not been refreshed for more than ${CONFIG.heartbeatStaleSec}s. The process was probably killed abruptly.${R.reason ? ' Last status: ' + esc(R.reason) + '.' : ''}`]);
   if (R.state === 'failed' && R.reason)
-    B.push(['err', `Échec terminal du moteur${R.exit_code ? ` (code ${esc(R.exit_code)})` : ''} : ${esc(R.reason)}`]);
+    B.push(['err', `Terminal engine failure${R.exit_code ? ` (code ${esc(R.exit_code)})` : ''}: ${esc(R.reason)}`]);
   // Le MOTIF d'arrêt, plutôt que « relire le code de sortie côté terminal » :
   // la dernière ligne de supervision le dit toujours (die() passe par say()).
   const lastKo = [...LL.rows].reverse().find(r => r.kind === 'ko');
-  const lastOk = [...LL.rows].reverse().find(r => /COMPLETE vérifié/.test(r.msg));
-  if (S.locked === false && lastOk) B.push(['ok', `Campagne terminée : ${esc(lastOk.msg)}`]);
-  else if (S.locked === false && lastKo) B.push(['err', `Arrêt de la boucle : ${esc(lastKo.msg)}`]);
+  const lastOk = [...LL.rows].reverse().find(r => /^✔ COMPLETE verified by the harness/.test(r.msg));
+  if (S.locked === false && lastOk) B.push(['ok', `Campaign finished: ${esc(lastOk.msg)}`]);
+  else if (S.locked === false && lastKo) B.push(['err', `Loop stopped: ${esc(lastKo.msg)}`]);
   else if (S.locked === false && !certifiedDone && S.turnsRaw)
-    B.push(['warn', 'Aucun verrou <code>.lock</code> : plus aucune boucle ne tourne. La campagne est arrêtée — relire le code de sortie côté terminal.']);
-  if (maxTurns) B.push(['warn', `${maxTurns} tour(s) coupé(s) par <code>--max-turns</code> — travail probablement non commité, voir le sauvetage de loop.sh.`]);
+    B.push(['warn', 'No <code>.lock</code>: no loop is running any more. The campaign is stopped — read the exit code in the terminal.']);
+  if (maxTurns) B.push(['warn', `${maxTurns} turn(s) cut off by <code>--max-turns</code> — work probably not committed, see the rescue in loop.sh.`]);
   const last3 = turns.slice(-3);
   if (medCost && last3.length === 3 && last3.every(t => t.cost > medCost * CONFIG.driftFactor))
-    B.push(['warn', `Dérive : les 3 derniers tours coûtent plus de ${CONFIG.driftFactor}× la médiane (${medCost.toFixed(2)} $). Tâches trop grosses, ou l'agent tourne en rond.`]);
+    B.push(['warn', `Drift: the last 3 turns each cost more than ${CONFIG.driftFactor}× the median (${medCost.toFixed(2)} $). Tasks too big, or the agent is going round in circles.`]);
   if (S.ok && S.lastLineAt && (Date.now()-S.lastLineAt)/60000 > CONFIG.stallMin && !finished)
-    B.push(['warn', `Aucune ligne nouvelle depuis ${ago(S.lastLineAt)} dans <code>${esc(S.base||'')}.jsonl</code>.`]);
+    B.push(['warn', `No new line for ${ago(S.lastLineAt)} in <code>${esc(S.base||'')}.jsonl</code>.`]);
   $('banners').innerHTML = B.map(([k,t]) => `<div class="banner ${k}">${t}</div>`).join('');
 
   /* --- rubans ----------------------------------------------------------- */
@@ -1675,10 +1680,10 @@ function render(){
   const bars = turns.map(t => {
     const k = t.isError ? (t.subtype === 'error_max_turns' ? 'maxturns' : 'err') : '';
     return `<div class="bar ${k}${t.attempt > 1 ? ' retry' : ''}" style="height:${4+Math.round(46*t.sec/maxSec)}px"
-      title="T${t.turn}${t.task ? ' [' + esc(t.task) + ']' : ''} essai${t.attempt} · ${secs(t.sec)} · ${t.cost.toFixed(2)}$ · ${t.agentTurns} tours agent · ${esc(t.subtype)}"></div>`;
+      title="T${t.turn}${t.task ? ' [' + esc(t.task) + ']' : ''} attempt ${t.attempt} · ${secs(t.sec)} · ${t.cost.toFixed(2)}$ · ${t.agentTurns} agent turns · ${esc(t.subtype)}"></div>`;
   });
   if (!finished && liveSec != null)
-    bars.push(`<div class="bar live" style="height:${4+Math.round(46*liveSec/maxSec)}px" title="T${turnNo} en cours · ${secs(liveSec)}"></div>`);
+    bars.push(`<div class="bar live" style="height:${4+Math.round(46*liveSec/maxSec)}px" title="T${turnNo} in progress · ${secs(liveSec)}"></div>`);
 
   /* Prévisionnel : les tours restants ESTIMÉS, en gris, à droite du présent.
      Le total ne vient pas de MAX_TURNS (plafond de la session, pas de la
@@ -1694,7 +1699,7 @@ function render(){
   const ghosts  = Math.min(150, Math.max(0, toGo - liveBar));
   const ghostH  = 4 + Math.round(46 * (medDur || maxSec / 3) / maxSec);
   for (let i = 1; i <= ghosts; i++)
-    bars.push(`<div class="bar ghost" style="height:${ghostH}px" title="T${turns.length + liveBar + i} estimé · ~${secs(medDur || 0)}"></div>`);
+    bars.push(`<div class="bar ghost" style="height:${ghostH}px" title="T${turns.length + liveBar + i} estimated · ~${secs(medDur || 0)}"></div>`);
   /* Aucun tour écrit : le ruban ne contiendrait QUE du prévisionnel — des
      barres grises devinées, sous une légende qui décrit trois états (reprise,
      max_turns, échec) dont aucun ne peut apparaître. Un graphe fait à 100 %
@@ -1704,14 +1709,14 @@ function render(){
   const pctTurn = estTot ? Math.round(100 * turns.length / estTot) : 0;
   const pctTask = allTasks.length ? Math.round(100 * doneTasks / allTasks.length) : 0;
   $('rib-note').textContent = !turns.length ? ''
-    : remain ? `${turns.length}/${estTot} tours (~${pctTurn} %) · ${doneTasks}/${allTasks.length} tâches (${pctTask} %)`
-             : `${turns.length} tours · ${doneTasks}/${allTasks.length} tâches (${pctTask} %)`;
+    : remain ? `${turns.length}/${estTot} turns (~${pctTurn}%) · ${doneTasks}/${allTasks.length} tasks (${pctTask}%)`
+             : `${turns.length} turns · ${doneTasks}/${allTasks.length} tasks (${pctTask}%)`;
 
   /* --- grille des tâches : toute la campagne, une case par ticket --------- */
   const AUD = auditsByTask(notes);
   const TST = taskStats([...turns, ...notes]);
   $('task-grid').innerHTML = taskGrid(allLots, AUD, TST)
-    || '<span class="pmeta">aucun ticket dans TODO.md</span>';
+    || '<span class="pmeta">no task in TODO.md</span>';
   /* La légende ne liste que ce que CETTE campagne peut produire : sur un moteur
      qui n'écrit ni l'examen ni `task=`, les nuances et les liserés ne sortiront
      jamais, et une légende qui annonce des états qu'on ne verra pas est pire
@@ -1731,10 +1736,10 @@ function render(){
   const repris = Object.values(AUD).filter(a => a.rounds > 1).length;
   const retouches = Object.values(AUD).reduce((s, a) => s + a.hist.reduce((x, y) => x + y, 0), 0);
   $('rib-todo-note').textContent = !allTasks.length ? ''
-    : `${doneTasks}/${allTasks.length} faits · ${remain} à faire`
-      + (nowLot ? ` · en cours : ${nowLot}` : '')
-      + (nArch  ? ` · ${nArch} archivés` : '')
-      + (retouches ? ` · ${retouches} retouche(s) d'examen sur ${repris} ticket(s)` : '');
+    : `${doneTasks}/${allTasks.length} done · ${remain} to do`
+      + (nowLot ? ` · in progress: ${nowLot}` : '')
+      + (nArch  ? ` · ${nArch} archived` : '')
+      + (retouches ? ` · ${retouches} review fix(es) across ${repris} task(s)` : '');
   // Garder le PRÉSENT en vue : coller au bout, c'était juste avant les fantômes ;
   // avec eux, ce serait montrer le futur et cacher le tour en cours.
   $('rib-dur').scrollLeft = Math.max(0, nowWidth - $('rib-dur').clientWidth + 80);
@@ -1750,12 +1755,12 @@ function render(){
   const track = costTrack(turns, remain ? estTot : sessionCap, LL.costCap || CONFIG.costCap || 0);
   $('budget').innerHTML = costChartSvg(track, sessionCap);
   $('budget-meta').textContent = turns.length
-    ? `${track.spent.toFixed(2)} $ sur ${turns.length} tour(s) · ${track.avg.toFixed(2)} $/tour · `
-      + (remain ? `~${track.forecast.toFixed(2)} $ pour finir les ${allTasks.length} tâches (~${track.planned} tours au rythme observé)`
-                : `projection ${track.forecast.toFixed(2)} $ à ${track.planned} tours`)
-      + (track.limit ? (track.over ? ` · la fin de campagne DÉPASSE le plafond de session de ${(track.forecast - track.limit).toFixed(2)} $`
-                                   : ` · reste ${(track.limit - track.spent).toFixed(2)} $ sous le plafond`) : '')
-    : 'aucun tour facturé dans cette campagne';
+    ? `${track.spent.toFixed(2)} $ over ${turns.length} turn(s) · ${track.avg.toFixed(2)} $/turn · `
+      + (remain ? `~${track.forecast.toFixed(2)} $ to finish the ${allTasks.length} tasks (~${track.planned} turns at the observed pace)`
+                : `projection ${track.forecast.toFixed(2)} $ at ${track.planned} turns`)
+      + (track.limit ? (track.over ? ` · the end of the campaign EXCEEDS the session cap by ${(track.forecast - track.limit).toFixed(2)} $`
+                                   : ` · ${(track.limit - track.spent).toFixed(2)} $ left under the cap`) : '')
+    : 'no billed turn in this campaign';
 
   /* --- board des lots : les lots finis sont repliés ---------------------- */
   // La tâche réellement en cours : la première non cochée du TODO ENTIER
@@ -1775,10 +1780,10 @@ function render(){
   const mark = t => {
     if (!t.done) return '';
     const e = t.id ? prog.get(t.id) : null;
-    if (!e) return `<span class="tmark warn" title="Cochée SANS entrée dans PROGRESS.md — signature d'un sauvetage : la boucle a commité, personne n'a journalisé ni relu (ou tâche traitée à la main).">⚠</span>`;
+    if (!e) return `<span class="tmark warn" title="Ticked WITHOUT an entry in PROGRESS.md — the signature of a rescue: the loop committed, nobody logged or reviewed it (or the task was done by hand).">⚠</span>`;
     return greenEntry(e)
       ? `<span class="tmark ok" title="${esc(e.slice(0,300))}">✓</span>`
-      : `<span class="tmark warn" title="Entrée de journal sans bilan de tests vert : ${esc(e.slice(0,260))}">⚠</span>`;
+      : `<span class="tmark warn" title="Log entry without a green test result: ${esc(e.slice(0,260))}">⚠</span>`;
   };
   $('board').innerHTML = todo.lots.map(l => {
     const d = l.tasks.filter(t => t.done).length;
@@ -1787,7 +1792,7 @@ function render(){
     if (shut){
       const w = l.tasks.filter(taskWarn).length;
       return `<div class="col shut"><div class="colname"><span>${esc(short)}</span><span class="n">✓${d}</span>${w
-        ? `<span style="color:var(--warn)" title="${w} tâche(s) cochée(s) sans bilan vert dans PROGRESS.md — déplier pour voir">⚠${w}</span>` : ''}</div></div>`;
+        ? `<span style="color:var(--warn)" title="${w} task(s) ticked without a green result in PROGRESS.md — expand to see">⚠${w}</span>` : ''}</div></div>`;
     }
     // première tâche non cochée du lot = la tâche courante probable
     const curIdx = l.tasks.findIndex(t => !t.done);
@@ -1796,10 +1801,10 @@ function render(){
       <div class="cards">${l.tasks.map((t,i) => `
         <div class="task${t.done?' done':''}${i===curIdx?' cur':''}${t===nowTask?' now':''}">
           ${mark(t)}${t.id ? `<div class="tid">${esc(t.id)}</div>` : ''}
-          ${t===nowTask && nowModel ? `<div class="tmodel" title="modèle du tour en cours (reçu init du flux)">⚙ ${esc(nowModel)}</div>` : ''}
+          ${t===nowTask && nowModel ? `<div class="tmodel" title="model of the current turn (init event of the stream)">⚙ ${esc(nowModel)}</div>` : ''}
           <div class="tt">${esc(t.text.slice(0,150))}${t.text.length>150?'…':''}</div>
         </div>`).join('')}</div></div>`;
-  }).join('') || '<p class="pmeta" style="padding:6px 2px 10px">TODO.md non lu.</p>';
+  }).join('') || '<p class="pmeta" style="padding:6px 2px 10px">TODO.md not read.</p>';
 
   /* --- revue humaine ------------------------------------------------------
      Trois choses que rien d'autre ne remonte, et qui demandent un humain :
@@ -1815,23 +1820,23 @@ function render(){
                       .slice(-12).reverse();
   const rev = [];
   for (const n of audits)
-    rev.push(`<div class="ev rl"><span class="g">⚖</span><span class="d">${esc(n.note.slice(0,180))}</span><span class="r">T${n.turn} examen</span></div>`);
+    rev.push(`<div class="ev rl"><span class="g">⚖</span><span class="d">${esc(n.note.slice(0,180))}</span><span class="r">T${n.turn} review</span></div>`);
   for (const n of noTest)
     rev.push(`<div class="ev"><span class="g">✎</span><span class="d"><b>${esc(n.sha||'commit')}</b> ${esc(n.note.slice(0,150))}</span><span class="r">T${n.turn}</span></div>`);
   for (const n of flaky)
     rev.push(`<div class="ev rl"><span class="g">≈</span><span class="d">${esc(n.note.slice(0,180))}</span><span class="r">T${n.turn} flake</span></div>`);
   for (const d of bugs.found)
-    rev.push(`<div class="ev rl"><span class="g">!</span><span class="d">${esc(d.slice(0,220))}</span><span class="r">défaut</span></div>`);
+    rev.push(`<div class="ev rl"><span class="g">!</span><span class="d">${esc(d.slice(0,220))}</span><span class="r">defect</span></div>`);
   for (const t of bugs.todo){
     // La dette de relecture d'un sauvetage est écrite par la BOUCLE elle-même,
     // pas par un humain qui planifie : c'est du travail commité que personne
     // n'a relu. Elle ne doit pas se noyer dans le reste-à-faire.
-    const resc = /sauvetage/i.test(t);
-    rev.push(`<div class="ev ${resc ? 'rl' : 'sys'}"><span class="g">${resc ? '⚑' : '☐'}</span><span class="d">${esc(t.slice(0,200))}</span><span class="r">${resc ? 'sauvetage' : 'humain'}</span></div>`);
+    const resc = /sauvetage|rescue/i.test(t);
+    rev.push(`<div class="ev ${resc ? 'rl' : 'sys'}"><span class="g">${resc ? '⚑' : '☐'}</span><span class="d">${esc(t.slice(0,200))}</span><span class="r">${resc ? 'rescue' : 'human'}</span></div>`);
   }
-  $('review').innerHTML = rev.join('') || '<p class="pmeta" style="padding:9px 12px">Rien à relire.</p>';
+  $('review').innerHTML = rev.join('') || '<p class="pmeta" style="padding:9px 12px">Nothing to review.</p>';
   $('review-meta').textContent =
-    `${audits.length} examen(s) avec retouches · ${noTest.length} sans test · ${flaky.length} flake(s) · ${bugs.found.length} défaut(s) · ${bugs.todo.length} à faire`;
+    `${audits.length} review(s) with fixes · ${noTest.length} without test · ${flaky.length} flake(s) · ${bugs.found.length} defect(s) · ${bugs.todo.length} to do`;
 
   /* --- supervision (logs/loop.log) ---------------------------------------
      Chronologique et collé en bas, comme le direct : on suit une boucle, pas
@@ -1842,9 +1847,9 @@ function render(){
   const displayedLog = parseLoopLog(S.loop, S.scope === 'campaign');
   $('looplog').innerHTML = displayedLog.rows.slice(-120).map(r =>
     `<div class="ev ${r.kind}"><span class="g">·</span><span class="d">${esc(r.msg)}</span><span class="r">${esc(r.at)}</span></div>`
-  ).join('') || '<p class="pmeta" style="padding:9px 12px">Pas encore de <code>logs/loop.log</code> — moteur d\'avant le 30/07, ou boucle jamais lancée depuis.</p>';
+  ).join('') || '<p class="pmeta" style="padding:9px 12px">No <code>logs/loop.log</code> yet — engine from before 30/07, or loop never started since.</p>';
   if (lAtBottom) lbox.scrollTop = lbox.scrollHeight;
-  $('loop-meta').textContent = displayedLog.rows.length ? `${displayedLog.rows.length} ligne(s) · ${S.scope === 'campaign' ? 'toute la campagne' : LL.session}` : '—';
+  $('loop-meta').textContent = displayedLog.rows.length ? `${displayedLog.rows.length} line(s) · ${S.scope === 'campaign' ? 'whole campaign' : LL.session}` : '—';
 
   /* --- verdict build / tests ---------------------------------------------
      Deux sources, et l'ordre compte. `loop.log` fait FOI : c'est la suite que
@@ -1854,7 +1859,7 @@ function render(){
   --------------------------------------------------------------------- */
   let vLabel = '—', vBad = false;
   if (SIG.suite !== null){
-    vLabel = SIG.suite ? 'verte' + (SIG.tests ? ' · ' + SIG.tests : '') : 'ROUGE';
+    vLabel = SIG.suite ? 'green' + (SIG.tests ? ' · ' + SIG.tests : '') : 'RED';
     vBad = !SIG.suite;
   } else if (L.verdict){
     vLabel = L.verdict.label + ' ?';        // « ? » = lu dans le flux, pas vérifié
@@ -1885,8 +1890,8 @@ function render(){
       if (last){ if (r.ko) last.k = 'ko'; if (r.verdict) last.label += ' → ' + r.verdict.label; }
     }
     else if (r.kind === 'say')   steps.push({label: r.arg.slice(0,90), ts: r.ts, k: 'say'});
-    else if (r.kind === 'think') steps.push({label: 'réflexion', ts: r.ts, k: 'think'});
-    else if (r.kind === 'rl')    steps.push({label: 'limite de débit', ts: r.ts, k: 'ko'});
+    else if (r.kind === 'think') steps.push({label: 'thinking', ts: r.ts, k: 'think'});
+    else if (r.kind === 'rl')    steps.push({label: 'rate limit', ts: r.ts, k: 'ko'});
   }
   const end = finished ? null : Date.now();
   const spans = steps.map((s, i) => {
@@ -1904,8 +1909,8 @@ function render(){
       title="${esc(s.label)}${s.ts ? ' · ' + hms(s.ts) : ''} · ${secs(Math.round(spans[i]/1000))}"></div>`;
   }).join('') || '';
   $('flow-note').textContent = steps.length
-    ? steps.length + ' étapes · ' + steps.filter(s => s.k === 'ko').length + ' en échec'
-    : 'aucune étape';
+    ? steps.length + ' step(s) · ' + steps.filter(s => s.k === 'ko').length + ' failed'
+    : 'no step';
 
   /* Témoin d'activité. Entre deux lignes du flux, RIEN ne bouge à l'écran
      alors que tout va bien — indiscernable d'un blocage. La DERNIÈRE ligne lue
@@ -1921,8 +1926,8 @@ function render(){
     const wait = ' · ' + ago(S.lastLineAt);
     const busyTool = lastEv.kind === 'tool';
     $('flow-live-txt').textContent = busyTool
-      ? (lastEv.name || 'outil') + ' en cours' + wait
-      : "l'agent réfléchit" + wait;
+      ? (lastEv.name || 'tool') + ' running' + wait
+      : 'the agent is thinking' + wait;
     $('flow-live').className = 'flow-live' + (busyTool ? '' : ' think');
     $('flow-live').hidden = false;
   } else $('flow-live').hidden = true;
@@ -1939,20 +1944,20 @@ function render(){
                 : r.kind === 'res'  ? `${esc(r.arg)}${vd}`
                 : esc(r.arg);
     return `<div class="ev ${cls}"><span class="g">${r.g}</span><span class="d">${label}</span><span class="r">${hms(r.ts)}</span></div>`;
-  }).join('') || '<p class="pmeta" style="padding:9px 12px">Pas encore de ligne pour ce tour.</p>';
+  }).join('') || '<p class="pmeta" style="padding:9px 12px">No line yet for this turn.</p>';
   if (atBottom) stream.scrollTop = stream.scrollHeight;
   $('live-meta').textContent = (S.base || '—') + (L.assistantMsgs ? ' · ' + L.assistantMsgs + ' msg' : '')
-    + (L.thinkTokens ? ' · ' + L.thinkTokens + ' tok. de réflexion' : '');
+    + (L.thinkTokens ? ' · ' + L.thinkTokens + ' thinking tok.' : '');
 
   /* --- outils du tour --------------------------------------------------- */
   const maxN = Math.max(1, ...L.tools.map(t => t.c));
   $('tools').innerHTML = L.tools.slice(0,10).map(t => `
     <div class="tool"><span class="n">${esc(t.n)}</span><span class="c">${t.c}</span>
       <span class="track"><span class="fill" style="width:${Math.round(100*t.c/maxN)}%"></span></span></div>`).join('')
-    || '<span class="pmeta">Aucun appel d\'outil lu.</span>';
-  $('tools-meta').textContent = L.tools.reduce((s,t)=>s+t.c,0) + ' appels';
+    || '<span class="pmeta">No tool call read.</span>';
+  $('tools-meta').textContent = L.tools.reduce((s,t)=>s+t.c,0) + ' calls';
 
-  $('src-info').textContent = `turns.tsv ${turns.length} tours · ${notes.length} notes · ${S.base||'—'}.jsonl ${(S.offset/1024).toFixed(0)} Ko lus · poll ${CONFIG.pollMs/1000}s`;
+  $('src-info').textContent = `turns.tsv ${turns.length} turns · ${notes.length} notes · ${S.base||'—'}.jsonl ${(S.offset/1024).toFixed(0)} KB read · poll ${CONFIG.pollMs/1000}s`;
 
   /* --- voile de fin ------------------------------------------------------- */
   /* Une session qui se termine ne se VOIT pas : les KPI se figent, le flux
@@ -1966,17 +1971,17 @@ function render(){
                && (turns.length > 0 || finished || !!R.state);
   const veilKey = stopped ? turns.length + '·' + LL.rows.length : null;
   if (stopped && S.veilDismissed !== veilKey){
-    const bits = [`${doneTasks}/${allTasks.length} tâches`];
+    const bits = [`${doneTasks}/${allTasks.length} tasks`];
     if (SIG.tests != null) bits.push(`${SIG.tests} tests`);
-    if (SIG.spent != null) bits.push(`${SIG.spent} $ cette session`);
+    if (SIG.spent != null) bits.push(`${SIG.spent} $ this session`);
     $('veil-card').className = 'veil-card' + (certifiedDone ? '' : (lastKo ? ' warn' : ''));
-    $('veil-title').textContent = certifiedDone ? 'FINI' : HEALTH.interrupted ? 'EXÉCUTION INTERROMPUE' : R.state === 'failed' ? 'ÉCHEC' : 'SESSION FINIE';
+    $('veil-title').textContent = certifiedDone ? 'DONE' : HEALTH.interrupted ? 'RUN INTERRUPTED' : R.state === 'failed' ? 'FAILED' : 'SESSION ENDED';
     $('veil-sub').textContent =
-      (certifiedDone ? 'Campagne terminée, revendication vérifiée par la boucle. '
-            : HEALTH.interrupted ? 'Le heartbeat a disparu alors que le verrou est resté présent. '
+      (certifiedDone ? 'Campaign finished, claim verified by the loop. '
+            : HEALTH.interrupted ? 'The heartbeat disappeared while the lock stayed in place. '
             : R.state === 'failed' && R.reason ? R.reason + '. '
             : lastKo ? lastKo.msg + '. '
-                     : 'La boucle a rendu la main. ') + bits.join(' · ');
+                     : 'The loop has handed back control. ') + bits.join(' · ');
     $('veil').hidden = false;
     S.veilKey = veilKey;
   } else if (!stopped){
@@ -2091,7 +2096,7 @@ showTab(document.getElementById('pane-' + tab0) ? tab0 : 'tasks');
 
 $('toggle-done').addEventListener('click', () => {
   S.showDone = !S.showDone;
-  $('toggle-done').textContent = S.showDone ? 'replier les lots finis' : 'déplier les lots finis';
+  $('toggle-done').textContent = S.showDone ? 'collapse finished batches' : 'expand finished batches';
   render();
 });
 

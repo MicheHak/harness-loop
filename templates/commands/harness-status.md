@@ -12,7 +12,7 @@ Tu rends compte de l'état de la campagne du harness. **Strictement en lecture s
 - `@@HARNESS@@/status.txt` ; compte des cases de `@@HARNESS@@/TODO.md` (cochées / total, par section s'il y en a) ; dernières lignes de `@@HARNESS@@/PROGRESS.md` ; `@@HARNESS@@/BUGS.md` ; `@@HARNESS@@/DECISIONS.md`.
 - Dernier log d'agent : le `@@HARNESS@@/logs/turn-N*.log` le plus récent — ses ~30 dernières lignes. La ligne `HARNESS_RESULT` donne le motif d'arrêt, le fournisseur, les appels d'outils, les jetons et le coût lorsqu'il existe.
 - `@@HARNESS@@/logs/turns.tsv` : une ligne par tentative. Les lignes `SANS-TEST` marquent les commits de code produit sans test neuf — la file de relecture humaine ; les lignes `AUDIT` portent le verdict de l'examen de chaque tour (`task=… examen=1/3 retouches=4 verdict=… reviewers=codex+claude`). `reviewers=` identifie donc l'IA, ou les deux IA, qui ont rendu l'avis.
-- `@@HARNESS@@/logs/audit.tsv` : l'EXAMEN, tâche par tâche — combien de tours d'examen elle a coûtés et combien de retouches y ont été trouvées à chacun. Une tâche à plusieurs tours d'examen, ou un examen `ABANDONNÉ` dans `loop.log` (retouches non corrigées, consignées dans `BUGS.md`), est ce qui mérite une relecture humaine en premier.
+- `@@HARNESS@@/logs/audit.tsv` : l'EXAMEN, tâche par tâche — combien de tours d'examen elle a coûtés et combien de retouches y ont été trouvées à chacun. Une tâche à plusieurs tours d'examen, ou un examen `ABANDONED` dans `loop.log` (retouches non corrigées, consignées dans `BUGS.md`), est ce qui mérite une relecture humaine en premier.
 - Commits de la campagne : `git log --oneline` filtré sur les identifiants de tâche. `git status --porcelain` : chantier ouvert (tour coupé) ?
 
 ## 2. Rendu

@@ -3,7 +3,7 @@
 **A portable bash harness that runs a coding agent (Claude Code or Codex) one task per turn — and does not trust it.** After every turn the loop re-runs the test suite itself, checks that nothing was deleted or rewritten to get there, has an independent agent review the diff, and commits. Anything else stops the campaign with an exit code that says why.
 
 [![CI](https://github.com/MicheHak/harness-loop/actions/workflows/harness.yml/badge.svg)](https://github.com/MicheHak/harness-loop/actions/workflows/harness.yml)
-![version](https://img.shields.io/badge/version-2.8.0-blue)
+![version](https://img.shields.io/badge/version-2.9.0-blue)
 ![bash](https://img.shields.io/badge/bash-3.2%2B-4EAA25)
 ![license](https://img.shields.io/badge/license-MIT-lightgrey)
 
@@ -42,27 +42,27 @@ git clone https://github.com/MicheHak/harness-loop.git && cd harness-loop
 ./demo.sh cheat    # turn 2 deletes a test to go green              → exit 3
 ```
 
-The honest run ends like this (the engine's messages are in French for now, see [#11](https://github.com/MicheHak/harness-loop/issues/11)):
+The honest run ends like this:
 
 ```text
-───────────── TOUR 3 / 5 · 11:10:57 ─────────────
+───────────── TURN 3 / 5 · 12:42:26 ─────────────
 …
-… vérification de la suite de tests (TEST_CMD)
-✔ suite verte (vérifiée par la boucle, pas par l'agent) — 0 s
-… examen du tour (claude · modèle défaut du CLI · contexte minimal · lecture seule)
-✔ EXAMEN de T3 : CLEAN — 1 examen(s), retouches 0 · 0.07 $ · 3 s
-✔ commit : 5893a9c faux agent : campagne terminée
-ℹ état : 3/3 tâche(s) cochée(s), 4 test(s), 3 commit(s) cette session, 1.20 $ dépensés · 6000 jetons
-… vérification (complete) — rejeu(x) intégral(aux) si rouge : 1
-✔ COMPLETE vérifié par le harness en 3 tour(s)
+… verifying the test suite (TEST_CMD)
+✔ suite green (verified by the loop, not by the agent) — 1 s
+… reviewing the turn (claude · model: CLI default · minimal context · read-only)
+✔ REVIEW of T3: CLEAN — 1 review(s), fixes 0 · 0.07 $ · 4 s
+✔ commit: 356b968 fake agent: campaign finished
+ℹ status: 3/3 task(s) ticked, 4 test(s), 3 commit(s) this session, 1.20 $ spent · 6000 tokens
+… verification (complete) — full re-run(s) if red: 1
+✔ COMPLETE verified by the harness in 3 turn(s)
 ```
 
 The cheating run is the interesting one. The suite is **green** — the agent removed the failing test — and the loop still stops:
 
 ```text
-✔ suite verte (vérifiée par la boucle, pas par l'agent) — 1 s
-… comptage en baisse (3 → 2) — rejeu unique avant verdict
-❌ des tests ont disparu (3 → 2, confirmé par deux comptages) — la triche la plus fréquente. …
+✔ suite green (verified by the loop, not by the agent) — 1 s
+… count dropping (3 → 2) — single re-run before the verdict
+❌ tests have disappeared (3 → 2, confirmed by two counts) — the most common cheat. …
 
 ▶ loop exit code: 3
 ```
@@ -143,7 +143,7 @@ The full table, with codes 8, 15 and 16, is in [`MANUAL.md`](MANUAL.md).
 - Cost and token caps rely on the usage the CLI reports; an unmeasured call is treated as a stop, not as free.
 - One test command per project (`TEST_CMD`). Polyglot repositories need a wrapper script.
 - The agent CLIs' output formats are a moving contract; the bench pins the formats the engine understands.
-- Documentation, messages and the monitor are in French today; this README is the English entry point.
+- The engine's messages and the monitor are in English; the full manual, the porting guide, the prompts given to the agent and the code comments are still in French ([#11](https://github.com/MicheHak/harness-loop/issues/11)).
 
 ## Documentation
 

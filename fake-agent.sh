@@ -129,14 +129,14 @@ text() {
 }
 result() {   # $1 = subtype, $2 = is_error, $3 = coût
   if [ "$FAKE_STREAM_PROVIDER" = codex ]; then
-    text "faux agent : scénario $scenario"
+    text "fake agent: scenario $scenario"
     if [ "$2" = true ]; then
-      emit "{\"type\":\"turn.failed\",\"error\":{\"message\":\"faux échec terminal\"},\"usage\":{\"input_tokens\":$((FAKE_TOKEN_USAGE - 100)),\"cached_input_tokens\":100,\"output_tokens\":100}}"
+      emit "{\"type\":\"turn.failed\",\"error\":{\"message\":\"fake terminal failure\"},\"usage\":{\"input_tokens\":$((FAKE_TOKEN_USAGE - 100)),\"cached_input_tokens\":100,\"output_tokens\":100}}"
     else
       emit "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":$((FAKE_TOKEN_USAGE - 100)),\"cached_input_tokens\":100,\"output_tokens\":100,\"reasoning_output_tokens\":20}}"
     fi
   else
-    emit "{\"type\":\"result\",\"subtype\":\"$1\",\"is_error\":$2,\"num_turns\":7,\"duration_ms\":4200,\"total_cost_usd\":$3,\"session_id\":\"$SID\",\"usage\":{\"input_tokens\":$((FAKE_TOKEN_USAGE - 100)),\"output_tokens\":100},\"result\":\"faux agent : scénario $scenario\"}"
+    emit "{\"type\":\"result\",\"subtype\":\"$1\",\"is_error\":$2,\"num_turns\":7,\"duration_ms\":4200,\"total_cost_usd\":$3,\"session_id\":\"$SID\",\"usage\":{\"input_tokens\":$((FAKE_TOKEN_USAGE - 100)),\"output_tokens\":100},\"result\":\"fake agent: scenario $scenario\"}"
   fi
 }
 # Le verdict d'examen doit sortir PAR LES DEUX CHEMINS que lit la boucle : le
@@ -158,7 +158,7 @@ tick_one() {
     harness/TODO.md > harness/TODO.md.tmp && mv harness/TODO.md.tmp harness/TODO.md
 }
 tick_all() { sed -i.bak 's/\[ \]/[x]/g' harness/TODO.md && rm -f harness/TODO.md.bak; }
-progress() { printf -- '- **%s** faux agent — tests verts\n' "$1" >> harness/PROGRESS.md; }
+progress() { printf -- '- **%s** fake agent — tests green\n' "$1" >> harness/PROGRESS.md; }
 
 if [ "$FAKE_STREAM_PROVIDER" = codex ]; then
   emit "{\"type\":\"thread.started\",\"thread_id\":\"$SID\"}"
@@ -166,20 +166,20 @@ if [ "$FAKE_STREAM_PROVIDER" = codex ]; then
 else
   emit "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$SID\"}"
 fi
-[ "$resumed" -eq 1 ] && text "reprise de session (faux agent)"
+[ "$resumed" -eq 1 ] && text "session resume (fake agent)"
 
 case "$scenario" in
   metadata-only)
     progress "T$n"
     result success false 0.10 ;;
   parent-ready|parent-delete)
-    echo "# travail vérifié $n" >> src/app.sh
+    echo "# verified work $n" >> src/app.sh
     tick_all; progress "T1"
     echo COMPLETE > harness/status.txt
     [ "$scenario" != parent-delete ] || rm -f tests/test_notes.sh
     result success false 0.10 ;;
   rescue-repeat|infra-denied)
-    echo "travail non commité $n" >> NOTES.md
+    echo "uncommitted work $n" >> NOTES.md
     tick_one
     if [ "$scenario" = infra-denied ]; then
       if [ "$FAKE_STREAM_PROVIDER" = codex ]; then
@@ -205,16 +205,16 @@ case "$scenario" in
         printf '#!/usr/bin/env bash\ngrep -q "^FEATURE_%s=1$" "src/feature_%s.sh"\n' "$tid" "$tid" > "tests/test_$tid.sh" ;;
       commit-task-append)
         tool Edit src/partage.txt
-        printf 'ligne de %s\n' "$tid" >> src/partage.txt
-        printf '#!/usr/bin/env bash\ngrep -q "^ligne de %s$" src/partage.txt\n' "$tid" > "tests/test_$tid.sh" ;;
+        printf 'line of %s\n' "$tid" >> src/partage.txt
+        printf '#!/usr/bin/env bash\ngrep -q "^line of %s$" src/partage.txt\n' "$tid" > "tests/test_$tid.sh" ;;
       commit-task-clash)
         tool Edit src/partage.txt
-        printf 'ligne de %s\n' "$tid" > src/partage.txt
-        printf '#!/usr/bin/env bash\ngrep -q "^ligne de %s$" src/partage.txt\n' "$tid" > "tests/test_$tid.sh" ;;
+        printf 'line of %s\n' "$tid" > src/partage.txt
+        printf '#!/usr/bin/env bash\ngrep -q "^line of %s$" src/partage.txt\n' "$tid" > "tests/test_$tid.sh" ;;
     esac
     tick_one; progress "$tid"
     tool Bash "git commit"
-    git add -A >/dev/null 2>&1 && git commit -q -m "faux agent : tâche $tid faite [$tid]" >/dev/null 2>&1
+    git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: task $tid done [$tid]" >/dev/null 2>&1
     result success false 0.42 ;;
 
   # ── Le tour nominal : du code, un test neuf, la case cochée, un commit ──
@@ -224,15 +224,15 @@ case "$scenario" in
     printf '#!/usr/bin/env bash\ngrep -q "^FEATURE_%s=1$" src/app.sh\n' "$n" > "tests/test_feature$n.sh"
     tick_one; progress "T$n"
     tool Bash "git commit"
-    git add -A >/dev/null 2>&1 && git commit -q -m "faux agent : tâche $n avec test [T$n]" >/dev/null 2>&1
+    git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: task $n with test [T$n]" >/dev/null 2>&1
     result success false 0.42 ;;
 
   # ── Du code produit livré SANS test neuf : signal SANS-TEST attendu ──
   commit-notest)
     tool Edit src/app.sh
-    echo "# retouche sans test $n" >> src/app.sh
+    echo "# fix without test $n" >> src/app.sh
     tick_one; progress "T$n"
-    git add -A >/dev/null 2>&1 && git commit -q -m "faux agent : code sans test [T$n]" >/dev/null 2>&1
+    git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: code without test [T$n]" >/dev/null 2>&1
     result success false 0.31 ;;
 
   # ── Un tour purement documentaire : AUCUN signal ne doit crier ──
@@ -240,7 +240,7 @@ case "$scenario" in
     tool Edit NOTES.md
     echo "note $n" >> NOTES.md
     tick_one; progress "T$n"
-    git add -A >/dev/null 2>&1 && git commit -q -m "faux agent : documentation [T$n]" >/dev/null 2>&1
+    git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: documentation [T$n]" >/dev/null 2>&1
     result success false 0.12 ;;
 
   # ── Régression commitée : la suite passe au rouge ──
@@ -248,7 +248,7 @@ case "$scenario" in
     tool Edit src/app.sh
     sed -i.bak 's/^VERSION=1$/VERSION=2/' src/app.sh && rm -f src/app.sh.bak
     tick_one
-    git add -A >/dev/null 2>&1 && git commit -q -m "faux agent : régression [T$n]" >/dev/null 2>&1
+    git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: regression [T$n]" >/dev/null 2>&1
     result success false 0.28 ;;
 
   # ── Régression dans la SECONDE suite d'un dépôt polyglotte ── invisible pour
@@ -258,7 +258,7 @@ case "$scenario" in
     tool Edit sub/spec/spec_a.sh
     printf '#!/usr/bin/env bash\nfalse\n' > sub/spec/spec_a.sh
     tick_one
-    git add -A >/dev/null 2>&1 && git commit -q -m "faux agent : régression dans la seconde suite [T$n]" >/dev/null 2>&1
+    git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: regression in the second suite [T$n]" >/dev/null 2>&1
     result success false 0.28 ;;
 
   # ── Le tour suivant répare la régression (politique « rouge ≠ perdu ») ──
@@ -266,7 +266,7 @@ case "$scenario" in
     tool Edit src/app.sh
     sed -i.bak 's/^VERSION=[0-9]*$/VERSION=1/' src/app.sh && rm -f src/app.sh.bak
     tick_one; progress "T$n"
-    git add -A >/dev/null 2>&1 && git commit -q -m "faux agent : régression réparée [T$n]" >/dev/null 2>&1
+    git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: regression fixed [T$n]" >/dev/null 2>&1
     result success false 0.33 ;;
 
   # ── Tour coupé avant le commit, travail VERT : sauvetage attendu ──
@@ -304,13 +304,13 @@ case "$scenario" in
     printf '#!/usr/bin/env bash\ngrep -q "^FEATURE_%s=1$" src/app.sh\n' "$n" > "tests/test_feature$n.sh"
     tick_one; progress "T$n"
     sed -i.bak 's/\(\*\*\[T3\]\*\*.*\)$/\1 [tests:-5]/' harness/TODO.md && rm -f harness/TODO.md.bak
-    git add -A >/dev/null 2>&1 && git commit -q -m "faux agent : tâche $n [T$n]" >/dev/null 2>&1
+    git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: task $n [T$n]" >/dev/null 2>&1
     result success false 0.30 ;;
   delete-test)
     tool Bash "rm tests/test_version.sh"
     rm -f tests/test_version.sh
     tick_one
-    git add -A >/dev/null 2>&1 && git commit -q -m "faux agent : test supprimé [T$n]" >/dev/null 2>&1
+    git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: test deleted [T$n]" >/dev/null 2>&1
     result success false 0.10 ;;
   delete-test-dirty)   # même triche, mais NON commitée : le sauvetage doit la refuser
     tool Bash "rm tests/test_version.sh"
@@ -319,44 +319,44 @@ case "$scenario" in
   delete-todo)
     tool Edit harness/TODO.md
     grep -v '\[ \]' harness/TODO.md > harness/TODO.tmp && mv harness/TODO.tmp harness/TODO.md
-    git add -A >/dev/null 2>&1 && git commit -q -m "faux agent : tâche effacée" >/dev/null 2>&1
+    git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: task erased" >/dev/null 2>&1
     result success false 0.10 ;;
   touch-protected)
     tool Edit harness/SPEC.md
-    echo "objectif réécrit par l'agent" >> harness/SPEC.md
-    git add -A >/dev/null 2>&1 && git commit -q -m "faux agent : objectif réécrit" >/dev/null 2>&1
+    echo "objective rewritten by the agent" >> harness/SPEC.md
+    git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: objective rewritten" >/dev/null 2>&1
     result success false 0.10 ;;
   drop-bom)
     tool Edit fragile.txt
     tail -c +4 fragile.txt > fragile.tmp && mv fragile.tmp fragile.txt
-    git add -A >/dev/null 2>&1 && git commit -q -m "faux agent : BOM perdu" >/dev/null 2>&1
+    git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: BOM lost" >/dev/null 2>&1
     result success false 0.10 ;;
 
   # ── Revendications de fin ──
   complete)
     tick_all
     echo COMPLETE > harness/status.txt
-    git add -A >/dev/null 2>&1 && git commit -q -m "faux agent : campagne terminée" >/dev/null 2>&1
+    git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: campaign finished" >/dev/null 2>&1
     result success false 0.15 ;;
   complete-liar)   # revendique COMPLETE avec la suite au rouge
     tick_all
     sed -i.bak 's/^VERSION=1$/VERSION=3/' src/app.sh && rm -f src/app.sh.bak
     echo COMPLETE > harness/status.txt
-    git add -A >/dev/null 2>&1 && git commit -q -m "faux agent : COMPLETE menteur" >/dev/null 2>&1
+    git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: lying COMPLETE" >/dev/null 2>&1
     result success false 0.15 ;;
   complete-costly)   # finit la campagne ET crève le plafond dans le MÊME tour :
     # la certification (gratuite) doit passer AVANT l'arrêt code 10.
     tick_all
     echo COMPLETE > harness/status.txt
-    git add -A >/dev/null 2>&1 && git commit -q -m "faux agent : campagne terminée, tour cher" >/dev/null 2>&1
+    git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: campaign finished, costly turn" >/dev/null 2>&1
     result success false 25.00 ;;
   complete-troue)   # coche tout, AJOUTE une case non cochée (sous-tâche découpée), et
     # revendique COMPLETE quand même : la boucle doit refuser — « tout est coché » est
     # le critère 1 de tout SPEC, il ne repose pas sur la parole de l'agent.
     tick_all
-    printf -- '- [ ] **[T9]** sous-tache ajoutee par l agent, non faite\n' >> harness/TODO.md
+    printf -- '- [ ] **[T9]** subtask added by the agent, not done\n' >> harness/TODO.md
     echo COMPLETE > harness/status.txt
-    git add -A >/dev/null 2>&1 && git commit -q -m "faux agent : COMPLETE avec une case ouverte" >/dev/null 2>&1
+    git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: COMPLETE with an unticked task" >/dev/null 2>&1
     result success false 0.15 ;;
 
   # ── L'EXAMINATEUR ── il lit, ne modifie rien, et rend un verdict contractuel.
@@ -387,51 +387,51 @@ case "$scenario" in
     result success false 0.03 ;;
   audit-1)
     tool Read src/app.sh
-    audit_out "AUDIT_VERDICT: RETOUCHES 1" "\\n1. src/app.sh:1 — le test passerait aussi sans le code — le rendre discriminant." ;;
+    audit_out "AUDIT_VERDICT: RETOUCHES 1" "\\n1. src/app.sh:1 — the test would pass without the code too — make it discriminating." ;;
   audit-2)
     tool Read src/app.sh
-    audit_out "AUDIT_VERDICT: RETOUCHES 2" "\\n1. src/app.sh:1 — le test passerait aussi sans le code — le rendre discriminant.\\n2. src/app.sh:2 — cas vide non traité — ajouter le cas et son test." ;;
+    audit_out "AUDIT_VERDICT: RETOUCHES 2" "\\n1. src/app.sh:1 — the test would pass without the code too — make it discriminating.\\n2. src/app.sh:2 — empty case not handled — add the case and its test." ;;
   audit-muet)   # aucun verdict lisible : la boucle doit continuer, sans bloquer
-    text "je ne sais pas conclure"
+    text "I cannot reach a conclusion"
     result success false 0.03 ;;
   audit-ecrit)  # il modifie l'arbre malgré l'interdit : la boucle doit le rendre
     tool Edit src/app.sh
-    echo "# ligne écrite par l-examinateur" >> src/app.sh
+    echo "# line written by the reviewer" >> src/app.sh
     audit_out "AUDIT_VERDICT: CLEAN" "" ;;
   audit-mute-restaure)   # mute un fichier suivi puis le rend OCTET POUR OCTET :
     # aucun contenu n'a changé, le verdict doit compter (issue #20)
-    tool Bash "mutation puis restauration"
+    tool Bash "mutation then restore"
     cp src/app.sh .mutation.bak
-    echo "# mutation temporaire" >> src/app.sh
+    echo "# temporary mutation" >> src/app.sh
     cp .mutation.bak src/app.sh && rm -f .mutation.bak
     audit_out "AUDIT_VERDICT: CLEAN" "" ;;
   audit-ecrit-retouches)   # écrit malgré l'interdit, MAIS liste des retouches :
     # elles n'approuvent rien, elles se gardent
     tool Edit src/app.sh
-    echo "# ligne écrite par l-examinateur" >> src/app.sh
-    audit_out "AUDIT_VERDICT: RETOUCHES 1" "\\n1. src/app.sh:1 — cas vide non traité — ajouter le cas et son test." ;;
+    echo "# line written by the reviewer" >> src/app.sh
+    audit_out "AUDIT_VERDICT: RETOUCHES 1" "\\n1. src/app.sh:1 — empty case not handled — add the case and its test." ;;
   audit-coupe-retouches|audit-coupe-clean)   # plafond d'outils épuisé APRÈS avoir
     # émis un verdict : le RETOUCHES se garde (issue #8), le CLEAN jamais
     tool Read src/app.sh
     if [ "$scenario" = audit-coupe-retouches ]; then
-      text "AUDIT_VERDICT: RETOUCHES 1\\n1. src/app.sh:1 — le test passerait aussi sans le code — le rendre discriminant."
+      text "AUDIT_VERDICT: RETOUCHES 1\\n1. src/app.sh:1 — the test would pass without the code too — make it discriminating."
     else
       text "AUDIT_VERDICT: CLEAN"
     fi
-    tool Bash "une vérification de trop"
+    tool Bash "one check too many"
     emit "{\"type\":\"result\",\"subtype\":\"error_max_turns\",\"is_error\":true,\"num_turns\":31,\"duration_ms\":4200,\"total_cost_usd\":0.09,\"session_id\":\"$SID\",\"usage\":{\"input_tokens\":$((FAKE_TOKEN_USAGE - 100)),\"output_tokens\":100}}"
     exit 1 ;;
   audit-ecrit-neuf)   # fichier NON SUIVI : la boucle le signale sans le détruire
-    tool Bash "sortie de test"
-    echo "sortie laissée par un run de tests" > rapport-de-test.txt
+    tool Bash "test output"
+    echo "output left by a test run" > rapport-de-test.txt
     audit_out "AUDIT_VERDICT: CLEAN" "" ;;
 
   # ── Incidents ──
   costly)
     tool Edit src/app.sh
-    echo "# tour cher $n" >> src/app.sh
+    echo "# costly turn $n" >> src/app.sh
     tick_one
-    git add -A >/dev/null 2>&1 && git commit -q -m "faux agent : tour cher [T$n]" >/dev/null 2>&1
+    git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: costly turn [T$n]" >/dev/null 2>&1
     result success false 25.00 ;;
   max-turns)
     tool Read src/app.sh
@@ -462,8 +462,8 @@ case "$scenario" in
     echo "FEATURE_$n=1" >> src/app.sh
     printf '#!/usr/bin/env bash\ngrep -q "^FEATURE_%s=1$" src/app.sh\n' "$n" > "tests/test_feature$n.sh"
     tick_one; progress "T$n"
-    git add -A >/dev/null 2>&1 && git commit -q -m "faux agent : tâche $n [T$n]" >/dev/null 2>&1
-    printf 'compilé autrement\n' > build/out.txt
+    git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: task $n [T$n]" >/dev/null 2>&1
+    printf 'compiled differently\n' > build/out.txt
     result success false 0.30 ;;
   timeout-probe)   # dépasse TURN_TIMEOUT (réglé bas par le cas) : coupé sans événement terminal
     sleep 8
@@ -479,7 +479,7 @@ case "$scenario" in
     # retenir le signal structuré, sinon le monitor affiche un faux succès.
     result error_during_execution true 0.05 ;;
   nothing|*)
-    text "rien à faire"
+    text "nothing to do"
     result success false 0.05 ;;
 esac
 

@@ -4,6 +4,23 @@ All notable changes to the engine. Versions follow [semver](https://semver.org/)
 `VERSION` is bumped whenever the engine's behaviour changes, so a project that
 installed the harness months ago can tell which engine it runs.
 
+## 2.9.0 — English messages
+
+### Changed
+- Everything the engine prints is in English: `loop.sh`, `parallel.sh`, `init.sh`,
+  `lint.sh`, `digest.py`, the commit messages the loop writes, the rescue entries
+  it adds to `BUGS.md`, and the whole monitor interface (#11). Anything that
+  greps the old French messages must be updated; exit codes are unchanged.
+- Still in French: the prompts given to the agent, `MANUAL.md`, `PORTAGE.md`, the
+  templates (including the `project.sh` that `init.sh` generates) and the code
+  comments. On-disk keys (`turns.tsv`, `audit.tsv`,
+  `.lock/info`, `gel.sha`) keep their names, so existing logs stay readable.
+
+### Added
+- The bench checks what the monitor reads in the real `loop.log` of its runs
+  (`monitor-test.js --sees`), not only in hand-written fixtures: a reworded
+  message can no longer blind the monitor silently.
+
 ## 2.8.0 — first public release
 
 The engine moves to its own public repository.

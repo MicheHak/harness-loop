@@ -288,7 +288,7 @@ def main():
 
     def flush_system():
         if state["run"] > 1:
-            print("·  … {} ×{} d'affilée".format(state["sub"], state["run"]))
+            print("·  … {} ×{} in a row".format(state["sub"], state["run"]))
         state["sub"], state["run"] = None, 0
 
     with open(sys.argv[1], encoding="utf-8", errors="replace") as stream:
@@ -311,7 +311,7 @@ def main():
             if kind == "thread.started":
                 provider = "openai"
                 session = event.get("thread_id", session)
-                print("·  Codex : thread {}".format(short(session, 60)))
+                print("·  Codex: thread {}".format(short(session, 60)))
                 continue
             if kind == "system":
                 provider = provider or "anthropic"
@@ -321,7 +321,7 @@ def main():
                     state["run"] += 1
                     continue
                 flush_system()
-                print("·  système : " + sub)
+                print("·  system: " + sub)
                 state["sub"], state["run"] = sub, 1
                 continue
 
@@ -335,11 +335,11 @@ def main():
                     elif block.get("type") == "tool_use":
                         name = block.get("name", "?")
                         tools[name] += 1
-                        print("→  {} : {}".format(name, tool_args(block.get("input"))))
+                        print("→  {}: {}".format(name, tool_args(block.get("input"))))
             elif kind == "user":
                 for block in event.get("message", {}).get("content", []) or []:
                     if block.get("type") == "tool_result":
-                        flag = "erreur" if block.get("is_error") else "ok"
+                        flag = "error" if block.get("is_error") else "ok"
                         body = block.get("content")
                         if isinstance(body, list):
                             body = " ".join(
@@ -359,12 +359,12 @@ def main():
                         print("   " + short(text, 400))
                 elif kind == "item.completed" and itype == "command_execution":
                     tools["command"] += 1
-                    print("→  command : {}".format(short(item.get("command", ""), 200)))
+                    print("→  command: {}".format(short(item.get("command", ""), 200)))
                 elif kind == "item.completed" and itype == "file_change":
                     tools["file_change"] += 1
-                    print("→  file_change : {}".format(short(item, 200)))
+                    print("→  file_change: {}".format(short(item, 200)))
                 elif kind == "item.completed" and itype not in ("reasoning",):
-                    print("·  {} : {}".format(itype, short(item, 200)))
+                    print("·  {}: {}".format(itype, short(item, 200)))
             elif kind == "turn.completed":
                 provider = "openai"
                 result = {
@@ -387,32 +387,32 @@ def main():
                     "session_id": session,
                     "usage": event.get("usage", {}) or {},
                 }
-                print("!  tour Codex en échec : " + short(event, 300))
+                print("!  Codex turn failed: " + short(event, 300))
             else:
                 # Types inconnus (p. ex. `rate_limit_event`) : on les montre au
                 # lieu de les jeter — c'est exactement le genre de signal qu'on
                 # cherche quand un tour se comporte mal.
-                print("·  {} : {}".format(kind, short(json.dumps(event, ensure_ascii=False), 200)))
+                print("·  {}: {}".format(kind, short(json.dumps(event, ensure_ascii=False), 200)))
 
     flush_system()   # une série d'événements système en toute fin de flux
     print("─" * 60)
     if tools:
-        print("outils : " + ", ".join("{}×{}".format(n, c) for n, c in tools.most_common()))
+        print("tools: " + ", ".join("{}×{}".format(n, c) for n, c in tools.most_common()))
     if result:
         text = (result.get("result") or "").strip()
         if text:
-            print("réponse finale :")
+            print("final answer:")
             print(short(text, 2000))
     else:
-        print("⚠ aucune ligne `result` : le CLI est mort avant la fin du tour "
-              "({} événement(s) reçu(s)).".format(lines))
+        print("⚠ no `result` line: the CLI died before the end of the turn "
+              "({} event(s) received).".format(lines))
 
     if len(sys.argv) > 2:
         try:
             with open(sys.argv[2], encoding="utf-8", errors="replace") as err:
                 content = err.read().strip()
             if content:
-                print("stderr :")
+                print("stderr:")
                 print(short(content, 1000))
         except OSError:
             pass

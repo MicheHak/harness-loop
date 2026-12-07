@@ -1,35 +1,35 @@
 #!/usr/bin/env bash
-# init.sh — installe le harness dans un dépôt neuf : détecte la pile, écrit
-# `project.sh`, dépose une campagne vierge et les commandes Claude Code.
-# Il sait aussi EXPORTER le moteur seul, pour le porter ailleurs (`--export`).
+# init.sh — installs the harness in a new repository: detects the stack, writes
+# `project.sh`, lays down a blank campaign and the Claude Code commands.
+# It can also EXPORT the engine alone, to carry it elsewhere (`--export`).
 #
-# Le portage tient en trois gestes :
-#   1. ./harness/init.sh --export /chemin/du/kit    (depuis un harness existant)
-#   2. copier le kit dans <projet>/harness/, puis ./harness/init.sh
-#   3. dérouler PORTAGE.md — remplir project.sh, SPEC.md (l'objectif gelé), TODO.md
+# Porting takes three steps:
+#   1. ./harness/init.sh --export /path/to/kit    (from an existing harness)
+#   2. copy the kit into <project>/harness/, then ./harness/init.sh
+#   3. work through PORTAGE.md — fill project.sh, SPEC.md (the frozen objective), TODO.md
 #
-# Il n'écrase RIEN par défaut : relancé sur un dossier déjà installé, il liste
-# ce qui existe et sort. `--force` réécrit les fichiers de campagne (jamais les
-# journaux d'une campagne en cours sans le dire).
+# It overwrites NOTHING by default: run again on a folder already set up, it lists
+# what exists and exits. `--force` rewrites the campaign files (never the logs of
+# a running campaign without saying so).
 #
-# Usage :
-#   ./harness/init.sh [--name "nom de la campagne"] [--stack <pile>] [--force]
-#   ./harness/init.sh --export <dossier>
+# Usage:
+#   ./harness/init.sh [--name "campaign name"] [--stack <stack>] [--force]
+#   ./harness/init.sh --export <folder>
 #   ./harness/init.sh --commands-only
-#   piles reconnues : dotnet node python go rust maven gradle make
-#                     flutter dart php autre
+#   known stacks: dotnet node python go rust maven gradle make
+#                 flutter dart php autre
 #
-# `--commands-only` régénère `.claude/commands/` depuis les gabarits — celles
-# qui manquent ET celles qui existent déjà — sans toucher à un seul fichier de
-# campagne, ni même exiger un dépôt git. C'est la façon de rafraîchir les
-# commandes après une mise à jour du moteur, et la seule issue non destructrice
-# quand init.sh refuse de démarrer.
+# `--commands-only` regenerates `.claude/commands/` from the templates — the
+# missing ones AND the ones that already exist — without touching a single
+# campaign file, nor even requiring a git repository. It is the way to refresh
+# the commands after an engine update, and the only non-destructive way out
+# when init.sh refuses to start.
 #
-# `--export <dossier>` a DEUX usages, et un seul mode :
-#   · dossier vierge → KIT NEUF : le moteur seul, aucune campagne, aucun log.
-#   · dossier contenant déjà un harness → MISE À JOUR : les fichiers du moteur
-#     sont remplacés, `project.sh`, la campagne et `logs/` ne sont PAS touchés.
-#   Il dit lequel des deux cas il vient de traiter, et ce qu'il a laissé en place.
+# `--export <folder>` has TWO uses, and a single mode:
+#   · empty folder → NEW KIT: the engine alone, no campaign, no log.
+#   · folder that already holds a harness → UPDATE: the engine files are
+#     replaced; `project.sh`, the campaign and `logs/` are NOT touched.
+#   It says which of the two cases it just handled, and what it left in place.
 
 set -uo pipefail
 
@@ -55,7 +55,7 @@ sed_replacement() { printf '%s' "$1" | sed 's/[\\&|]/\\&/g'; }
 # À L'INFINI. Un `./init.sh --export` sans dossier figeait le terminal, sans un
 # mot. D'où la vérification préalable, sur chacune des trois options à valeur.
 need_arg() {   # $1 = nom de l'option, $2 = nb d'arguments restants
-  [ "$2" -ge 2 ] || die "$1 attend une valeur : ./$H/init.sh $1 <valeur>"
+  [ "$2" -ge 2 ] || die "$1 expects a value: ./$H/init.sh $1 <value>"
 }
 CAMPAIGN=""; STACK=""; FORCE=0; EXPORT_DIR=""; COMMANDS_ONLY=0
 while [ $# -gt 0 ]; do
@@ -69,11 +69,11 @@ while [ $# -gt 0 ]; do
     --commands-only) COMMANDS_ONLY=1; shift ;;
     --force) FORCE=1; shift ;;
     -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
-    *) die "option inconnue : $1" ;;
+    *) die "unknown option: $1" ;;
   esac
 done
 
-[ -d "$HERE/templates" ] || die "$H/templates/ absent : la copie du harness est incomplète"
+[ -d "$HERE/templates" ] || die "$H/templates/ missing: the harness copy is incomplete"
 
 # ── La version du moteur ───────────────────────────────────────────────────
 # Sans elle, rien ne dit quel harness tourne dans un projet donné : impossible
@@ -82,7 +82,7 @@ done
 harness_version() {
   local v=""
   [ -f "$HERE/VERSION" ] && v="$(head -1 "$HERE/VERSION" | tr -d '\r\n\t ')"
-  printf '%s' "${v:-inconnue}"
+  printf '%s' "${v:-unknown}"
 }
 
 # ── RÈGLE 3 : le moteur ne se corrige qu'à sa SOURCE ───────────────────────
@@ -150,28 +150,28 @@ CAMPAIGN_FILES="SPEC.md TODO.md PROGRESS.md DECISIONS.md BUGS.md CLAUDE.md promp
 
 do_export() {   # $1 = dossier de destination
   local dest="$1" mode f d ver sha copied="" left="" n=0
-  [ -n "$dest" ] || die "--export attend un dossier : ./$H/init.sh --export ../harness-kit"
+  [ -n "$dest" ] || die "--export expects a folder: ./$H/init.sh --export ../harness-kit"
   # Un chemin RELATIF se résout depuis le dossier où la commande a été tapée —
   # pas depuis la racine du dépôt, où le `cd` du démarrage nous a menés.
   case "$dest" in
     /*|[A-Za-z]:[\\/]*|~*) ;;                    # déjà absolu (POSIX ou Windows)
     *) dest="$INVOKED_FROM/$dest" ;;
   esac
-  mkdir -p "$dest" 2>/dev/null || die "impossible de créer « $dest »"
-  dest="$(cd "$dest" && pwd)" || die "« $1 » inaccessible"
-  [ "$dest" != "$HERE" ] || die "--export vers le harness lui-même : choisir un AUTRE dossier"
+  mkdir -p "$dest" 2>/dev/null || die "cannot create \"$dest\""
+  dest="$(cd "$dest" && pwd)" || die "\"$1\" is not accessible"
+  [ "$dest" != "$HERE" ] || die "--export into the harness itself: choose ANOTHER folder"
   # Exporter DANS la source (`--export harness/kit`) copierait le moteur sur
   # lui-même en cours de lecture, et le kit se retrouverait à s'auto-contenir.
-  case "$dest/" in "$HERE"/*) die "--export vers un sous-dossier du harness source ($dest) : choisir un dossier HORS de $HERE" ;; esac
+  case "$dest/" in "$HERE"/*) die "--export into a subfolder of the source harness ($dest): choose a folder OUTSIDE $HERE" ;; esac
 
   # Exporter DEPUIS une copie blanchirait l'origine : le kit produit dirait
   # « source = cette copie » et la vraie source disparaîtrait de la chaîne.
   # Averti, pas refusé — ré-essaimer un kit depuis une installation existante
   # reste un usage légitime, à condition de savoir ce qu'on propage.
   if [ -f "$HERE/ENGINE.manifest" ]; then
-    echo "⚠ export DEPUIS une copie du moteur (règle 3)." >&2
-    echo "  source réelle : $(sed -n 's/^# source  *: *//p' "$HERE/ENGINE.manifest" | head -1)" >&2
-    echo "  Le kit produit héritera de CETTE copie, y compris de ses écarts éventuels." >&2
+    echo "⚠ export FROM a copy of the engine (rule 3)." >&2
+    echo "  actual source: $(sed -n 's/^# source  *: *//p' "$HERE/ENGINE.manifest" | head -1)" >&2
+    echo "  The kit produced inherits from THIS copy, including any divergence it has." >&2
   fi
 
   # Deux usages, un seul mode. Le marqueur d'une installation existante, c'est
@@ -180,16 +180,16 @@ do_export() {   # $1 = dossier de destination
   if [ -f "$dest/loop.sh" ] || [ -f "$dest/project.sh" ]; then mode=maj; else mode=neuf; fi
 
   for f in $ENGINE_FILES; do
-    [ -f "$HERE/$f" ] || { echo "   ⚠ $f absent de la source — kit incomplet" >&2; continue; }
-    cp -f "$HERE/$f" "$dest/$f" || die "copie impossible : $f"
+    [ -f "$HERE/$f" ] || { echo "   ⚠ $f missing from the source — incomplete kit" >&2; continue; }
+    cp -f "$HERE/$f" "$dest/$f" || die "cannot copy: $f"
     copied="$copied $f"; n=$((n + 1))
   done
   for d in $ENGINE_DIRS; do
     [ -d "$HERE/$d" ] || continue
-    mkdir -p "$dest/$d" || die "création impossible : $dest/$d"
+    mkdir -p "$dest/$d" || die "cannot create: $dest/$d"
     # Fusion plutôt que remplacement : `rm -rf` sur un dossier de destination
     # est le seul geste de cette commande qui pourrait détruire du travail.
-    cp -r "$HERE/$d/." "$dest/$d/" || die "copie impossible : $d/"
+    cp -r "$HERE/$d/." "$dest/$d/" || die "cannot copy: $d/"
     copied="$copied $d/"
   done
 
@@ -218,30 +218,30 @@ do_export() {   # $1 = dossier de destination
 
   echo
   if [ "$mode" = neuf ]; then
-    echo "▶ KIT NEUF exporté — moteur v$ver"
+    echo "▶ NEW KIT exported — engine v$ver"
     echo "   → $dest"
     # shellcheck disable=SC2086 — le découpage sur les espaces est voulu
-    note "✔ $n fichier(s) du moteur + $(printf '%s/ ' $ENGINE_DIRS)"
-    note "· AUCUNE campagne : $CAMPAIGN_FILES"
-    note "  et logs/ ne sont jamais exportés — c'est init.sh qui les crée, chez l'hôte."
+    note "✔ $n engine file(s) + $(printf '%s/ ' $ENGINE_DIRS)"
+    note "· NO campaign: $CAMPAIGN_FILES"
+    note "  and logs/ are never exported — init.sh creates them, in the host."
     echo
-    echo "▶ Ensuite, dans le projet d'accueil :"
-    echo "     mkdir -p <projet>/$H && cp -r \"$dest\"/. <projet>/$H/"
-    echo "     cd <projet> && ./$H/init.sh --name \"<nom de la campagne>\""
-    echo "   Puis dérouler $H/PORTAGE.md — il est écrit pour être donné tel quel à un agent."
+    echo "▶ Next, in the host project:"
+    echo "     mkdir -p <project>/$H && cp -r \"$dest\"/. <project>/$H/"
+    echo "     cd <project> && ./$H/init.sh --name \"<campaign name>\""
+    echo "   Then work through $H/PORTAGE.md — it is written to be handed as is to an agent."
   else
-    echo "▶ MISE À JOUR d'une installation existante — moteur v$ver"
+    echo "▶ UPDATE of an existing installation — engine v$ver"
     echo "   → $dest"
-    note "✔ remplacés :$copied"
+    note "✔ replaced:$copied"
     if [ -n "$left" ]; then
-      note "· laissés INTACTS (ils appartiennent au projet d'accueil) :$left"
+      note "· left UNTOUCHED (they belong to the host project):$left"
     else
-      note "· rien de spécifique au projet n'était présent à préserver"
+      note "· nothing project-specific was present to preserve"
     fi
-    note "  C'est le chemin de mise à jour d'un projet déjà branché : un"
-    note "  re-copier-coller du dossier aurait écrasé project.sh et la campagne."
+    note "  This is the update path for a project already set up: a"
+    note "  fresh copy-paste of the folder would have overwritten project.sh and the campaign."
     echo
-    echo "▶ Ensuite, depuis le projet d'accueil :"
+    echo "▶ Next, from the host project:"
     echo "     ./$H/lint.sh && ./$H/selftest.sh && ./$H/loop.sh --check"
   fi
 }
@@ -257,7 +257,7 @@ if [ -n "$EXPORT_DIR" ]; then do_export "$EXPORT_DIR"; exit 0; fi
 install_commands() {   # $1 = 1 pour RÉÉCRIRE celles qui existent déjà
   local refresh="$1" f dest n=0 r=0
   [ -d "$HERE/templates/commands" ] || return 0
-  mkdir -p .claude/commands || die "impossible de créer .claude/commands"
+  mkdir -p .claude/commands || die "cannot create .claude/commands"
   for f in "$HERE"/templates/commands/*.md; do
     [ -f "$f" ] || continue
     dest=".claude/commands/$(basename "$f")"
@@ -265,9 +265,9 @@ install_commands() {   # $1 = 1 pour RÉÉCRIRE celles qui existent déjà
       if [ "$refresh" -eq 1 ] || [ "$FORCE" -eq 1 ]; then r=$((r+1))
       else continue; fi
     else n=$((n+1)); fi
-    sed -e "s|@@HARNESS@@|$(sed_replacement "$H")|g" "$f" > "$dest" || die "substitution impossible : $dest"
+    sed -e "s|@@HARNESS@@|$(sed_replacement "$H")|g" "$f" > "$dest" || die "substitution failed: $dest"
   done
-  note "✔ commandes dans .claude/commands/ : $n installée(s), $r rafraîchie(s)"
+  note "✔ commands in .claude/commands/: $n installed, $r refreshed"
 }
 
 # ── `--commands-only` : la seule issue NON DESTRUCTRICE ────────────────────
@@ -279,13 +279,13 @@ install_commands() {   # $1 = 1 pour RÉÉCRIRE celles qui existent déjà
 # Ce mode ne lit ni n'écrit AUCUN fichier de campagne, et n'a pas même besoin
 # d'un dépôt git.
 if [ "$COMMANDS_ONLY" -eq 1 ]; then
-  [ -d "$HERE/templates/commands" ] || die "$H/templates/commands/ absent : la copie du harness est incomplète"
-  echo "▶ harness v$(harness_version) : commandes seules — aucun fichier de campagne touché"
+  [ -d "$HERE/templates/commands" ] || die "$H/templates/commands/ missing: the harness copy is incomplete"
+  echo "▶ harness v$(harness_version): commands only — no campaign file touched"
   install_commands 1
   exit 0
 fi
 
-git rev-parse --git-dir >/dev/null 2>&1 || die "pas un dépôt git — le harness commite à chaque tour (git init d'abord)"
+git rev-parse --git-dir >/dev/null 2>&1 || die "not a git repository — the harness commits every turn (git init first)"
 
 PROJECT="$(basename "$PWD")"
 [ -n "$CAMPAIGN" ] || CAMPAIGN="à nommer"
@@ -308,17 +308,17 @@ ID_FILE="$H/.project-id"
 prev=""
 [ -f "$ID_FILE" ] && prev="$(grep -v '^#' "$ID_FILE" 2>/dev/null | head -1 | tr -d '\r')"
 if [ -n "$prev" ] && [ "$prev" != "$PROJECT" ] && [ "$FORCE" -eq 0 ]; then
-  echo "⚠ $H/ vient d'un AUTRE projet : « $prev » (ici : « $PROJECT »)." >&2
-  echo "  Copie du dossier entier, sans doute : sa campagne (SPEC.md, TODO.md, PROGRESS.md…) est encore là." >&2
-  echo "  Sans rien détruire — si tu venais seulement (ré)installer les commandes :" >&2
+  echo "⚠ $H/ comes from ANOTHER project: \"$prev\" (here: \"$PROJECT\")." >&2
+  echo "  Probably a copy of the whole folder: its campaign (SPEC.md, TODO.md, PROGRESS.md…) is still there." >&2
+  echo "  Without destroying anything — if you only came to (re)install the commands:" >&2
   echo "    ./$H/init.sh --commands-only" >&2
-  echo "  Pour repartir propre — ces deux-là EFFACENT la campagne présente :" >&2
-  echo "    ./$H/init.sh --force            # réécrit project.sh ET la campagne" >&2
+  echo "  To start clean — these two ERASE the current campaign:" >&2
+  echo "    ./$H/init.sh --force            # rewrites project.sh AND the campaign" >&2
   echo "    rm -f $H/SPEC.md $H/TODO.md $H/PROGRESS.md $H/DECISIONS.md $H/BUGS.md \\" >&2
   echo "          $H/CLAUDE.md $H/prompt.md $H/project.sh $H/status.txt && ./$H/init.sh" >&2
-  echo "  (mieux : repartir d'un kit propre — ./$H/init.sh --export <dossier> depuis" >&2
-  echo "   le harness d'origine, qui n'exporte QUE le moteur)" >&2
-  echo "  (garder les logs de l'autre projet n'a pas de sens non plus : rm -rf $H/logs)" >&2
+  echo "  (better: start from a clean kit — ./$H/init.sh --export <folder> from" >&2
+  echo "   the original harness, which exports ONLY the engine)" >&2
+  echo "  (keeping the logs of the other project makes no sense either: rm -rf $H/logs)" >&2
   exit 1
 fi
 # Installation antérieure au marqueur : le libellé reste le seul indice, et il
@@ -328,8 +328,8 @@ fi
 if [ -z "$prev" ] && [ -f "$H/project.sh" ]; then
   legacy="$(bash -c ". '$H/project.sh' 2>/dev/null; printf '%s' \"\${PROJECT_NAME:-}\"" 2>/dev/null)"
   if [ -n "$legacy" ] && [ "$legacy" != "$PROJECT" ]; then
-    note "· installation antérieure au marqueur d'origine, et PROJECT_NAME=« $legacy » ≠ « $PROJECT »."
-    note "  Si ce $H/ vient d'un AUTRE projet, sa campagne est encore là : relire $H/TODO.md avant de lancer quoi que ce soit."
+    note "· installation older than the origin marker, and PROJECT_NAME=\"$legacy\" ≠ \"$PROJECT\"."
+    note "  If this $H/ comes from ANOTHER project, its campaign is still there: reread $H/TODO.md before launching anything."
   fi
 fi
 
@@ -602,9 +602,9 @@ poly_block() {   # $1 = préfixe de ligne (« # » pour project.sh, vide pour l'
   local p="$1" d s
   [ "$SEC_N" -gt 0 ] || [ "$SIB_N" -gt 0 ] || [ -n "$REJECTED" ] || return 0
   if [ "$SEC_N" -gt 0 ]; then
-    printf '%s⚠ %d pile(s) SECONDAIRE(S) détectée(s). TEST_CMD ne couvre QUE la pile\n' "$p" "$SEC_N"
-    printf "%s  principale (%s). Composer, sinon un tour peut casser l'autre suite sans\n" "$p" "$STACK"
-    printf '%s  que la boucle le voie :\n' "$p"
+    printf '%s⚠ %d SECONDARY stack(s) detected. TEST_CMD covers ONLY the main\n' "$p" "$SEC_N"
+    printf "%s  stack (%s). Combine them, otherwise a turn can break the other suite without\n" "$p" "$STACK"
+    printf '%s  the loop seeing it:\n' "$p"
     while read -r d s; do
       [ -n "$d" ] && printf '%s      · %s (%s)\n' "$p" "$d" "$s"
     done <<POLY
@@ -612,29 +612,29 @@ $SECOND
 POLY
     printf '%s    TEST_CMD="%s"\n' "$p" "$(compose_test)"
     printf '%s    COLLECT_CMD="%s"\n' "$p" "$(compose_collect)"
-    printf '%s  et étendre TEST_PATHS_RE / CODE_PATHS_RE à toutes les arborescences :\n' "$p"
+    printf '%s  and extend TEST_PATHS_RE / CODE_PATHS_RE to every tree:\n' "$p"
     printf '%s    TEST_PATHS_RE="%s"\n' "$p" "$(compose_re "$T_TESTPATHS" paths)"
     printf '%s    CODE_PATHS_RE="%s"\n' "$p" "$(compose_re "$T_CODEPATHS" code)"
-    printf '%s  ⚠ COLLECT_PATTERN doit retenir UNE ligne par test de CHAQUE sortie : le\n' "$p"
-    printf '%s    compte annoncé par `./%s/loop.sh --check` doit être leur SOMME.\n' "$p" "$H"
+    printf '%s  ⚠ COLLECT_PATTERN must keep ONE line per test from EACH output: the\n' "$p"
+    printf '%s    count shown by `./%s/loop.sh --check` must be their SUM.\n' "$p" "$H"
   fi
   # Une candidate écartée se DIT : le silence ferait croire qu'elle n'existe
   # pas, alors qu'on a décidé pour l'humain qu'elle ne comptait pas.
   if [ -n "$REJECTED" ]; then
-    printf '%s· signature(s) ignorée(s), aucun fichier de test trouvé :%s\n' "$p" "$REJECTED"
-    printf '%s  (normal pour android/ ou ios/ d'"'"'une application ; à vérifier sinon)\n' "$p"
+    printf '%s· signature(s) ignored, no test file found:%s\n' "$p" "$REJECTED"
+    printf '%s  (normal for the android/ or ios/ folder of an app; check otherwise)\n' "$p"
   fi
   if [ "$SIB_N" -gt 0 ]; then
-    printf '%s⚠ %d autre(s) racine(s) « %s » sous la racine :%s%s\n' \
+    printf '%s⚠ %d other "%s" root(s) under the root:%s%s\n' \
       "$p" "$SIB_N" "$STACK" "$SIBLINGS" "$([ "$SIB_N" -gt 6 ] && printf ' …')"
-    printf '%s  Vérifier que TEST_CMD les joue VRAIMENT : un test de racine qui ne\n' "$p"
-    printf '%s  délègue pas à ses paquets valide des tours qui cassent les autres.\n' "$p"
+    printf '%s  Check that TEST_CMD REALLY runs them: a root test that does not\n' "$p"
+    printf '%s  delegate to its packages validates turns that break the others.\n' "$p"
   fi
   printf '%s\n' "$p"
 }
 POLY_TXT="$(poly_block '# ')"
 
-echo "▶ harness v$(harness_version) : installation dans « $PROJECT » — pile détectée : $STACK"
+echo "▶ harness v$(harness_version): installing into \"$PROJECT\" — detected stack: $STACK"
 
 # Le marqueur d'origine, posé dès qu'il manque : une installation existante et
 # légitime l'ADOPTE donc à la première mise à jour, et le dossier devient
@@ -645,12 +645,12 @@ if [ ! -f "$ID_FILE" ] || [ "$FORCE" -eq 1 ]; then
     echo "# projet. Ce n'est PAS un libellé — PROJECT_NAME (project.sh) l'est, et se"
     echo "# renomme librement, notamment en git worktree. Ne pas éditer."
     printf '%s\n' "$PROJECT"
-  } > "$ID_FILE" || die "impossible d'écrire $ID_FILE"
+  } > "$ID_FILE" || die "cannot write $ID_FILE"
 fi
 
 # ── project.sh ──
 if [ -f "$H/project.sh" ] && [ "$FORCE" -eq 0 ]; then
-  note "· $H/project.sh existe déjà — conservé (--force pour le réécrire)"
+  note "· $H/project.sh already exists — kept (--force to rewrite it)"
 else
   cat > "$H/project.sh" <<EOF
 # project.sh — TOUT ce que le harness sait du projet hôte. Sourcé par loop.sh.
@@ -855,24 +855,24 @@ DISALLOWED="\${DISALLOWED:-WebFetch WebSearch Artifact CronCreate CronList CronD
 # de clôture a déjà poussé et ouvert une PR sur la foi d'un fichier du projet.
 DISALLOWED_PATTERNS="\${DISALLOWED_PATTERNS:-Bash(git push:*)|Bash(gh pr create:*)|Bash(gh pr merge:*)|Bash(gh release:*)}"
 EOF
-  note "✔ $H/project.sh écrit"
+  note "✔ $H/project.sh written"
 fi
 
 # ── Campagne : jamais écrasée sans --force (elle contient du travail) ──
 subst() {   # $1 = gabarit, $2 = destination
-  if [ -f "$2" ] && [ "$FORCE" -eq 0 ]; then note "· $2 existe déjà — conservé"; return; fi
+  if [ -f "$2" ] && [ "$FORCE" -eq 0 ]; then note "· $2 already exists — kept"; return; fi
   sed -e "s|@@PROJECT@@|$(sed_replacement "$PROJECT")|g" \
       -e "s|@@HARNESS@@|$(sed_replacement "$H")|g" \
       -e "s|@@CAMPAIGN@@|$(sed_replacement "$CAMPAIGN")|g" \
-      -e "s|@@NTESTS@@|$(sed_replacement "à mesurer (\`./$H/loop.sh --check\`)")|g" "$1" > "$2" || die "substitution impossible : $2"
-  note "✔ $2 écrit"
+      -e "s|@@NTESTS@@|$(sed_replacement "à mesurer (\`./$H/loop.sh --check\`)")|g" "$1" > "$2" || die "substitution failed: $2"
+  note "✔ $2 written"
 }
 for f in prompt.md SPEC.md TODO.md PROGRESS.md DECISIONS.md BUGS.md CLAUDE.md; do
   subst "$HERE/templates/$f" "$H/$f"
 done
 
 if [ -f "$H/status.txt" ] && [ "$FORCE" -eq 0 ]; then
-  note "· $H/status.txt existe déjà — conservé"
+  note "· $H/status.txt already exists — kept"
 else
   echo IN_PROGRESS > "$H/status.txt"; note "✔ $H/status.txt = IN_PROGRESS"
 fi
@@ -890,25 +890,25 @@ echo
 if [ -n "$POLY_TXT" ]; then
   poly_block ''
 fi
-echo "▶ Reste à faire — dans cet ordre, AVANT de lancer la boucle :"
-[ "$NEED_FILL" -eq 1 ] && echo "  0. ⚠ pile inconnue : remplir TEST_CMD dans $H/project.sh (rien ne peut démarrer sans)"
+echo "▶ Still to do — in this order, BEFORE launching the loop:"
+[ "$NEED_FILL" -eq 1 ] && echo "  0. ⚠ unknown stack: fill in TEST_CMD in $H/project.sh (nothing can start without it)"
 cat <<EOF
-  1. $H/SPEC.md   — l'objectif gelé et ses critères d'acceptation vérifiables.
-  2. $H/TODO.md   — les tâches, ordonnées, une par tour.
-  3. $H/BUGS.md   — y poser d'avance ce qui restera à faire à la main.
-  4. $H/project.sh — relire TEST_CMD, COLLECT_PATTERN et surtout DISALLOWED
-     (\`claude mcp list\` : chaque serveur branché sur cette machine doit y être).
-  5. ./$H/loop.sh --check   — préflight ; il affiche le nombre de tests trouvés.
-     Ce compte doit correspondre à la réalité : c'est le garde-fou anti-triche.
-  6. ./$H/selftest.sh       — facultatif, valide le moteur sans consommer de
-     quota (faux agent). À rejouer après toute modification de loop.sh.
+  1. $H/SPEC.md   — the frozen objective and its verifiable acceptance criteria.
+  2. $H/TODO.md   — the tasks, in order, one per turn.
+  3. $H/BUGS.md   — write down in advance what will remain to do by hand.
+  4. $H/project.sh — reread TEST_CMD, COLLECT_PATTERN and above all DISALLOWED
+     (\`claude mcp list\`: every server connected on this machine must be in it).
+  5. ./$H/loop.sh --check   — preflight; it shows the number of tests found.
+     That count must match reality: it is the anti-cheating guardrail.
+  6. ./$H/selftest.sh       — optional, validates the engine without using any
+     quota (fake agent). Re-run it after any change to loop.sh.
 
-📄 $H/PORTAGE.md déroule tout cela pas à pas, preuve par preuve — il est écrit
-   pour être donné tel quel à un agent dans le projet d'accueil.
+📄 $H/PORTAGE.md walks through all of this step by step, with a check at each step — it is written
+   to be handed as is to an agent in the host project.
 
-⚠ Deux règles absolues gouvernent toute modification du harness (cf. MANUAL.md) :
-  il doit rester GÉNÉRIQUE (rien de spécifique au projet hors de project.sh et
-  de la campagne) et PORTABLE (Windows / macOS / Linux). ./$H/lint.sh les vérifie.
+⚠ Two absolute rules govern any change to the harness (see MANUAL.md):
+  it must stay GENERIC (nothing project-specific outside project.sh and
+  the campaign) and PORTABLE (Windows / macOS / Linux). ./$H/lint.sh checks them.
 
-Puis : ./$H/loop.sh   (ou /start-harness-loop dans Claude Code)
+Then: ./$H/loop.sh   (or /start-harness-loop in Claude Code)
 EOF

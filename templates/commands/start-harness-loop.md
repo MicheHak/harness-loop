@@ -27,7 +27,7 @@ Avant de lancer (sauf en mode `--check`), rappelle ces points et demande une con
 
 ## 3. Préflight puis lancement
 
-- Préflight (outil Bash — c'est un script shell) : `./@@HARNESS@@/loop.sh --check`. S'il échoue, diagnostique avant tout : outil manquant ? build cassé ? application encore lancée ? Ne lance jamais la campagne sur un préflight rouge. Avant la première session, `--check` scelle lui-même le compte de tests de départ dans `SPEC.md` (à la place de « à mesurer (…) ») et le commite si le fichier était propre ; s'il dit « à COMMITER », commite `SPEC.md` avant de lancer.
+- Préflight (outil Bash — c'est un script shell) : `./@@HARNESS@@/loop.sh --check`. S'il échoue, diagnostique avant tout : outil manquant ? build cassé ? application encore lancée ? Ne lance jamais la campagne sur un préflight rouge. Avant la première session, `--check` scelle lui-même le compte de tests de départ dans `SPEC.md` (à la place de « à mesurer (…) ») et le commite si le fichier était propre ; s'il dit « COMMIT it », commite `SPEC.md` avant de lancer.
 - Si `$ARGUMENTS` contient `--check` : rends le verdict et arrête-toi là.
 - Lancement, en arrière-plan (`run_in_background`), en fixant explicitement l'IA depuis laquelle l'utilisateur lance :
   `AGENT_BIN=claude AGENT_PROVIDER=claude COLLAB_MODE=cross-review CODEX_BIN=codex MAX_TURNS=… MAX_TOKENS=… MAX_WALL_MINUTES=… MODEL=… ./@@HARNESS@@/loop.sh`
@@ -55,7 +55,7 @@ Interprète le code de sortie de `loop.sh` :
 | 10 | plafond de coût atteint (`MAX_COST`) | arrêt propre en fin de tour, rien de perdu — relancer, ou relever le plafond (la prochaine fois, à chaud : `echo N > @@HARNESS@@/logs/MAX_COST`) |
 | 11 | **deux** tours de suite laissent la suite de tests rouge | une régression a été commitée et le tour suivant n'a pas su la réparer : jouer les tests à la main, corriger, puis relancer |
 | 12 | la branche a changé sous la boucle | une autre session travaille dans ce répertoire (ou l'agent a basculé) : rien n'a été commité ailleurs par la boucle ; revenir sur la branche de la campagne, et donner à chaque campagne son `git worktree` |
-| 13 | plafond de jetons atteint, ou un appel ABOUTI n'a publié aucune mesure (plafond inerte) | relancer avec un plafond ajusté ; un appel coupé ou en échec sans mesure ne vaut pas 13 : il est compté « non mesuré » et affiché (« cumul incomplet ») |
+| 13 | plafond de jetons atteint, ou un appel ABOUTI n'a publié aucune mesure (plafond inerte) | relancer avec un plafond ajusté ; un appel coupé ou en échec sans mesure ne vaut pas 13 : il est compté « unmeasured » et affiché (« incomplete total ») |
 | 14 | durée maximale de session atteinte | arrêt propre en fin de tour ; relancer pour continuer |
 | 15 | Git non inscriptible, commit parent refusé, ou panne d'infrastructure répétée (`index.lock` refusé) | vérifier les ACL/worktree et les hooks ; le travail est conservé dans l'arbre |
 | 16 | contexte obligatoire hors budget (`CONTEXT_POLICY=fail`) | résumer les journaux, `--archive-done`, ou relever `CONTEXT_BUDGET` |
@@ -67,5 +67,5 @@ Puis rends le bilan : commits produits (`git log --oneline` depuis le sha de dé
 
 Signale toujours ces deux cas, qui ne sont pas des erreurs mais demandent une relecture humaine :
 
-- un **commit « sauvetage »** dans le journal : la boucle a commité elle-même le travail d'un tour coupé (tests verts, mais personne n'a relu la tâche). Les cases que ce tour avait cochées ont été **décochées** par la boucle : le tour suivant les vérifie sur pièces et les coche lui-même ; la dette est inscrite dans `BUGS.md` ;
+- un **commit « rescue »** dans le journal : la boucle a commité elle-même le travail d'un tour coupé (tests verts, mais personne n'a relu la tâche). Les cases que ce tour avait cochées ont été **décochées** par la boucle : le tour suivant les vérifie sur pièces et les coche lui-même ; la dette est inscrite dans `BUGS.md` ;
 - `@@HARNESS@@/logs/turns.tsv` : une ligne par tentative (durée, `rc`, motif d'arrêt, appels d'outils consommés). Un `subtype=error_max_turns` ⇒ relancer avec `AGENT_MAX_TURNS` plus haut ; des `essai2`/`essai3` ⇒ l'API était en surcharge, aucun tour perdu ; une ligne `SANS-TEST` ⇒ ce commit livre du **code produit** (`CODE_PATHS_RE` de `project.sh`) sans test neuf, à relire en priorité.

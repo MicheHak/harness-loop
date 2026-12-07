@@ -413,11 +413,11 @@ résumé.
 ```
 
 - `lint.sh` : code 0. S'il rougit, **répare** — ne désactive pas le contrôle.
-- `loop.sh --check` : doit afficher `✔ préflight ok`, la **version du moteur**,
+- `loop.sh --check` : doit afficher `✔ preflight ok`, la **version du moteur**,
   et le **nombre de tests découverts**. Ce nombre est celui vérifié à l'étape 3.
   Avant la première session, `--check` le **scelle lui-même** dans `SPEC.md`
   (à la place de « à mesurer (…) ») et le commite si le fichier était propre —
-  sinon il dit « à COMMITER » : fais-le avant de lancer.
+  sinon il dit « COMMIT it » : fais-le avant de lancer.
   Tout `⚠` affiché ici est un garde-fou **inactif** : note-le pour l'étape 8.
 - `selftest.sh` : tous les cas au vert. Il monte des dépôts git jetables et ne
   touche pas à ce dépôt. S'il échoue, le moteur est cassé ou incomplètement

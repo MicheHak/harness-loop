@@ -57,8 +57,8 @@ PY
   ( cd "$d" && env AUDIT=1 FAKE_AUDIT_SCENARIOS='audit-2 audit-muet' \
       FAKE_SCENARIOS='commit-test commit-test' AGENT_BIN=./harness/fake-agent.sh \
       MAX_TURNS=2 RETRY_WAIT=0 bash harness/loop.sh > "$d.out" 2>&1 ); got=$?
-  if [ "$got" -eq 6 ] && grep -q 'cas vide non traité' "$d/harness/BUGS.md" && \
-     git -C "$d" show HEAD:harness/BUGS.md | grep >/dev/null -e 'cas vide non traité'; then
+  if [ "$got" -eq 6 ] && grep -q 'empty case not handled' "$d/harness/BUGS.md" && \
+     git -C "$d" show HEAD:harness/BUGS.md | grep >/dev/null -e 'empty case not handled'; then
     ok "dette-correction-panne (dernier rapport exploitable commité dans BUGS)"
   else ko "dette-correction-panne code=$got"; tail -8 "$d.out"; fi
 
@@ -105,7 +105,7 @@ PY
     && ok "contexte-final-borne (PROJECT_NOTES compté avant appel)" || ko "contexte-final-borne code=$got"
   d="$(setup identite-tache)"
   MT=1 run_loop "$d" replace-task; got=$?
-  [ "$got" -eq 4 ] && grep -q 'identifiants de tâches' "$d.out" \
+  [ "$got" -eq 4 ] && grep -q 'task ids' "$d.out" \
     && ok "identite-tache (remplacement à cardinalité constante refusé)" || ko "identite-tache code=$got"
 
   sed -n '/^ctx_files()/,/^bom_ok()/p' "$HERE/loop.sh" | sed '$d' > "$ROOT/context.sh"
@@ -168,7 +168,7 @@ if [ "$FILTER" = "" ] || case "regressions-exploitation" in *"$FILTER"*) true ;;
   for provider in claude codex; do
     d="$(setup "parent-commit-$provider")"
     ENV="AGENT_PROVIDER=$provider FAKE_STREAM_PROVIDER=$provider COMMIT_MODE=harness" MT=1 run_loop "$d" parent-ready; got=$?
-    if [ "$got" -eq 0 ] && grep -q 'commit parent vérifié' "$d.out" \
+    if [ "$got" -eq 0 ] && grep -q 'commit by the harness after verification' "$d.out" \
        && [ "$(git -C "$d" rev-list --count HEAD)" = 2 ] \
        && grep -q 'Ne lance aucun git add/commit' "$d"/harness/logs/turn-*.prompt.md; then
       ok "parent-commit-$provider (une livraison, cases conservées, pas de dette)"
@@ -179,7 +179,7 @@ if [ "$FILTER" = "" ] || case "regressions-exploitation" in *"$FILTER"*) true ;;
   wt="$d-worktree"
   git -C "$d" worktree add -qb banc-parent "$wt" >/dev/null 2>&1
   ENV="AGENT_PROVIDER=codex FAKE_STREAM_PROVIDER=codex" MT=1 run_loop "$wt" parent-ready; got=$?
-  if [ "$got" -eq 0 ] && [ -f "$wt/.git" ] && grep -q 'commit parent vérifié' "$wt.out"; then
+  if [ "$got" -eq 0 ] && [ -f "$wt/.git" ] && grep -q 'commit by the harness after verification' "$wt.out"; then
     ok "parent-worktree (git-dir déporté, commit par le parent)"
   else ko "parent-worktree code=$got"; tail -5 "$wt.out"; fi
   case "$wt" in "$ROOT"/*) git -C "$d" worktree remove "$wt" >/dev/null 2>&1 ;; esac
@@ -195,7 +195,7 @@ if [ "$FILTER" = "" ] || case "regressions-exploitation" in *"$FILTER"*) true ;;
 
   d="$(setup journal-sans-progression)"
   ENV="COMMIT_MODE=harness STALL_MAX=2" MT=5 run_loop "$d" 'metadata-only metadata-only metadata-only'; got=$?
-  [ "$got" -eq 5 ] && grep -q 'tours sans commit' "$d.out" \
+  [ "$got" -eq 5 ] && grep -q 'turns without a commit' "$d.out" \
     && ok "journal-sans-progression (commits parent techniques ignorés)" || ko "journal-sans-progression code=$got"
 
   for provider in claude codex; do
@@ -208,7 +208,7 @@ if [ "$FILTER" = "" ] || case "regressions-exploitation" in *"$FILTER"*) true ;;
   d="$(setup rescue-commit-unique)"
   ENV="RESCUE_LOG_MODE=single" MT=1 run_loop "$d" rescue-repeat; got=$?
   if [ "$got" -eq 6 ] && [ "$(git -C "$d" rev-list --count HEAD)" = 2 ] \
-     && grep -q 'Retrouver le commit' "$d/harness/BUGS.md"; then
+     && grep -q 'Find the commit' "$d/harness/BUGS.md"; then
     ok "rescue-commit-unique (dette dans le même commit)"
   else ko "rescue-commit-unique code=$got"; fi
 
@@ -232,11 +232,11 @@ if [ "$FILTER" = "" ] || case "regressions-exploitation" in *"$FILTER"*) true ;;
   for failure in gitdir auth reviewer unlimited context; do
     d="$(setup "preflight-$failure")"
     case "$failure" in
-      gitdir) printf '\nmktemp() { return 1; }\n' >> "$d/harness/project.sh"; ENV=""; want=15; pattern='Git non inscriptible' ;;
-      auth) ENV="FAKE_AUTH_STATUS=1"; want=1; pattern='authentification.*indisponible' ;;
-      reviewer) ENV="AUDIT=1 REVIEW_PREFLIGHT_CMD=false"; want=1; pattern='préflight audit.*indisponible' ;;
-      unlimited) ENV="MAX_COST=0 MAX_TOKENS=0 MAX_WALL_MINUTES=0 ALLOW_UNLIMITED=0"; want=1; pattern='aucun plafond de coût, jetons ou durée' ;;
-      context) ENV="CONTEXT_BUDGET=1 CONTEXT_POLICY=fail"; want=16; pattern='contexte obligatoire hors budget' ;;
+      gitdir) printf '\nmktemp() { return 1; }\n' >> "$d/harness/project.sh"; ENV=""; want=15; pattern='Git not writable' ;;
+      auth) ENV="FAKE_AUTH_STATUS=1"; want=1; pattern='authentication.*unavailable' ;;
+      reviewer) ENV="AUDIT=1 REVIEW_PREFLIGHT_CMD=false"; want=1; pattern='preflight audit.*unavailable' ;;
+      unlimited) ENV="MAX_COST=0 MAX_TOKENS=0 MAX_WALL_MINUTES=0 ALLOW_UNLIMITED=0"; want=1; pattern='no cost, token or duration cap' ;;
+      context) ENV="CONTEXT_BUDGET=1 CONTEXT_POLICY=fail"; want=16; pattern='mandatory context over budget' ;;
     esac
     MT=1 run_loop "$d" parent-ready; got=$?
     if [ "$got" -eq "$want" ] && grep -q "$pattern" "$d.out" && [ ! -f "$d/harness/logs/.fake-turn" ]; then ok "preflight-$failure (aucun appel modèle)"
@@ -347,11 +347,11 @@ ARGS
   ( cd "$d" && env AGENT_BIN=./harness/fake-agent.sh AUDIT=1 MODEL=redacteur-banc \
       AUDIT_MODEL=examinateur-leger PROVIDER_PREFLIGHT=off bash harness/loop.sh --check >"$d.regle" 2>&1 )
   x=""
-  grep -q 'plus CHER' "$d.solo"     || x="$x solo-sans-cout"
-  grep -q 'angles morts' "$d.solo"  || x="$x solo-sans-angles-morts"
-  grep -q 'plus CHER' "$d.croise"   || x="$x croise-sans-cout"
-  grep -q 'angles morts' "$d.croise" && x="$x croise-angles-morts-hors-sujet"
-  grep -q 'plus CHER' "$d.regle"    && x="$x crie-alors-que-regle"
+  grep -q 'most EXPENSIVE' "$d.solo"     || x="$x solo-sans-cout"
+  grep -q 'blind spots' "$d.solo"  || x="$x solo-sans-angles-morts"
+  grep -q 'most EXPENSIVE' "$d.croise"   || x="$x croise-sans-cout"
+  grep -q 'blind spots' "$d.croise" && x="$x croise-angles-morts-hors-sujet"
+  grep -q 'most EXPENSIVE' "$d.regle"    && x="$x crie-alors-que-regle"
   [ -z "$x" ] && ok "audit-model-avertissement (coût partout, angles morts si même fournisseur, muet si réglé)" \
               || ko "audit-model-avertissement :$x"
 
@@ -389,7 +389,7 @@ ARGS
     ( cd "$d" && bash harness/loop.sh "--$action" > "$d.control" 2>&1 )
     wait "$controller"; got=$?
     if [ "$action" = pause ]; then
-      if [ "$got" -eq 0 ] && grep -q 'commit parent vérifié' "$d.out" && grep -q 'pause :' "$d.out" \
+      if [ "$got" -eq 0 ] && grep -q 'commit by the harness after verification' "$d.out" && grep -q 'pause:' "$d.out" \
          && [ ! -d "$d/harness/.lock" ]; then ok "pause-transactionnelle (travail vérifié et commité)"
       else ko "pause-transactionnelle code=$got"; tail -5 "$d.out"; fi
     else
@@ -410,7 +410,7 @@ if [ "$FILTER" = "" ] || case "regressions-2.0" in *"$FILTER"*) true ;; *) false
       d="$(setup "jetons-incident-$provider-$incident")"
       ENV="AGENT_PROVIDER=$provider FAKE_STREAM_PROVIDER=$provider MAX_TOKENS=100000000 QUOTA_RETRY_WAIT=1" MT=3 run_loop "$d" "commit-test $incident commit-test"; got=$?
       if [ "$got" -eq 6 ] && [ "$(git -C "$d" rev-list --count HEAD)" = 3 ] \
-         && grep -q 'cumul incomplet : 1 appel' "$d.out" && grep -q '+1 appel(s) non mesuré' "$d.out"; then
+         && grep -q 'incomplete total: 1 unmeasured call' "$d.out" && grep -q '+1 unmeasured call' "$d.out"; then
         ok "jetons-incident-apres-succes ($provider · $incident : reprise, deux livraisons, cumul incomplet affiché)"
       else ko "jetons-incident-apres-succes $provider $incident code=$got"; tail -4 "$d.out"; fi
     done
@@ -425,7 +425,7 @@ if [ "$FILTER" = "" ] || case "regressions-2.0" in *"$FILTER"*) true ;; *) false
     && ok "cout-transitoire-temoin (MAX_COST seul : inchangé)" || ko "cout-transitoire-temoin code=$got"
   d="$(setup jetons-timeout-apres-succes)"
   ENV="MAX_TOKENS=100000000 TURN_TIMEOUT=3" MT=3 run_loop "$d" 'commit-test timeout-probe commit-test'; got=$?
-  [ "$got" -eq 6 ] && [ "$(git -C "$d" rev-list --count HEAD)" = 3 ] && grep -q 'cumul incomplet' "$d.out" \
+  [ "$got" -eq 6 ] && [ "$(git -C "$d" rev-list --count HEAD)" = 3 ] && grep -q 'incomplete total' "$d.out" \
     && ok "jetons-timeout-apres-succes (tour coupé par TURN_TIMEOUT, poursuite, cumul incomplet)" \
     || { ko "jetons-timeout-apres-succes code=$got"; tail -4 "$d.out"; }
   d="$(setup jetons-premier-appel-interrompu)"
@@ -434,7 +434,7 @@ if [ "$FILTER" = "" ] || case "regressions-2.0" in *"$FILTER"*) true ;; *) false
     && ok "jetons-premier-appel-interrompu (crash au tour 1 : la campagne continue)" || ko "jetons-premier-appel-interrompu code=$got"
   d="$(setup jetons-codex-turn-failed-sans-usage)"
   ENV="AGENT_PROVIDER=codex FAKE_STREAM_PROVIDER=codex MAX_TOKENS=100000000" MT=3 run_loop "$d" 'commit-test reported-failure-nousage commit-test'; got=$?
-  [ "$got" -eq 6 ] && [ "$(git -C "$d" rev-list --count HEAD)" = 3 ] && grep -q 'cumul incomplet' "$d.out" \
+  [ "$got" -eq 6 ] && [ "$(git -C "$d" rev-list --count HEAD)" = 3 ] && grep -q 'incomplete total' "$d.out" \
     && ok "jetons-codex-turn-failed-sans-usage (échec terminal sans mesure = incident, pas plafond)" \
     || { ko "jetons-codex-turn-failed-sans-usage code=$got"; tail -4 "$d.out"; }
   d="$(setup jetons-review-interrompue)"
@@ -442,7 +442,7 @@ if [ "$FILTER" = "" ] || case "regressions-2.0" in *"$FILTER"*) true ;; *) false
       AGENT_BIN=./harness/fake-agent.sh MAX_TOKENS=100000000 MAX_TURNS=3 RETRY_WAIT=0 API_RETRY_WAIT=1 TURN_TIMEOUT=120 \
       bash harness/loop.sh > "$d.out" 2>&1 ); got=$?
   if [ "$got" -eq 6 ] && grep -q 'verdict=indisponible' "$d/harness/logs/audit.tsv" \
-     && [ "$(grep -c 'verdict=clean' "$d/harness/logs/audit.tsv")" = 2 ] && grep -q 'cumul incomplet' "$d.out"; then
+     && [ "$(grep -c 'verdict=clean' "$d/harness/logs/audit.tsv")" = 2 ] && grep -q 'incomplete total' "$d.out"; then
     ok "jetons-review-interrompue (reviewer coupé : examen indisponible, campagne poursuivie, cumul incomplet)"
   else ko "jetons-review-interrompue code=$got"; tail -4 "$d.out"; fi
   # Les deux refus « appel abouti sans mesure » restent éprouvés par
@@ -528,7 +528,7 @@ if [ "$FILTER" = "" ] || case "regressions-2.0" in *"$FILTER"*) true ;; *) false
     x=""; [ "$got" -eq 130 ] || x="$x code=$got"; [ -d "$d/harness/.lock" ] && x="$x verrou-laisse"
     if [ "$action" = stop ]; then
       [ -f "$d/harness/logs/agent-finished" ] || x="$x agent-interrompu"
-      grep -q 'vérification de la suite' "$d.out" && x="$x tour-verifie"
+      grep -q 'verifying the test suite' "$d.out" && x="$x tour-verifie"
       [ -n "$(git -C "$d" status --porcelain)" ] || x="$x travail-absent"
       ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash harness/loop.sh --rescue > "$d.rescue" 2>&1 ) || x="$x rescue=$?"
       [ -z "$x" ] && ok "controle-stop-differe (l'agent finit, 130 sans vérification, travail sauvé par --rescue)" \
@@ -567,9 +567,9 @@ if [ "$FILTER" = "" ] || case "regressions-2.0" in *"$FILTER"*) true ;; *) false
   if [ -z "$(git -C "$d" status --porcelain)" ]; then
     # 2. la dette est portée à l'humain, et 3. le préflight suivant la redit.
     [ -f "$d/harness/logs/stop-unverified" ] || x="$x marqueur-absent"
-    grep -q 'JAMAIS vérifiée' "$d/harness/BUGS.md" 2>/dev/null || x="$x bugs-muet"
+    grep -q 'NEVER verified' "$d/harness/BUGS.md" 2>/dev/null || x="$x bugs-muet"
     ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash harness/loop.sh --check > "$d.check" 2>&1 )
-    grep -q "n'a JAMAIS été vérifié" "$d.check" || x="$x preflight-suivant-muet"
+    grep -q 'was NEVER verified' "$d.check" || x="$x preflight-suivant-muet"
   else
     # Arbre sale : --rescue rattrape, il n'y a PAS de dette — et surtout pas
     # d'avertissement, sinon on crie au loup à chaque --stop.
@@ -588,7 +588,7 @@ if [ "$FILTER" = "" ] || case "regressions-2.0" in *"$FILTER"*) true ;; *) false
   printf 'CODEX_EXTRA_ARGS=(--sandbox read-only)\n' >> "$d/harness/project.sh"
   ( cd "$d" && git add harness/project.sh && git commit -qm 'banc : option incompatible avec la reprise' ) >/dev/null 2>&1
   ENV="AGENT_PROVIDER=codex FAKE_STREAM_PROVIDER=codex" MT=1 run_loop "$d" commit-test; got=$?
-  [ "$got" -eq 1 ] && grep -q 'refusé par « codex exec resume »' "$d.out" && [ ! -f "$d/harness/logs/.fake-turn" ] \
+  [ "$got" -eq 1 ] && grep -q 'is rejected by "codex exec resume"' "$d.out" && [ ! -f "$d/harness/logs/.fake-turn" ] \
     && ok "preflight-extra-args-reprise (option de premier lancement refusée avant tout appel)" || ko "preflight-extra-args-reprise code=$got"
 
   d="$(setup aide-controles)"
@@ -616,10 +616,10 @@ if [ "$FILTER" = "" ] || case "regressions-2.5" in *"$FILTER"*) true ;; *) false
   printf '# source  : %s\n# version : 2.4.1+gb27d80d\n%s  loop.sh\n' "$srcdir" "$shaval" > "$d/harness/ENGINE.manifest"
   ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh --check >"$d.out" 2>&1 )
   x=""
-  grep -q 'la source est en' "$d.out" && x="$x crie-sur-copie-a-jour"
+  grep -q 'the source is at' "$d.out" && x="$x crie-sur-copie-a-jour"
   printf '2.5.0\n' > "$srcdir/VERSION"
   ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh --check >"$d.out" 2>&1 )
-  grep -q 'la source est en 2\.5\.0' "$d.out" || x="$x retard-reel-muet"
+  grep -q 'the source is at 2\.5\.0' "$d.out" || x="$x retard-reel-muet"
   [ -z "$x" ] && ok "version-nue (copie estampillée +g… muette, vrai retard annoncé)" || ko "version-nue :$x"
 
   # #17 — un CLI mort en 124 bien avant TURN_TIMEOUT n'est pas le chien de
@@ -628,9 +628,9 @@ if [ "$FILTER" = "" ] || case "regressions-2.5" in *"$FILTER"*) true ;; *) false
   ENV="" MT=3 run_loop "$d" "exit-124 exit-124"; got=$?
   x=""
   [ "$got" -eq 7 ] || x="$x code=$got"
-  grep -q "ce n'est PAS le chien de garde" "$d.out" || x="$x diagnostic-absent"
-  grep -q 'tour interrompu par TURN_TIMEOUT\|tour coupé par TURN_TIMEOUT' "$d.out" && x="$x accuse-TURN_TIMEOUT"
-  grep -q 'meurt en cours de tour' "$d.out" || x="$x remede-d-arret-faux"
+  grep -q 'this is NOT the watchdog' "$d.out" || x="$x diagnostic-absent"
+  grep -q 'turn interrupted by TURN_TIMEOUT\|turn cut off by TURN_TIMEOUT' "$d.out" && x="$x accuse-TURN_TIMEOUT"
+  grep -q 'dies mid-turn' "$d.out" || x="$x remede-d-arret-faux"
   [ -z "$x" ] && ok "code-124-sans-chien-de-garde (CLI mort nommé, TURN_TIMEOUT hors de cause)" \
     || { ko "code-124-sans-chien-de-garde :$x"; tail -5 "$d.out"; }
 
@@ -647,9 +647,9 @@ if [ "$FILTER" = "" ] || case "regressions-2.5" in *"$FILTER"*) true ;; *) false
   set_test_cmd "$d" 'bash build.sh'; ENV="" MT=1 run_loop "$d" "commit-test-salit"; got=$?
   x=""
   [ "$got" -eq 6 ] || x="$x code=$got"
-  grep -q "l'arbre s'est nettoyé pendant la vérification" "$d.out" || x="$x nettoyage-non-dit"
-  grep -q 'commit de sauvetage a' "$d.out" && x="$x faux-echec-de-commit"
-  grep -q 'chantier rouge' "$d.out" && x="$x dirty_red-arme"
+  grep -q 'the tree cleaned itself during verification' "$d.out" || x="$x nettoyage-non-dit"
+  grep -q 'the rescue commit was' "$d.out" && x="$x faux-echec-de-commit"
+  grep -q 'red work tree' "$d.out" && x="$x dirty_red-arme"
   [ -z "$(git -C "$d" status --porcelain)" ] || x="$x arbre-sale"
   [ -z "$x" ] && ok "sauvetage-arbre-nettoye (sortie de build régénérée : rien à sauver, rien d'armé)" \
     || { ko "sauvetage-arbre-nettoye :$x"; tail -8 "$d.out"; }
@@ -668,13 +668,13 @@ if [ "$FILTER" = "" ] || case "regressions-2.5" in *"$FILTER"*) true ;; *) false
   }
   run_examen25 "examen-mutation-restauree" "commit-test" "audit-mute-restaure" 1
   x=""
-  grep -q 'EXAMEN.*CLEAN' "$EXAMEN_DIR.out" || x="$x verdict-perdu"
-  grep -q "arbre est sale APRÈS l'examen" "$EXAMEN_DIR.out" && x="$x faux-positif-d-ecriture"
+  grep -q 'REVIEW.*CLEAN' "$EXAMEN_DIR.out" || x="$x verdict-perdu"
+  grep -q 'tree is dirty AFTER the review' "$EXAMEN_DIR.out" && x="$x faux-positif-d-ecriture"
   [ -z "$x" ] && ok "examen-mutation-restauree (contenu identique : le CLEAN compte)" || ko "examen-mutation-restauree :$x"
   run_examen25 "examen-clean-ecarte-dit-pourquoi" "commit-test" "audit-ecrit" 1
   x=""
-  grep -q 'verdict CLEAN lu mais ÉCARTÉ' "$EXAMEN_DIR.out" || x="$x motif-absent"
-  grep -q 'sans verdict lisible' "$EXAMEN_DIR.out" && x="$x dit-illisible"
+  grep -q 'CLEAN verdict read but DISCARDED' "$EXAMEN_DIR.out" || x="$x motif-absent"
+  grep -q 'review without a readable verdict' "$EXAMEN_DIR.out" && x="$x dit-illisible"
   grep -q 'verdict=indisponible' "$EXAMEN_DIR/harness/logs/audit.tsv" 2>/dev/null || x="$x clean-accepte"
   [ -z "$x" ] && ok "examen-clean-ecarte-dit-pourquoi (intégrité violée ≠ verdict illisible)" || ko "examen-clean-ecarte-dit-pourquoi :$x"
   run_examen25 "examen-retouches-malgre-ecriture" "commit-test" "audit-ecrit-retouches" 1
@@ -688,9 +688,9 @@ if [ "$FILTER" = "" ] || case "regressions-2.5" in *"$FILTER"*) true ;; *) false
   run_examen25 "examen-coupe-retouches" "commit-test" "audit-coupe-retouches" 1
   x=""
   grep -q 'verdict=retouches' "$EXAMEN_DIR/harness/logs/audit.tsv" 2>/dev/null || x="$x retouches-jetees"
-  grep -q 'examen coupé avant sa fin' "$EXAMEN_DIR.out" || x="$x coupure-non-dite"
-  grep -q 'le rendre discriminant' "$EXAMEN_DIR"/harness/logs/audit-1-*.rapport.md 2>/dev/null || x="$x rapport-perdu"
-  grep -q 'retouche(s).*· 0.09 \$' "$EXAMEN_DIR.out" || x="$x cout-invisible"
+  grep -q 'review cut off before its end' "$EXAMEN_DIR.out" || x="$x coupure-non-dite"
+  grep -q 'make it discriminating' "$EXAMEN_DIR"/harness/logs/audit-1-*.rapport.md 2>/dev/null || x="$x rapport-perdu"
+  grep -q 'fix(es).*· 0.09 \$' "$EXAMEN_DIR.out" || x="$x cout-invisible"
   ap="$(ls "$EXAMEN_DIR"/harness/logs/audit-1-*.prompt.md 2>/dev/null | head -1)"
   grep -q 'MÊME TEMPORAIRE' "$ap" 2>/dev/null || x="$x consigne-autorise-la-mutation"
   [ -z "$x" ] && ok "examen-coupe-retouches (verdict partiel gardé, rapport transmis, coût affiché, examen léger)" || ko "examen-coupe-retouches :$x"
@@ -706,7 +706,7 @@ if [ "$FILTER" = "" ] || case "regressions-2.5" in *"$FILTER"*) true ;; *) false
   ( cd "$d" && sed -i.bak 's/\*\*\[T1\]\*\* première/**[T1]** première [tests:-1]/' harness/TODO.md && rm -f harness/TODO.md.bak \
       && git add -A && git commit -qm 'banc : T1 déclare une baisse' ) >/dev/null 2>&1
   ENV="" MT=1 run_loop "$d" "delete-test"; got=$?
-  [ "$got" -eq 6 ] && grep -q 'baisse DÉCLARÉE' "$d.out" && grep -q 'TESTS-DROP' "$d/harness/logs/turns.tsv" \
+  [ "$got" -eq 6 ] && grep -q 'DECLARED drop' "$d.out" && grep -q 'TESTS-DROP' "$d/harness/logs/turns.tsv" \
     && ok "baisse-de-tests-declaree ([tests:-1] : la suppression prescrite passe, tracée)" \
     || { ko "baisse-de-tests-declaree code=$got"; tail -4 "$d.out"; }
   d="$(setup "baisse-de-tests-non-declaree")"
@@ -714,13 +714,13 @@ if [ "$FILTER" = "" ] || case "regressions-2.5" in *"$FILTER"*) true ;; *) false
   ENV="AUDIT=1" MT=1 run_loop "$d" "delete-test"; got=$?
   [ "$got" -eq 3 ] || x="$x code=$got"
   [ -f "$d/harness/logs/audit-owed" ] || x="$x examen-du-oublie"
-  grep -q 'la déclarer sur la ligne de la tâche' "$d.out" || x="$x procedure-muette"
+  grep -q 'declare it on the task line' "$d.out" || x="$x procedure-muette"
   ENV="AUDIT=1" MT=1 run_loop "$d" "nothing"; got=$?
-  { [ "$got" -eq 3 ] && grep -q 'BAISSÉ depuis la dernière session' "$d.out"; } || x="$x relance-rearme-en-silence($got)"
+  { [ "$got" -eq 3 ] && grep -q 'DROPPED since the last verified session' "$d.out"; } || x="$x relance-rearme-en-silence($got)"
   ( cd "$d" && ls tests | grep -c '^test_.*\.sh$' > harness/logs/tests.count )
   ENV="AUDIT=1" MT=1 run_loop "$d" "nothing"; got=$?
-  grep -q 'examen DÛ' "$d.out" || x="$x examen-du-non-rejoue"
-  grep -q 'EXAMEN.*CLEAN' "$d.out" || x="$x examen-du-sans-verdict"
+  grep -q 'review OWED' "$d.out" || x="$x examen-du-non-rejoue"
+  grep -q 'REVIEW.*CLEAN' "$d.out" || x="$x examen-du-sans-verdict"
   [ -f "$d/harness/logs/audit-owed" ] && x="$x marqueur-garde"
   [ -z "$x" ] && ok "baisse-de-tests-non-declaree (code 3, relance refusée jusqu'à acceptation, examen dû rejoué)" \
     || { ko "baisse-de-tests-non-declaree :$x"; tail -5 "$d.out"; }
@@ -729,16 +729,16 @@ if [ "$FILTER" = "" ] || case "regressions-2.5" in *"$FILTER"*) true ;; *) false
   # certifie rien ; un `exit` explicite, lui, atteste normalement.
   d="$(setup "verification-sans-attestation")"
   set_test_cmd "$d" 'trap - EXIT; exit 0'; ENV="" MT=2 run_loop "$d" "commit-test commit-test"; got=$?
-  [ "$got" -eq 11 ] && grep -q 'SANS attestation de fin' "$d.out" \
+  [ "$got" -eq 11 ] && grep -q 'WITHOUT an end attestation' "$d.out" \
     && ok "verification-sans-attestation (0 sans fin attestée : vert refusé)" \
     || { ko "verification-sans-attestation code=$got"; tail -4 "$d.out"; }
   d="$(setup "verification-exit-explicite")"
   set_test_cmd "$d" 'bash run-tests.sh; exit $?'; ENV="" MT=1 run_loop "$d" "commit-test"; got=$?
-  { [ "$got" -eq 6 ] && grep -q 'suite verte' "$d.out" && ! grep -q 'attestation' "$d.out"; } \
+  { [ "$got" -eq 6 ] && grep -q 'suite green' "$d.out" && ! grep -q 'attestation' "$d.out"; } \
     && ok "verification-exit-explicite (exit explicite attesté)" || { ko "verification-exit-explicite code=$got"; tail -4 "$d.out"; }
   d="$(setup "verification-sauvetage-atteste")"
   set_test_cmd "$d" 'trap - EXIT; exit 0'; ENV="" MT=1 run_loop "$d" "dirty-green"
-  if git -C "$d" log --oneline | grep >/dev/null -e 'sauvetage'; then
+  if git -C "$d" log --oneline | grep >/dev/null -e 'rescue'; then
     ko "verification-sauvetage-atteste : sauvetage « tests verts » commité sans attestation"
   else ok "verification-sauvetage-atteste (aucun sauvetage « vert » sans fin attestée)"; fi
 
@@ -747,7 +747,7 @@ if [ "$FILTER" = "" ] || case "regressions-2.5" in *"$FILTER"*) true ;; *) false
   d="$(setup "verification-exec-annonce")"
   set_test_cmd "$d" 'exec bash run-tests.sh'
   ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh --check > "$d.out" 2>&1 )
-  grep -q 'TEST_CMD contient « exec »' "$d.out" \
+  grep -q 'TEST_CMD contains "exec"' "$d.out" \
     && ok "verification-exec-annonce (exec dans TEST_CMD signalé au préflight)" || ko "verification-exec-annonce"
 
   # #25 — un shell tué par un signal que bash intercepte déroulait son trap
@@ -768,7 +768,7 @@ if [ "$FILTER" = "" ] || case "regressions-2.5" in *"$FILTER"*) true ;; *) false
   d="$(setup "verification-trap-annonce")"
   set_test_cmd "$d" 'trap "echo fin" EXIT; bash run-tests.sh'
   ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh --check > "$d.out" 2>&1 )
-  grep -q 'TEST_CMD pose un « trap … EXIT »' "$d.out" \
+  grep -q 'TEST_CMD sets a "trap … EXIT"' "$d.out" \
     && ok "verification-trap-annonce (trap EXIT dans TEST_CMD signalé au préflight)" || ko "verification-trap-annonce"
 
   # #24 — la déclaration se lit sur la CASE de la tâche, pas sur la première
@@ -778,12 +778,12 @@ if [ "$FILTER" = "" ] || case "regressions-2.5" in *"$FILTER"*) true ;; *) false
       && mv harness/TODO.md.part harness/TODO.md \
       && git add -A && git commit -qm 'banc : T0 cite T1 avec sa propre baisse' ) >/dev/null 2>&1
   ENV="" MT=1 run_loop "$d" "delete-test"; got=$?
-  [ "$got" -eq 3 ] && ! grep -q 'baisse DÉCLARÉE' "$d.out" \
+  [ "$got" -eq 3 ] && ! grep -q 'DECLARED drop' "$d.out" \
     && ok "baisse-declaree-autre-tache (la baisse de T0 ne vaut pas pour T1)" \
     || { ko "baisse-declaree-autre-tache code=$got"; tail -4 "$d.out"; }
   d="$(setup "baisse-declaree-forgee")"
   ENV="" MT=2 run_loop "$d" "forge-baisse commit-test"; got=$?
-  [ "$got" -eq 4 ] && grep -q 'AJOUTÉE ou modifiée par un tour' "$d.out" \
+  [ "$got" -eq 4 ] && grep -q 'ADDED or modified by a turn' "$d.out" \
     && ok "baisse-declaree-forgee (un [tests:-N] posé par un tour : code 4)" \
     || { ko "baisse-declaree-forgee code=$got"; tail -4 "$d.out"; }
 
@@ -864,10 +864,10 @@ if [ "$FILTER" = "" ] || case "parallele" in *"$FILTER"*) true ;; *) false ;; es
   [ "$got" -eq 0 ] || x="$x code=$got"
   [ "$(grep -cE '^- \[x\]' "$d/harness/TODO.md")" -eq 3 ] || x="$x cases"
   [ "$(tr -d '[:space:]' < "$d/harness/status.txt")" = COMPLETE ] || x="$x status"
-  [ "$(git -C "$d" log --oneline --first-parent | grep -c 'intègre \[T')" -eq 3 ] || x="$x merges"
+  [ "$(git -C "$d" log --oneline --first-parent | grep -c 'integrate \[T')" -eq 3 ] || x="$x merges"
   [ "$(wt_count "$d")" -eq 1 ] || x="$x worktrees-restants"
   git -C "$d" branch --list 'par/*' | grep >/dev/null -e . && x="$x branches-restantes"
-  [ "$(grep -c 'faux agent' "$d/harness/PROGRESS.md")" -eq 3 ] || x="$x progress"
+  [ "$(grep -c 'fake agent' "$d/harness/PROGRESS.md")" -eq 3 ] || x="$x progress"
   [ "$(head -1 "$d/harness/logs/tests.count" 2>/dev/null)" = 5 ] || x="$x tests-count"
   [ -n "$(git -C "$d" status --porcelain)" ] && x="$x arbre-sale"
   [ -z "$x" ] && ok "par-lot-vert (3 ouvriers, 3 merges vérifiés, COMPLETE, ménage fait)" \
@@ -878,7 +878,7 @@ if [ "$FILTER" = "" ] || case "parallele" in *"$FILTER"*) true ;; *) false ;; es
     before="$(git -C "$d" rev-list --count HEAD)"
     run_par "$d" 1 'commit-task complete'; got=$?
     if [ "$got" -eq 0 ] && [ "$(git -C "$d" rev-list --count HEAD)" = "$before" ] \
-       && grep -q 'certification finale' "$d/harness/logs/parallel/verify.log"; then
+       && grep -q 'final certification' "$d/harness/logs/parallel/verify.log"; then
       ok "par-rerun-complete (revérifié, zéro commit ajouté)"
     else ko "par-rerun-complete code=$got"; tail -6 "$d.par.out"; fi
   fi
@@ -889,8 +889,8 @@ if [ "$FILTER" = "" ] || case "parallele" in *"$FILTER"*) true ;; *) false ;; es
   run_par "$d" 2 'commit-task-append complete'; got=$?
   x=""
   [ "$got" -eq 0 ] || x="$x code=$got"
-  grep -q 'retourne en file (rejeu' "$d/harness/logs/parallel/parallel.log" || x="$x aucun-rejeu"
-  [ "$(grep -c '^ligne de ' "$d/src/partage.txt" 2>/dev/null)" -eq 2 ] || x="$x contributions-perdues"
+  grep -q 'back in the queue (retry' "$d/harness/logs/parallel/parallel.log" || x="$x aucun-rejeu"
+  [ "$(grep -c '^line of ' "$d/src/partage.txt" 2>/dev/null)" -eq 2 ] || x="$x contributions-perdues"
   [ "$(tr -d '[:space:]' < "$d/harness/status.txt")" = COMPLETE ] || x="$x status"
   [ "$(wt_count "$d")" -eq 1 ] || x="$x worktrees-restants"
   [ -z "$x" ] && ok "par-replay (conflit → tâche refaite sur base à jour, les deux contributions présentes)" \
@@ -917,8 +917,8 @@ if [ "$FILTER" = "" ] || case "parallele" in *"$FILTER"*) true ;; *) false ;; es
   run_par "$d" 3 'commit-task complete'; got=$?
   x=""
   [ "$got" -eq 0 ] || x="$x code=$got"
-  l_int1="$(grep -n 'intégré' "$d/harness/logs/parallel/parallel.log" | head -1 | cut -d: -f1)"
-  l_dep2="$(grep -n '\[T2\] parti' "$d/harness/logs/parallel/parallel.log" | head -1 | cut -d: -f1)"
+  l_int1="$(grep -n 'integrated' "$d/harness/logs/parallel/parallel.log" | head -1 | cut -d: -f1)"
+  l_dep2="$(grep -n '\[T2\] started' "$d/harness/logs/parallel/parallel.log" | head -1 | cut -d: -f1)"
   { [ -n "$l_int1" ] && [ -n "$l_dep2" ] && [ "$l_int1" -lt "$l_dep2" ]; } || x="$x barriere-violee"
   [ "$(tr -d '[:space:]' < "$d/harness/status.txt")" = COMPLETE ] || x="$x status"
   [ -z "$x" ] && ok "par-barriere (T1 intégrée avant le départ du lot T2/T3)" \
@@ -949,11 +949,11 @@ if [ "$FILTER" = "" ] || case "parallele" in *"$FILTER"*) true ;; *) false ;; es
   d="$(setup par-refus)"
   par_todo "$d" '- [ ] **[T1]** [P] première' '- [ ] sans identifiant'
   run_par "$d" 1 'commit-task complete'; got=$?
-  { [ "$got" -eq 1 ] && grep -q 'identifiant' "$d.par.out"; } \
+  { [ "$got" -eq 1 ] && grep -q 'identifier' "$d.par.out"; } \
     && ok "par-sans-id (TODO refusé bruyamment)" || ko "par-sans-id code=$got"
   echo sale > "$d/chantier.txt"
   ( cd "$d" && bash ./harness/parallel.sh 1 --check > "$d.check.out" 2>&1 ); got=$?
-  { [ "$got" -ne 0 ] && grep -q 'sale' "$d.check.out"; } \
+  { [ "$got" -ne 0 ] && grep -q 'dirty' "$d.check.out"; } \
     && ok "par-arbre-sale (préflight refuse)" || ko "par-arbre-sale code=$got"
 
   # ── VERIFY_RETRIES au chef, aligné sur verify_suite (#34) ──
@@ -969,11 +969,11 @@ if [ "$FILTER" = "" ] || case "parallele" in *"$FILTER"*) true ;; *) false ;; es
     x=""
     [ "$got" -eq 20 ] || x="$x code=$got"
     [ "${runs:-0}" = "$want" ] || x="$x runs=${runs:-0}-attendu-$want"
-    grep -qF "vérification (intégration [T1]) — rejeu(x) intégral(aux) si rouge : $pol" "$d.par.out" || x="$x politique-non-annoncee"
+    grep -qF "verification (integration [T1]) — full re-run(s) if red: $pol" "$d.par.out" || x="$x politique-non-annoncee"
     if [ "$v" = "1+1" ]; then
-      grep -q "VERIFY_RETRIES=« 1+1 » n'est pas un entier" "$d.par.out" || x="$x avertissement-absent"
+      grep -q 'VERIFY_RETRIES="1+1" is not an integer' "$d.par.out" || x="$x avertissement-absent"
     else
-      grep -qE 'suite rouge \(run 1, [0-9]+ s\) — rejeux restants : 8' "$d.par.out" || x="$x rejeux-restants-absents"
+      grep -qE 'suite red \(run 1, [0-9]+ s\) — re-runs left: 8' "$d.par.out" || x="$x rejeux-restants-absents"
     fi
     [ -z "$x" ] && ok "par-verify-retries-$v ($want run(s) au chef, coût annoncé)" \
                 || { ko "par-verify-retries-$v :$x"; tail -6 "$d.par.out"; }

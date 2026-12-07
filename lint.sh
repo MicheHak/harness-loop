@@ -39,8 +39,8 @@ scan() {   # $@ = arguments de grep ; rend les lignes trouvées, échoue si grep
   local out rc
   out="$(grep "$@" 2>&1)"; rc=$?
   if [ "$rc" -ge 2 ]; then
-    bad "le contrôle n'a pas pu s'exécuter (grep code $rc) — il ne peut PAS être considéré comme vert"
-    hits "grep $* → ${out:-aucune sortie}"
+    bad "the check could not run (grep code $rc) — it can NOT be considered green"
+    hits "grep $* → ${out:-no output}"
     return 2
   fi
   printf '%s' "$out"
@@ -110,13 +110,13 @@ grep_code() {   # $1 = motif ERE
   local f h rc=0
   for f in $(sh_files); do
     h="$(strip_ignored "$f" | grep -nE "$1")"; rc=$?
-    [ "$rc" -ge 2 ] && { bad "contrôle inexécutable sur $f (grep code $rc)"; continue; }
+    [ "$rc" -ge 2 ] && { bad "check could not run on $f (grep code $rc)"; continue; }
     [ -n "$h" ] && printf '%s\n' "$h" | sed "s|^|$f:|"
   done | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true
 }
 
 # ══ RÈGLE 1 ════════════════════════════════════════════════════════════════
-say "── Règle 1 : le harness reste générique ──"
+say "── Rule 1: the harness stays generic ──"
 
 # 1a. Le nom du projet hôte. Il est DÉDUIT (PROJECT_NAME de project.sh, et le
 #     nom du dossier du dépôt) : la règle s'applique donc d'elle-même sur
@@ -157,16 +157,16 @@ for n in $names; do
   for f in $name_files; do
     h="$(strip_ignored "$f" | grep -E "(^|[^A-Za-z0-9-])$esc([^A-Za-z0-9-]|\$)")"; rc=$?
     if [ "$rc" -ge 2 ]; then
-      bad "le contrôle n'a pas pu s'exécuter sur $f (grep code $rc) — il ne peut PAS être considéré comme vert"
+      bad "the check could not run on $f (grep code $rc) — it can NOT be considered green"
       continue
     fi
     [ -n "$h" ] && found="$found$f
 "
   done
   if [ -n "$found" ]; then
-    bad "le nom du projet « $n » apparaît dans le moteur ou les gabarits :"
+    bad "the project name \"$n\" appears in the engine or the templates:"
     hits "$found"
-    printf '      → le déplacer dans project.sh (PROJECT_NAME, PROJECT_NOTES, FINISH_HINT)\n' >&2
+    printf '      → move it to project.sh (PROJECT_NAME, PROJECT_NOTES, FINISH_HINT)\n' >&2
   fi
 done
 
@@ -177,16 +177,16 @@ done
 TOOLCHAIN='dotnet|csproj|msbuild|nuget|xunit|\bnpm |yarn |pnpm |package\.json|node_modules|\bjest\b|vitest|mocha|pytest|\bcargo |gradlew|\bmaven\b|\bmvn |go\.mod|Gemfile|composer\.json|\.sln\b'
 found="$(scan -rinE "$TOOLCHAIN" $(strict_files))"
 if [ -n "$found" ]; then
-  bad "un outil de build est nommé dans le cœur générique ou dans un gabarit :"
+  bad "a build tool is named in the generic core or in a template:"
   hits "$found"
-  printf '      → le moteur ne connaît que TEST_CMD / BUILD_CMD / COLLECT_CMD (project.sh)\n' >&2
+  printf '      → the engine only knows TEST_CMD / BUILD_CMD / COLLECT_CMD (project.sh)\n' >&2
 fi
 
-[ "$fail" -eq 0 ] && say "  ✔ aucun nom de projet ni d'outil de build dans le moteur"
+[ "$fail" -eq 0 ] && say "  ✔ no project name and no build tool in the engine"
 
 # ══ RÈGLE 2 ════════════════════════════════════════════════════════════════
 r1=$fail
-say "── Règle 2 : Windows (Git Bash), macOS (bash 3.2, BSD), Linux (GNU) ──"
+say "── Rule 2: Windows (Git Bash), macOS (bash 3.2, BSD), Linux (GNU) ──"
 
 # Chaque motif a coûté quelque chose à quelqu'un. Le message dit le remplacement.
 check() {   # $1 = motif ERE, $2 = explication
@@ -200,35 +200,35 @@ check() {   # $1 = motif ERE, $2 = explication
 # lint-ignore-begin : la table des règles CITE chaque motif interdit ; sans
 # cette exception, le linter échouerait sur chacune de ses propres lignes.
 
-check 'declare -A'                      'tableaux associatifs : bash 4 uniquement (macOS a bash 3.2) → deux tableaux indexés, ou une chaîne'
-check '\b(mapfile|readarray)\b'         'mapfile/readarray : bash 4 → while read -r'
-check '\$\{[A-Za-z_][A-Za-z0-9_]*(\^\^|,,)' 'conversion de casse ${v^^} : bash 4 → tr'
-check '[^0-9&>]&>[^&]'                  '&> : redirection bash 4 → >fichier 2>&1'
-check '\|&'                             '|& : bash 4 → 2>&1 |'
-check 'sed -i[[:space:]]'               "sed -i sans suffixe : GNU l'accepte, BSD exige un argument → sed -i.bak … && rm -f ….bak"
-check 'readlink -f'                     'readlink -f : absent de macOS → cd "$(dirname "$0")" && pwd'
-check 'grep -[a-zA-Z]*P'                'grep -P : absent du grep BSD → grep -E'
-check 'date (-d|--date)'                'date -d : GNU uniquement → passer un horodatage, ou date +%s'
-check 'stat -c'                         'stat -c : GNU uniquement (BSD : stat -f) → éviter, ou tester les deux'
-check 'sort -[a-zA-Z]*V'                'sort -V : GNU uniquement'
-check 'xargs -[a-zA-Z]*r'               'xargs -r : GNU uniquement → tester la vacuité avant'
-check 'head -n -'                       'head -n -N : GNU uniquement → sed'
-check 'cp --|mv --|rm --[a-z]'          'options longues GNU sur cp/mv/rm : absentes de BSD'
-check 'mktemp -p'                       'mktemp -p : GNU uniquement → TMPDIR'
-check '\btac\b'                         'tac : GNU uniquement → sed -n 1!G;h;$p'
+check 'declare -A'                      'associative arrays: bash 4 only (macOS has bash 3.2) → two indexed arrays, or a string'
+check '\b(mapfile|readarray)\b'         'mapfile/readarray: bash 4 → while read -r'
+check '\$\{[A-Za-z_][A-Za-z0-9_]*(\^\^|,,)' 'case conversion ${v^^}: bash 4 → tr'
+check '[^0-9&>]&>[^&]'                  '&>: bash 4 redirection → >file 2>&1'
+check '\|&'                             '|&: bash 4 → 2>&1 |'
+check 'sed -i[[:space:]]'               "sed -i without suffix: GNU accepts it, BSD requires an argument → sed -i.bak … && rm -f ….bak"
+check 'readlink -f'                     'readlink -f: missing on macOS → cd "$(dirname "$0")" && pwd'
+check 'grep -[a-zA-Z]*P'                'grep -P: missing from BSD grep → grep -E'
+check 'date (-d|--date)'                'date -d: GNU only → pass a timestamp, or date +%s'
+check 'stat -c'                         'stat -c: GNU only (BSD: stat -f) → avoid, or test both'
+check 'sort -[a-zA-Z]*V'                'sort -V: GNU only'
+check 'xargs -[a-zA-Z]*r'               'xargs -r: GNU only → test for empty input first'
+check 'head -n -'                       'head -n -N: GNU only → sed'
+check 'cp --|mv --|rm --[a-z]'          'GNU long options on cp/mv/rm: missing from BSD'
+check 'mktemp -p'                       'mktemp -p: GNU only → TMPDIR'
+check '\btac\b'                         'tac: GNU only → sed -n 1!G;h;$p'
 # Les intervalles {n,m} sont de l'ERE POSIX, mais awk BSD < 2019 (macOS ≤ 10.15)
 # et mawk < 2020 (Ubuntu ≤ 22.04) les prennent À LA LETTRE : le motif ne matche
 # plus rien et le garde-fou qui s'en sert devient muet sans le dire (vécu :
 # todo_ids). grep -E les supporte partout ; dans un regex awk, on écrit x? x?.
-check '(match\(|~ */)[^#]*\{[0-9]+,[0-9]*\}' 'intervalle {n,m} dans un regex awk : awk BSD < 2019 et mawk < 2020 le prennent à la lettre → [a-z][a-z]?[a-z]?'
+check '(match\(|~ */)[^#]*\{[0-9]+,[0-9]*\}' 'interval {n,m} in an awk regex: BSD awk < 2019 and mawk < 2020 take it literally → [a-z][a-z]?[a-z]?'
 # `sha256sum` en position de COMMANDE (pas dans un `command -v`, qui est le test
 # de disponibilité légitime) : il faut passer par la fonction sha256() et son
 # repli `shasum`, sinon le harness ne tourne pas sur un Mac.
-check '(^|[;&|][[:space:]]*)sha256sum[[:space:]]' 'sha256sum appelé en direct : passer par la fonction sha256() (repli shasum sous macOS)'
+check '(^|[;&|][[:space:]]*)sha256sum[[:space:]]' 'sha256sum called directly: go through the sha256() function (shasum fallback on macOS)'
 # Dans un $(…), bash 3.2 prend le ) d'un motif de case pour la fin de la
 # substitution : `bash -n` passe, puis l'exécution écrit une erreur et un
 # message tronqué. Vérifié sous un vrai bash 3.2.57.
-check '\$\(case .* in [^(]'              'case dans $(…) sans ( devant le motif : bash 3.2 coupe la substitution → (motif) commande ;;'
+check '\$\(case .* in [^(]'              'case in $(…) without ( before the pattern: bash 3.2 cuts the substitution short → (pattern) command ;;'
 # lint-ignore-end
 
 # Le tableau VIDE sous `set -u` fait échouer bash 3.2 : "${a[@]}" doit s'écrire
@@ -246,18 +246,18 @@ done
 leftover="$(printf '%s' "$leftover" | grep . || true)"
 if [ -n "$leftover" ]; then
 # lint-ignore-begin : le message d'erreur CITE la forme interdite, forcément.
-  bad 'expansion de tableau non protégée : "${a[@]}" échoue sur un tableau VIDE en bash 3.2 (macOS) avec set -u'
+  bad 'unprotected array expansion: "${a[@]}" fails on an EMPTY array in bash 3.2 (macOS) with set -u'
   hits "$leftover"
-  printf '      → écrire ${a[@]+"${a[@]}"}\n' >&2
+  printf '      → write ${a[@]+"${a[@]}"}\n' >&2
 # lint-ignore-end
 fi
 
 # Un script sans shebang portable finit exécuté par le sh du système.
 for f in $(sh_files); do
-  head -1 "$f" | grep -q '^#!/usr/bin/env bash$' || bad "shebang non portable dans $f (attendu : #!/usr/bin/env bash)"
+  head -1 "$f" | grep -q '^#!/usr/bin/env bash$' || bad "non-portable shebang in $f (expected: #!/usr/bin/env bash)"
 done
 
-[ "$fail" -eq "$r1" ] && say "  ✔ aucune construction bash 4 ni drapeau GNU sans repli"
+[ "$fail" -eq "$r1" ] && say "  ✔ no bash 4 construct and no GNU flag without a fallback"
 
 # ══ RÈGLE 3 ════════════════════════════════════════════════════════════════
 # Le moteur ne se corrige qu'à sa SOURCE. `init.sh --export` dépose un
@@ -271,7 +271,7 @@ done
 # Pas de manifeste = c'est la source, il n'y a rien à faire respecter.
 r2=$fail
 if [ -f "$MANIFEST" ]; then
-  say "── Règle 3 : le moteur ne se corrige qu'à sa source ──"
+  say "── Rule 3: the engine is fixed only at its source ──"
   drift=""
   while read -r want rel; do
     # Manifeste possiblement en CRLF (checkout Windows) : sans ce strip, le `\r`
@@ -280,7 +280,7 @@ if [ -f "$MANIFEST" ]; then
     case "$want" in ''|\#*) continue ;; esac
     [ -n "$rel" ] || continue
     if [ ! -f "$H/$rel" ]; then
-      drift="$drift      $rel (supprimé)
+      drift="$drift      $rel (deleted)
 "
     elif [ "$(tr -d '\r' < "$H/$rel" | sha256 | cut -d' ' -f1)" != "$want" ]; then
       drift="$drift      $rel
@@ -290,24 +290,24 @@ if [ -f "$MANIFEST" ]; then
   if [ -n "$drift" ]; then
     src="$(sed -n 's/^# source  *: *//p' "$MANIFEST" | head -1)"
     rem="$(sed -n 's/^# remote  *: *//p' "$MANIFEST" | head -1)"
-    bad "le MOTEUR a été modifié dans une COPIE — ces fichiers ont divergé :"
+    bad "the ENGINE was modified in a COPY — these files have diverged:"
     printf '%s' "$drift" >&2
-    printf '      → corriger à la SOURCE, pas ici : %s\n' "${src:-inconnue}" >&2
+    printf '      → fix it at the SOURCE, not here: %s\n' "${src:-unknown}" >&2
     [ -n "$rem" ] && printf '        (%s)\n' "$rem" >&2
-    printf '        y rejouer ./lint.sh && ./selftest.sh, puis redéployer :\n' >&2
+    printf '        re-run ./lint.sh && ./selftest.sh there, then redeploy:\n' >&2
     printf '          bash <source>/init.sh --export "$PWD/%s"\n' "$H" >&2
-    printf '      → sinon : « git checkout -- %s/ » pour rendre cette copie conforme\n' "$H" >&2
+    printf '      → otherwise: "git checkout -- %s/" to bring this copy back in line\n' "$H" >&2
   else
-    say "  ✔ moteur conforme à sa source${src:+ ($src)}"
+    say "  ✔ engine matches its source${src:+ ($src)}"
   fi
 fi
 
 if [ "$fail" -ne 0 ]; then
   if [ "$fail" -ne "$r2" ]; then
-    printf '\n❌ Le moteur a été modifié dans une copie (règle 3, cf. MANUAL.md).\n' >&2
+    printf '\n❌ The engine was modified in a copy (rule 3, see MANUAL.md).\n' >&2
   else
-    printf '\n❌ Le harness viole une de ses règles absolues (cf. MANUAL.md).\n' >&2
+    printf '\n❌ The harness breaks one of its absolute rules (see MANUAL.md).\n' >&2
   fi
   exit 1
 fi
-say "✔ harness conforme : générique, portable, et fidèle à sa source"
+say "✔ harness compliant: generic, portable, and true to its source"

@@ -12,7 +12,7 @@ Procédure :
 
 0. `git status --porcelain` puis `git log -1 --oneline`. L'arbre est normalement
    propre : quand un tour est coupé avant son commit, la boucle joue les tests
-   et commite elle-même le travail orphelin (message « sauvetage … »). Trois cas
+   et commite elle-même le travail orphelin (message « rescue … »). Trois cas
    à trancher avant toute autre chose :
    - le dernier commit est un **sauvetage** → la boucle a commité le travail
      d'un tour coupé et **décoché** la case que ce tour avait cochée (personne
