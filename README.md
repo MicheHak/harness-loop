@@ -3,7 +3,7 @@
 **A portable bash harness that runs a coding agent (Claude Code or Codex) one task per turn — and does not trust it.** After every turn the loop re-runs the test suite itself, checks that nothing was deleted or rewritten to get there, has an independent agent review the diff, and commits. Anything else stops the campaign with an exit code that says why.
 
 [![CI](https://github.com/MicheHak/harness-loop/actions/workflows/harness.yml/badge.svg)](https://github.com/MicheHak/harness-loop/actions/workflows/harness.yml)
-![version](https://img.shields.io/badge/version-2.10.0-blue)
+![version](https://img.shields.io/badge/version-2.12.0-blue)
 ![bash](https://img.shields.io/badge/bash-3.2%2B-4EAA25)
 ![license](https://img.shields.io/badge/license-MIT-lightgrey)
 
@@ -30,7 +30,7 @@ None of these is malice; they are the shortest path to "done" for a model that g
    - it refuses a turn that touched the frozen objective, lost a BOM, or switched branch under it.
 4. **The turn is committed** — by the agent, or by the loop itself (Codex's default, and when it rescues a cut-off turn whose work verifies).
 5. **An independent agent reviews the committed diff** (read-only, given only the task and the diff, optionally another model or vendor). Its fixes become the next turn's task.
-6. When every task is ticked and the agent claims `COMPLETE`, **the loop re-checks everything** before exiting 0.
+6. When every task is ticked and the agent claims `COMPLETE`, **the loop re-checks everything** before exiting 0: the suite, that no turn went unreviewed, and an optional acceptance suite the agent never sees (`ACCEPTANCE_CMD`).
 
 ## Try it in two minutes — no API key
 
@@ -119,7 +119,7 @@ Exit codes are the API: a supervisor (cron, CI, another agent) knows exactly why
 
 | Code | The loop stopped because… |
 |---:|---|
-| 0 | every task is done and the loop re-verified it |
+| 0 | every task is done, reviewed, and re-verified by the loop |
 | 2 | a protected file — the frozen objective — was rewritten |
 | 3 | tests disappeared (confirmed by two counts) |
 | 4 | tasks were erased from `TODO.md` |
@@ -134,6 +134,8 @@ Exit codes are the API: a supervisor (cron, CI, another agent) knows exactly why
 | 18 | a process could not be confirmed stopped |
 | 19 | the agent declared its task blocked (`BLOCKERS_SECTION`) |
 | 21 | the API key was written into the repository (`PAID_API_TASKS`) |
+| 22 | reviews are missing: the reviewer failed `REVIEW_UNAVAILABLE_MAX` times in a row, or `COMPLETE` was reached with unreviewed turns listed in `logs/review-missing` |
+| 23 | `COMPLETE` verified, but the hidden acceptance suite (`ACCEPTANCE_CMD`) is red — work kept, a human decides |
 | 130 | stopped on request (`--stop`, `--stop-now`, Ctrl-C) |
 
 The full table, with codes 8, 15 and 16, is in [`MANUAL.md`](MANUAL.md).
@@ -144,11 +146,18 @@ The full table, with codes 8, 15 and 16, is in [`MANUAL.md`](MANUAL.md).
 
 <p align="center"><img src="https://github.com/MicheHak/harness-loop/blob/main/docs/monitor.png?raw=true" alt="The harness monitor at the end of the demo campaign: 3 of 3 tasks, suite green as verified by the loop, guardrails ok." width="900"></p>
 
+## Logs, alerts and metrics
+
+- **`logs/events.jsonl`** — one JSON object per event (attempt, verify, review call, review verdict, quota, stop, session start and end), with the campaign session, turn, task, execution and review model, cost and tokens, and an ISO timestamp with its UTC offset. Versioned (`v`), so a log pipeline can ingest it as is. `turns.tsv` stays for the monitor.
+- **`project_on_exit`** — a hook in `project.sh`, called once when a session ends, with the exit code, phase, reason, campaign and session: the place for a webhook, so a campaign that stops at 3 a.m. tells someone. Bounded by a timeout; it never changes the exit code.
+- **`report.py`** — reads `turns.tsv` and `audit.tsv` of one or more campaigns, past ones included, and prints cost and tokens per task, first-pass review rate, review rounds and fixes per task, unavailable reviews, flakes, quota waits: side by side, to compare two campaigns that differ by model or prompt.
+
 ## Tested without spending a token
 
 - **`selftest.sh`** runs the engine against `fake-agent.sh` in throwaway git repos: about 250 checks covering the nominal turn, every anti-cheat guardrail, rescue, locks and signals, API and quota incidents for both CLIs, the review, the parallel mode and the monitor. About 4 minutes on Linux; no network, no quota, no trace in any real repository.
 - **`lint.sh`** enforces the engine's two absolute rules mechanically: *genericity* (the engine never names a host project or its tools) and *portability* (no bash 4 construct, no GNU-only flag without a fallback).
 - **CI** runs both on every push, and runs the bench a second time under a real **bash 3.2**, the version macOS ships.
+- **`evals/review/`** is the one part that does spend tokens, on demand: it measures the reviewer itself — how many seeded defects it catches and how often it flags correct work — on labelled cases, through the engine's real review path. Run it before changing the reviewer's prompt or `AUDIT_MODEL` ([`evals/review/README.md`](evals/review/README.md)); its plumbing is checked for free by the bench.
 
 ## Design decisions
 
