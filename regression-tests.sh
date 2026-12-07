@@ -862,7 +862,7 @@ if [ "$FILTER" = "" ] || case "parallele" in *"$FILTER"*) true ;; *) false ;; es
   run_par "$d" 3 'commit-task complete'; got=$?
   x=""
   [ "$got" -eq 0 ] || x="$x code=$got"
-  [ "$(grep -cE '^\- \[x\]' "$d/harness/TODO.md")" -eq 3 ] || x="$x cases"
+  [ "$(grep -cE '^- \[x\]' "$d/harness/TODO.md")" -eq 3 ] || x="$x cases"
   [ "$(tr -d '[:space:]' < "$d/harness/status.txt")" = COMPLETE ] || x="$x status"
   [ "$(git -C "$d" log --oneline --first-parent | grep -c 'intègre \[T')" -eq 3 ] || x="$x merges"
   [ "$(wt_count "$d")" -eq 1 ] || x="$x worktrees-restants"
@@ -931,7 +931,7 @@ if [ "$FILTER" = "" ] || case "parallele" in *"$FILTER"*) true ;; *) false ;; es
   # n'ont pas de logs/parallel — la condition y est fausse chez eux).
   PAR_TEST_CMD='[ -d harness/logs/parallel ] && touch harness/logs/parallel/stop; bash run-tests.sh' \
     run_par "$d" 1 'commit-task complete'; got1=$?
-  n1="$(grep -cE '^\- \[x\]' "$d/harness/TODO.md")"
+  n1="$(grep -cE '^- \[x\]' "$d/harness/TODO.md")"
   PAR_TEST_CMD='[ -d harness/logs/parallel ] && touch harness/logs/parallel/stop; bash run-tests.sh' \
     run_par "$d" 1 'commit-task complete'; got2=$?
   run_par "$d" 1 'commit-task complete'; got3=$?
