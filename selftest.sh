@@ -1575,7 +1575,7 @@ if [ "$FILTER" = "" ] || case "export" in *"$FILTER"*) true ;; *) false ;; esac;
   kit="$ROOT/kit"
   ( cd "$HERE/.." && bash "$HERE/init.sh" --export "$kit" >"$ROOT/kit.out" 2>&1 )
   manque=""; fuite=""
-  for f in loop.sh digest.py egress-proxy.py init.sh lint.sh fake-agent.sh selftest.sh monitor-selftest.cjs \
+  for f in loop.sh digest.py report.py report-test.py egress-proxy.py init.sh lint.sh fake-agent.sh selftest.sh monitor-selftest.cjs \
            harness-monitor.html README.md MANUAL.md PORTAGE.md CHANGELOG.md SECURITY.md LICENSE VERSION; do
     [ -f "$kit/$f" ] || manque="$manque $f"
   done
@@ -1838,6 +1838,16 @@ if [ "$FILTER" = "" ] || case "polyglotte" in *"$FILTER"*) true ;; *) false ;; e
   else
     ko "polyglotte-mono-suite-est-AVEUGLE : code $got attendu 6, et aucune suite rouge attendue"
     tail -6 "$d2.out" 2>/dev/null | sed 's/^/      /'
+  fi
+fi
+
+# ── report.py : le bilan chiffré d'une campagne, sur des journaux écrits à la main
+if [ "$FILTER" = "" ] || case "report" in *"$FILTER"*) true ;; *) false ;; esac; then
+  if python3 -c '' >/dev/null 2>&1; then report_python=python3; else report_python=python; fi
+  if out="$("$report_python" "$HERE/report-test.py" 2>&1)"; then
+    ok "report (sessions, ouvrier parallèle, examens, flake, n/a)"
+  else
+    ko "report"; printf '%s\n' "$out"
   fi
 fi
 
