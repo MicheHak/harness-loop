@@ -793,7 +793,10 @@ if [ "$FILTER" = "" ] || case "regressions-2.5" in *"$FILTER"*) true ;; *) false
     sed -n '/^bounded_run()/,/^) 3</p' "$HERE/loop.sh" > "$ROOT/native.sh"
     sed -n '/^stop_bounded()/,/^agent_run()/p' "$HERE/loop.sh" | sed '$d' >> "$ROOT/native.sh"
     (
-      H="$ROOT/native"; mkdir -p "$H/logs"; STOP_TIMEOUT=2; TIMEOUT_CMD=(timeout)
+      # Le défaut du moteur (10 s), pas 2 : sous charge, un taskkill dure déjà 2 s, et
+      # couper à 2 s rendait « non confirmé » un arrêt réussi (#1). L'assertion ne
+      # change pas, et un arrêt qui aboutit ne coûte rien de plus.
+      H="$ROOT/native"; mkdir -p "$H/logs"; STOP_TIMEOUT=10; TIMEOUT_CMD=(timeout)
       . "$ROOT/native.sh"
       printf '%s\n' "require('fs').writeFileSync(process.argv[2], String(process.pid)); setTimeout(()=>{},30000)" > "$H/n.js"
       job() { bounded_run 60 node "$(cygpath -w "$H/n.js")" "$(cygpath -w "$H/pid")"; }
