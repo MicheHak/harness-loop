@@ -2945,6 +2945,19 @@ case "${1:-}" in
   *)       die "unknown option: $1 (--check | --reset | --rescue | --stop | --archive-done | --init)" ;;
 esac
 
+# Le crochet de fin du projet (prévenir un humain), joué par on_exit, donc par une session
+# qui tient le verrou. Le proxy de l'agent n'est jamais exporté ici ; la clé payée est retirée.
+on_exit_hook() {   # journal code phase motif — n'échoue jamais
+  local log="$1" rc
+  shift
+  { [ "${HARNESS_NO_ON_EXIT:-0}" != 1 ] && type project_on_exit >/dev/null 2>&1; } || return 0
+  ( unset PAID_API_KEY_VALUE; bounded_run "$PREFLIGHT_TIMEOUT" project_on_exit "$@" "$(campaign_name)" "${SESSION:-}" ) \
+    </dev/null >> "$log" 2>&1
+  rc=$?
+  [ "$rc" -eq 0 ] || say "⚠ project_on_exit failed or timed out (code $rc, limit ${PREFLIGHT_TIMEOUT}s) — ignored"
+  return 0
+}
+
 # Le verrou est pris AVANT le préflight : celui-ci découvre les tests, donc
 # compile (une bonne minute), et deux boucles lancées coup sur coup se
 # croiseraient pendant ce temps. Un préflight rouge sort par `die` → le trap
@@ -2978,6 +2991,7 @@ on_exit() {
     RUNTIME_PROVIDER="$PROVIDER"
   fi
   runtime_write
+  on_exit_hook "$H/logs/loop.log" "$rc" "$RUNTIME_PHASE" "$RUNTIME_REASON"
   if [ -n "${HEARTBEAT_PID:-}" ]; then
     stop_agent_tree "$HEARTBEAT_PID" KILL
     wait "$HEARTBEAT_PID" 2>/dev/null || true
