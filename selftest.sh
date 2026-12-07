@@ -2241,6 +2241,62 @@ fi
 
 [ ! -f "$HERE/regression-tests.sh" ] || . "$HERE/regression-tests.sh"
 
+# ── Le journal structuré ── logs/events.jsonl doit se relire SANS le moteur :
+# chaque ligne est du JSON, porte les champs communs, la session est bornée par
+# session_start et session_end, et un nom piégé (guillemet, antislash,
+# tabulation) fait l'aller-retour. `08` reste une chaîne : un nombre JSON n'a
+# pas de zéro de tête.
+if [ "$FILTER" = "" ] || case "evenements-jsonl" in *"$FILTER"*) true ;; *) false ;; esac; then
+  echo "── Le journal structuré (logs/events.jsonl) ──"
+  events_py=python3; python3 -c '' 2>/dev/null || events_py=python
+  if ! "$events_py" -c '' 2>/dev/null; then
+    SKIP=$((SKIP+1)); printf '  · python absent — events.jsonl non relu\n'
+  else
+    d="$(setup "evenements-jsonl")"
+    # T1 porte un tag [model:…], T2 aucun : le modèle du tour doit figurer sur chaque tentative.
+    ( cd "$d" && sed 's/\[T1\]\*\*/[T1]** [model:fake-small]/' harness/TODO.md > todo.tmp && mv todo.tmp harness/TODO.md \
+        && git commit -qam "banc : modèle par tâche" >/dev/null 2>&1 )
+    ( cd "$d" && env FAKE_SCENARIOS="commit-test complete" FAKE_AUDIT_SCENARIOS="audit-clean audit-clean" \
+        AGENT_BIN=./harness/fake-agent.sh AUDIT=1 MAX_TURNS=3 RETRY_WAIT=0 API_RETRY_WAIT=1 TURN_TIMEOUT=120 \
+        PROJECT_NAME="$(printf 'bench "quoted" a\\b\tend')" bash ./harness/loop.sh > "$d.out" 2>&1 ); got=$?
+    ( H="$d/unit"; SESSION=x; mkdir -p "$H/logs"; eval "$(sed -n '/^event()/,/^}/p' "$HERE/loop.sh")"
+      event unit leading_zero=08 decimal=1.50 control="$(printf 'a\001b')" )
+    x="$("$events_py" - "$d/harness/logs/events.jsonl" "$d/unit/logs/events.jsonl" <<'PY'
+import json, re, sys
+errors, events = [], []
+for n, line in enumerate(open(sys.argv[1], encoding="utf-8"), 1):
+    try:
+        e = json.loads(line)
+    except ValueError:
+        errors.append("json-invalide-ligne-%d" % n); continue
+    if e.get("v") != 1 or not isinstance(e.get("session"), str) or not isinstance(e.get("turn"), int) \
+       or not isinstance(e.get("kind"), str) or not re.match(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d{4}$", e.get("ts", "")):
+        errors.append("champs-communs-ligne-%d" % n)
+    events.append(e)
+kinds = [e.get("kind") for e in events]
+for k in ("session_start", "attempt", "verify", "review_call", "review", "session_end"):
+    if k not in kinds: errors.append("absent-" + k)
+if kinds[:1] != ["session_start"] or kinds[-1:] != ["session_end"] or len({e.get("session") for e in events}) != 1:
+    errors.append("session-non-bornee")
+if events and events[0].get("project") != 'bench "quoted" a\\b\tend': errors.append("echappement")
+if events and (events[-1].get("exit_code") != 0 or events[-1].get("phase") != "completed"): errors.append("fin-inexacte")
+a = [e for e in events if e.get("kind") == "attempt"]
+if not a or a[0].get("task") != "T1" or not isinstance(a[0].get("total_tokens"), int) or not a[0].get("cli_session"):
+    errors.append("tentative-incomplete")
+if [(e.get("task"), e.get("model")) for e in a] != [("T1", "fake-small"), ("T2", "default")]: errors.append("modele-du-tour")
+if any(e.get("model") != "default" for e in events if e.get("kind") == "review_call"): errors.append("modele-examinateur")
+if not any(e.get("kind") == "review" and e.get("verdict") == "clean" for e in events): errors.append("verdict-examen")
+u = json.loads(open(sys.argv[2], encoding="utf-8").read())
+if u.get("leading_zero") != "08" or u.get("decimal") != 1.5 or u.get("control") != "ab": errors.append("valeurs-unitaires")
+sys.stdout.write(" ".join(errors))
+PY
+)"
+    [ "$got" -eq 0 ] || x="$x code=$got"
+    [ -z "$x" ] && ok "evenements-jsonl (JSON valide, champs communs, session bornée, modèle par tour, échappement)" \
+                || { ko "evenements-jsonl :$x"; tail -4 "$d.out" 2>/dev/null | sed 's/^/      /'; }
+  fi
+fi
+
 # ── Le tableau de bord ── il lit cinq formats produits par le moteur : c'est un
 # contrat, et quand le moteur change une phrase le front devient muet SANS
 # erreur. `monitor-selftest.cjs` éprouve cette logique sans navigateur.

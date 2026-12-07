@@ -1007,6 +1007,7 @@ stop_checkpoint() {   # $1 = identifiant de la tâche en cours, s'il est connu
   # en aval ne peut s'appuyer sur « une ligne par tentative ». Vécu.
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "T${turn:-0}" "ARRET" "—" "rc=130" \
     "stop=avant-verification${id:+ task=$id} sha=${sha:-—} campaign_session=$SESSION" >> "$H/logs/turns.tsv"
+  event stop task="$id" rc=130 reason=before_verification sha="$sha"
   say "⚠ stop requested by --stop — the loop stops without verifying this turn (\"./$H/loop.sh --rescue\" saves any work it did)"
   # La dette INVISIBLE : si l'agent a coché sa case avant l'arrêt, la tâche
   # traverse les sessions comme si elle avait été vérifiée ET examinée, alors
@@ -1099,6 +1100,45 @@ say() {
   echo "$*"
   [ -d "$H/logs" ] && printf '%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$H/logs/loop.log"
   return 0   # sans ça, un `say` en fin de fonction rendrait le code du test ci-dessus
+}
+# `logs/events.jsonl` : une ligne JSON par événement, écrite à côté de chaque
+# ligne de turns.tsv / audit.tsv (qui restent pour le monitor) ; schéma dans
+# MANUAL.md. Valeur vide omise, sauf les champs communs ; nombre JSON seulement
+# sur motif strict (`08` reste une chaîne). `result=` déplie les paires
+# HARNESS_RESULT de digest.py. Sans python, et jamais d'échec, comme `say`.
+event() {   # $1 = kind, then key=value…
+  [ -d "$H/logs" ] || return 0
+  local kind="$1"; shift
+  awk '
+    function str(s,   out, i, c) {
+      out = ""
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (c == "\\" || c == "\"") out = out "\\" c
+        else if (c == "\n") out = out "\\n"
+        else if (c == "\r") out = out "\\r"
+        else if (c == "\t") out = out "\\t"
+        else if (!index(ctrl, c)) out = out c
+      }
+      return "\"" out "\""
+    }
+    function add(pair, keep,   p, v) {
+      p = index(pair, "="); v = substr(pair, p + 1)
+      if (p < 2 || (v == "" && !keep)) return
+      line = line "," str(substr(pair, 1, p - 1)) ":" (v ~ /^-?(0|[1-9][0-9]*)(\.[0-9]+)?$/ ? v : str(v))
+    }
+    BEGIN {
+      for (i = 1; i < 32; i++) ctrl = ctrl sprintf("%c", i)
+      line = "{\"v\":1"
+      for (i = 1; i < ARGC; i++) {
+        if (ARGV[i] !~ /^result=/) { add(ARGV[i], i <= 4); continue }
+        n = split(substr(ARGV[i], 8), r, " ")
+        for (j = 1; j <= n; j++) { sub(/^session=/, "cli_session=", r[j]); add(r[j], 0) }
+      }
+      print line "}"
+    }' ts="$(date '+%Y-%m-%dT%H:%M:%S%z')" session="${SESSION:-}" turn="${turn:-0}" kind="$kind" "$@" \
+    >> "$H/logs/events.jsonl" 2>/dev/null
+  return 0
 }
 # État durable pour le monitor. Le fichier décrit le dernier état connu ; le
 # heartbeat, séparé, prouve que le processus qui l'a écrit vit encore. Écriture
@@ -1299,6 +1339,7 @@ verify_suite() {   # $1 = contexte (tour N, sauvetage, complete)
         say "⚠ FLAKE: suite red on run $((i-1)), green on run $i ($1) — keep an eye on the health of the test suite"
         [ -d "$H/logs" ] && printf '%s\tT%s\tFLAKE\tred on run %s, green on run %s (%s)\n' \
           "$(date '+%Y-%m-%d %H:%M:%S')" "${turn:-0}" "$((i-1))" "$i" "$1" >> "$H/logs/turns.tsv"
+        event flake task="${task_id:-}" red_run="$((i-1))" green_run="$i" context="$1"
       fi
       break
     fi
@@ -1311,6 +1352,8 @@ verify_suite() {   # $1 = contexte (tour N, sauvetage, complete)
   VERIFY_DUR="$t0 s"; [ "$i" -gt 1 ] && VERIFY_DUR="$VERIFY_DUR, $t_all s in $i runs"
   [ -d "$H/logs" ] && printf '%s\tT%s\tVERIFY\tduree=%ss verdict=%s runs=%s contexte=%s\n' \
     "$(date '+%Y-%m-%d %H:%M:%S')" "${turn:-0}" "$t_all" "$verdict" "$i" "$(printf '%s' "$1" | tr ' ' '-')" >> "$H/logs/turns.tsv"
+  local verdict_en="${verdict/vert/green}"   # le journal structuré parle anglais
+  event verify task="${task_id:-}" duration_s="$t_all" verdict="${verdict_en/rouge/red}" runs="$i" context="$1"
   [ "$verdict" = rouge ] || return 0
   say "   test suite output (run $i red in $t0 s, no re-run left): $VERIFY_LOG"
   return 1
@@ -1551,6 +1594,7 @@ commit_verified_turn() {
 note_sans_test() {
   say "⚠ turn committed WITHOUT a new test ($TESTS unchanged) — to review: $(git log -1 --oneline)"
   printf '%s\tT%s\tSANS-TEST\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "$(git log -1 --oneline)" >> "$H/logs/turns.tsv"
+  event no_test task="${task_id:-}" tests="$TESTS" commit="$(git log -1 --oneline)"
 }
 
 commit_instruction() {
@@ -1939,6 +1983,7 @@ run_audit_one() { # sha fournisseur binaire suffixe
   # additionne turns.tsv, taisait le coût et les jetons des examens (#34).
   printf '%s\tT%s\tREVIEW\tmodel=%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" \
     "${review_model:-default}" "${res:-—}" >> "$H/logs/turns.tsv"
+  event review_call task="${audit_task:-}" reviewer="$review_provider" model="${review_model:-default}" rc="$rc" result="$res"
   runtime_write
 
   if [ "$(head_sha)" != "$review_head" ] || \
@@ -2111,6 +2156,7 @@ audit_conclude() {
     say "⚠ review unavailable for this turn ($audit_cost \$, $audit_s s) — not blocking, the campaign goes on"
     printf '%s\tT%s\t%s\texamen=—\tretouches=—\tverdict=indisponible\treviewers=%s\tcost_usd=%s\n' \
       "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "${audit_task:-?}" "$audit_reviewers" "$audit_cost" >> "$H/logs/audit.tsv"
+    event review task="${audit_task:-}" verdict=unavailable reviewers="$audit_reviewers" cost_usd="$audit_cost" duration_s="$audit_s"
     if [ "$audit_pending" -eq 1 ]; then
       say "⚠ fix rounds for ${audit_task:-the task} INTERRUPTED for lack of a verdict — fixes $audit_hist, to review by hand"
       audit_flush "review unavailable after the fix" || die "commit of the review debt refused; report kept" 15
@@ -2129,6 +2175,8 @@ audit_conclude() {
     printf '%s\tT%s\tAUDIT\ttask=%s examen=%s/%s retouches=%s verdict=%s reviewers=%s duree=%ss\n' \
       "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "${audit_task:-?}" "$audit_round" \
       "$AUDIT_MAX_ROUNDS" "$audit_n" "$audit_state" "$audit_reviewers" "$audit_s" >> "$H/logs/turns.tsv"
+    event review task="${audit_task:-}" round="$audit_round" max_rounds="$AUDIT_MAX_ROUNDS" fixes="$audit_n" \
+      verdict="${audit_state/retouches/fixes}" reviewers="$audit_reviewers" cost_usd="$audit_cost" duration_s="$audit_s"
     if [ "$audit_state" = clean ]; then
       say "✔ REVIEW of ${audit_task:-the task}: CLEAN — $audit_round review(s), fixes $audit_hist · $audit_cost \$ · $audit_s s"
       audit_pending=0; audit_round=0; audit_hist=""; audit_complete_refused=0
@@ -2978,6 +3026,9 @@ on_exit() {
     RUNTIME_PROVIDER="$PROVIDER"
   fi
   runtime_write
+  event session_end exit_code="$rc" phase="$RUNTIME_PHASE" reason="$RUNTIME_REASON" cost_usd="${SPENT_RAW:-0}" \
+    tokens="${TOKENS:-0}" unpriced_calls="${COST_UNPRICED:-0}" unmeasured_calls="${TOKENS_UNMEASURED:-0}" \
+    reviews="${REVIEWS_RUN:-0}" reviews_unavailable="${REVIEWS_UNAVAILABLE:-0}"
   if [ -n "${HEARTBEAT_PID:-}" ]; then
     stop_agent_tree "$HEARTBEAT_PID" KILL
     wait "$HEARTBEAT_PID" 2>/dev/null || true
@@ -3044,6 +3095,11 @@ printf '\n═══ session %s · %s · %s ═══\n' "$SESSION" "$PROJECT_NAM
 
 preflight
 egress_start
+# Avant le sauvetage de démarrage : sa vérification est déjà un événement de la session.
+event session_start engine="$(harness_version)" project="$PROJECT_NAME" branch="$BRANCH0" provider="$PROVIDER" \
+  model="${MODEL:-}" audit="$AUDIT" collab_mode="$COLLAB_MODE" reviewer="$REVIEW_PROVIDER_RESOLVED" \
+  review_model="$(review_model_for "$REVIEW_PROVIDER_RESOLVED")" max_turns="$MAX_TURNS" max_cost="$MAX_COST" \
+  max_tokens="$MAX_TOKENS" max_wall_minutes="$MAX_WALL_MINUTES"
 
 # Un arbre sale AU DÉMARRAGE = la session précédente a été coupée. On tranche
 # avant de lancer le moindre agent, sinon le travail orphelin part dans le
@@ -3325,6 +3381,7 @@ CONT
     # (monitor, digest) parsent des paires `\w+=\S+` — aucun format ne casse.
     printf '%s\t%s\t%s\t%ss\t%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "T$turn" "essai$attempt" \
         "$elapsed" "rc=$rc" "${res:-—}${task_id:+ task=$task_id} campaign_session=$SESSION" >> "$H/logs/turns.tsv"
+    event attempt task="${task_id:-}" model="${TURN_MODEL:-default}" attempt="$attempt" rc="$rc" duration_s="$elapsed" result="$res"
 
     # Facture cumulée : le seul garde-fou qui protège d'une nuit à 300 $.
     account_cost "$res" "execution"
@@ -3407,6 +3464,7 @@ CONT
       # heures d'attente se lit comme un tour long inexpliqué.
       printf '%s\tT%s\tQUOTA\twaiting %ss (%s/%s)\n' "$(date '+%Y-%m-%d %H:%M:%S')" \
           "$turn" "$QUOTA_RETRY_WAIT" "$quota_waits" "$QUOTA_RETRY_MAX" >> "$H/logs/turns.tsv"
+      event quota task="${task_id:-}" wait_s="$QUOTA_RETRY_WAIT" waits="$quota_waits" max_waits="$QUOTA_RETRY_MAX"
       runtime_set waiting_quota execution "quota, waiting ${QUOTA_RETRY_WAIT}s"
       control_sleep "$QUOTA_RETRY_WAIT"
       continue
@@ -3541,6 +3599,7 @@ CONT
               tests_allow_left=$((tests_allow_left - drop))
               say "ℹ DECLARED drop of the test count: $TESTS → $n (−$drop; [tests:-…] of $task_id, −$tests_allow_left still allowed) — the review will judge"
               printf '%s\tT%s\tTESTS-DROP\ttask=%s %s→%s declared\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "$task_id" "$TESTS" "$n" >> "$H/logs/turns.tsv"
+              event tests_drop task="$task_id" tests_before="$TESTS" tests_after="$n"
             else
               # Le commit est peut-être déjà dans l'historique : son examen est
               # DÛ, et la relance le rejouera avant le premier tour — sinon la

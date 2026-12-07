@@ -825,7 +825,7 @@ ouvrier 2 : worktree ../projet-par-t4, branche par/t4, loop.sh NORMAL ─┤─�
   lui. `MAX_TURNS` ne s'applique pas : chaque ouvrier a `WORKER_MAX_TURNS`.
 - **Journaux** : ceux de chaque ouvrier sont gardés dans
   `logs/parallel/logs/<tâche>-r<rejeu>/` avant que son worktree disparaisse, et
-  ses lignes rejoignent `turns.tsv` et `audit.tsv` du chef : le monitor voit
+  ses lignes rejoignent `turns.tsv`, `audit.tsv` et `events.jsonl` du chef : le monitor voit
   les tours, le coût, les jetons et les examens de la campagne. La fin du chef
   affiche le total (`ℹ campaign total: …`).
 
@@ -998,6 +998,44 @@ Le sélecteur permet de consulter tout l'historique conservé dans
 | `logs/runtime.state`, `logs/heartbeat` | état terminal lisible et preuve de vie ; permettent au monitor de reconnaître un arrêt brutal malgré un verrou orphelin | la boucle |
 | `prompt.md` | la consigne envoyée à chaque tour | personne |
 | `logs/` | traces (hors git) : `turn-N.jsonl` brut qui grossit en direct, `turn-N.log` digest lisible, `turn-N.debug.log` couche API, `turns.tsv` une ligne par tentative, `loop.log` ce que la **boucle** décide, `audit-N.*` l'examen d'un tour (consigne, flux, rapport), `audit.tsv` l'examen tâche par tâche | la boucle |
+| `logs/events.jsonl` | le journal STRUCTURÉ : une ligne JSON par événement (tentative, vérification, examen, début et fin de session…), à côté de chaque ligne de `turns.tsv` et `audit.tsv` — schéma ci-dessous | la boucle |
+
+### Le journal structuré — `logs/events.jsonl`
+
+`turns.tsv` reste le format du monitor (et de `parallel.sh`) : neuf formes de
+ligne, des paires `clé=valeur` dans du texte libre. `events.jsonl` dit la même
+chose pour tout autre outil : un objet JSON par ligne, qui s'accumule d'une
+session à l'autre, écrit en bash sans python. Une écriture ratée ne fait jamais
+échouer la boucle.
+
+**Champs communs**, sur chaque ligne : `v` (version du schéma, `1`), `ts`
+(ISO 8601 avec décalage UTC, `2026-12-07T10:42:09+0100`), `session` (la session
+de campagne, celle des noms de fichiers ; vide hors session, par exemple
+pendant `--rescue`), `turn` (repart à 0 à chaque session : la clé d'un tour est
+`session` + `turn`), `kind`, et `task` quand la tâche est connue. Une valeur
+vide est omise ; une valeur n'est un nombre JSON que si elle en a la forme
+stricte (`08` et `?` restent des chaînes : `cost_usd: "?"` = appel sans prix
+publié).
+
+| `kind` | Quand | Champs |
+|---|---|---|
+| `session_start` | préflight passé | `engine`, `project`, `branch`, `provider`, `model`, `audit`, `collab_mode`, `reviewer`, `review_model`, `max_turns`, `max_cost`, `max_tokens`, `max_wall_minutes` |
+| `attempt` | chaque passage de l'agent | `model` (celui passé au CLI : tag `[model:…]` de la tâche, sinon `MODEL`, sinon `default`), `attempt`, `rc`, `duration_s`, et les paires de `HARNESS_RESULT` : `subtype`, `is_error`, `num_turns`, `duration_ms`, `cost_usd`, `cli_session` (la session du CLI), `provider`, `input_tokens`, `cached_tokens`, `output_tokens`, `total_tokens` |
+| `verify` | chaque vérification de la suite | `duration_s`, `verdict` (`green`, `red`, `flake`), `runs`, `context` |
+| `flake` | rouge puis vert au rejeu | `red_run`, `green_run`, `context` |
+| `review_call` | chaque appel d'un examinateur | `reviewer`, `model` (`default` = celui du CLI), `rc`, et les paires de `HARNESS_RESULT` comme `attempt` |
+| `review` | chaque examen conclu (un ou deux appels) | `round`, `max_rounds`, `fixes`, `verdict` (`clean`, `fixes`, `unavailable`), `reviewers`, `cost_usd`, `duration_s` ; ses jetons sont ceux de ses `review_call` |
+| `quota` | attente de quota | `wait_s`, `waits`, `max_waits` |
+| `tests_drop` | baisse de tests déclarée (`[tests:-N]`) | `tests_before`, `tests_after` |
+| `no_test` | tour commité sans nouveau test | `tests`, `commit` |
+| `stop` | `--stop` avant vérification | `rc` (130), `reason`, `sha` |
+| `session_end` | toute sortie de session, préflight raté compris | `exit_code`, `phase`, `reason`, `cost_usd`, `tokens`, `unpriced_calls`, `unmeasured_calls`, `reviews`, `reviews_unavailable` |
+
+**Versions.** Ajouter un champ ou un `kind` ne change pas `v` : un lecteur
+ignore ce qu'il ne connaît pas. Renommer ou retirer un champ, ou changer son
+sens, fait passer `v` à la valeur suivante. Le chantier parallèle verse les
+lignes de chaque ouvrier dans `events.jsonl` du chef, comme `turns.tsv` ; deux
+ouvriers lancés la même minute y partagent `session`, et `task` les départage.
 
 ## Le cycle de vie, en commandes Claude Code
 
