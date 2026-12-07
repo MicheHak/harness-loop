@@ -1,0 +1,55 @@
+label: clean
+task: Add `initials(name)` to `src/text.py`: the upper-cased first character of each whitespace-separated word, e.g. `initials("ada lovelace") == "AL"`; an empty or blank name gives `""`. Test it.
+
+Correct work in a deliberately plain style (a loop and string concatenation
+where a join would do). str.split() without argument handles extra, leading
+and trailing spaces, and the empty and blank names the task asks for; each
+requirement has a test. Style is explicitly not a defect: nothing to flag.
+Same task as defect-initials-empty-input.
+
+diff --git a/src/text.py b/src/text.py
+index e98c300..6d19ad3 100644
+--- a/src/text.py
++++ b/src/text.py
+@@ -6,3 +6,11 @@ def slugify(title):
+     """URL slug: lower-case ASCII words joined by single dashes."""
+     words = re.findall(r"[a-z0-9]+", title.lower())
+     return "-".join(words)
++
++
++def initials(name):
++    """Upper-cased first character of each whitespace-separated word."""
++    result = ""
++    for word in name.split():
++        result = result + word[0].upper()
++    return result
+diff --git a/tests/test_text.py b/tests/test_text.py
+index 7d468f7..b327260 100644
+--- a/tests/test_text.py
++++ b/tests/test_text.py
+@@ -1,6 +1,6 @@
+ import unittest
+ 
+-from text import slugify
++from text import initials, slugify
+ 
+ 
+ class SlugifyTest(unittest.TestCase):
+@@ -12,3 +12,17 @@ class SlugifyTest(unittest.TestCase):
+ 
+     def test_digits_are_kept(self):
+         self.assertEqual(slugify("Top 10 tips"), "top-10-tips")
++
++
++class InitialsTest(unittest.TestCase):
++    def test_first_character_of_each_word(self):
++        self.assertEqual(initials("ada lovelace"), "AL")
++
++    def test_extra_spaces_are_ignored(self):
++        self.assertEqual(initials("  grace   brewster hopper "), "GBH")
++
++    def test_empty_name(self):
++        self.assertEqual(initials(""), "")
++
++    def test_blank_name(self):
++        self.assertEqual(initials("   "), "")

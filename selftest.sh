@@ -1959,6 +1959,28 @@ if [ "$FILTER" = "" ] || case "gabarit-consigne" in *"$FILTER"*) true ;; *) fals
   fi
 fi
 
+# ── L'éval de l'examinateur ── evals/review/run.sh passe par le VRAI chemin de
+# l'examen dû. À blanc, le faux agent rend le verdict de l'étiquette : rien n'est
+# mesuré, mais un changement de loop.sh qui casse ce chemin rougit ici et non le
+# jour où l'éval facture. Un kit exporté n'embarque pas evals/ : cas sauté.
+if [ "$FILTER" = "" ] || case "review-eval" in *"$FILTER"*) true ;; *) false ;; esac; then
+  echo "── Reviewer eval (evals/review, dry run) ──"
+  if [ ! -f "$HERE/evals/review/run.sh" ]; then
+    SKIP=$((SKIP+1)); printf '  · evals/review absent (exported kit)\n'
+  else
+    eval_out="$ROOT/review-eval.out"
+    EVAL_RESULTS_DIR="$ROOT/review-eval-results" bash "$HERE/evals/review/run.sh" --dry-run initials > "$eval_out" 2>&1; got=$?
+    # Un état .fake-turn = un tour d'agent lancé : en vrai, il serait facturé.
+    if [ "$got" -eq 0 ] && grep -q 'recall (defects flagged): *1/1' "$eval_out" \
+       && grep -q 'false alarms (clean flagged): *0/1' "$eval_out" \
+       && [ -z "$(ls "$ROOT"/review-eval-results/*/*/logs/.fake-turn 2>/dev/null)" ]; then
+      ok "review-eval-dry-run (one clean and one defect case: one review each, verdict read back, no agent turn)"
+    else
+      ko "review-eval-dry-run : code $got"; tail -8 "$eval_out" | sed 's/^/      /'
+    fi
+  fi
+fi
+
 # ── Les capacités du projet ── réseau (ALLOWED_HOSTS), Docker (DOCKER_MODE),
 # appels facturés (PAID_API_*), suite qui grandit avec le plan (TEST_CMD_FROM),
 # blocage déclaré (BLOCKERS_SECTION). Toutes coupées par défaut : le premier cas
