@@ -211,7 +211,7 @@ running_ids() { local p id; for p in "$PDIR"/tasks/*; do
 running_count() { running_ids | grep -c . || true; }
 
 # Les journaux d'un ouvrier survivent à son worktree, et ses lignes rejoignent
-# turns.tsv et audit.tsv du chef : l'intégration les effaçait, et le monitor ne
+# turns.tsv, audit.tsv et events.jsonl du chef : l'intégration les effaçait, et le monitor ne
 # voyait de la campagne ni tour, ni coût, ni examen (#29). Une fois par chantier :
 # la clé porte le rang du rejeu, et un dossier déjà gardé ne se recopie pas
 # (chef interrompu entre la copie et le ménage).
@@ -222,7 +222,7 @@ keep_worker_logs() {   # $1 = id, $2 = worktree
   [ -d "$dst" ] && return 0
   mkdir -p "$PDIR/logs" && cp -R "$2/$H/logs" "$dst" 2>/dev/null \
     || { say "⚠ [$1]: worker logs not kept ($2/$H/logs)"; return 0; }
-  for f in turns.tsv audit.tsv; do
+  for f in turns.tsv audit.tsv events.jsonl; do
     [ -f "$dst/$f" ] && cat "$dst/$f" >> "$H/logs/$f"
   done
   # Les tours non examinés d'un travail INTÉGRÉ deviennent ceux du chef, que sa

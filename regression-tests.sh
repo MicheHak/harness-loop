@@ -936,6 +936,7 @@ if [ "$FILTER" = "" ] || case "parallele" in *"$FILTER"*) true ;; *) false ;; es
   # Les journaux des ouvriers survivent, et la campagne a son total (#29).
   [ -f "$d/harness/logs/parallel/logs/T1-r0/loop.log" ] || x="$x journaux-perdus"
   [ "$(grep -c 'task=T[123] ' "$d/harness/logs/turns.tsv" 2>/dev/null)" -ge 3 ] || x="$x tours-absents-du-chef"
+  [ "$(grep -c '"kind":"attempt","task":"T[123]"' "$d/harness/logs/events.jsonl" 2>/dev/null)" -ge 3 ] || x="$x evenements-absents-du-chef"
   grep -q 'campaign total: [1-9][0-9]* turn(s) by the workers' "$d.par.out" || x="$x total-absent"
   git -C "$d" log --first-parent --format=%s | grep 'integrate \[T' | grep >/dev/null -e 'campaign status' && x="$x sujet-statut"
   [ -z "$x" ] && ok "par-lot-vert (3 ouvriers, 3 merges vérifiés, COMPLETE, ménage fait)" \
