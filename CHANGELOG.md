@@ -4,6 +4,13 @@ All notable changes to the engine. Versions follow [semver](https://semver.org/)
 `VERSION` is bumped whenever the engine's behaviour changes, so a project that
 installed the harness months ago can tell which engine it runs.
 
+## 2.9.1 — export next steps
+
+### Fixed
+- `init.sh --export` printed its next-step commands with the name of the
+  **source** folder (`./harness-loop/lint.sh …`). An update now names the
+  installation it just updated, and a new kit names `harness/`, as the docs do (#15).
+
 ## 2.9.0 — English messages
 
 ### Changed

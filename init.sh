@@ -149,7 +149,7 @@ ENGINE_DIRS="templates ci assets"
 CAMPAIGN_FILES="SPEC.md TODO.md PROGRESS.md DECISIONS.md BUGS.md CLAUDE.md prompt.md project.sh status.txt LESSONS.md .project-id"
 
 do_export() {   # $1 = dossier de destination
-  local dest="$1" mode f d ver sha copied="" left="" n=0
+  local dest="$1" mode f d ver sha copied="" left="" n=0 host_dir
   [ -n "$dest" ] || die "--export expects a folder: ./$H/init.sh --export ../harness-kit"
   # Un chemin RELATIF se résout depuis le dossier où la commande a été tapée —
   # pas depuis la racine du dépôt, où le `cd` du démarrage nous a menés.
@@ -225,10 +225,11 @@ do_export() {   # $1 = dossier de destination
     note "· NO campaign: $CAMPAIGN_FILES"
     note "  and logs/ are never exported — init.sh creates them, in the host."
     echo
+    # `harness`, le nom des docs — pas `$H`, le dossier de la SOURCE (#15).
     echo "▶ Next, in the host project:"
-    echo "     mkdir -p <project>/$H && cp -r \"$dest\"/. <project>/$H/"
-    echo "     cd <project> && ./$H/init.sh --name \"<campaign name>\""
-    echo "   Then work through $H/PORTAGE.md — it is written to be handed as is to an agent."
+    echo "     mkdir -p <project>/harness && cp -r \"$dest\"/. <project>/harness/"
+    echo "     cd <project> && ./harness/init.sh --name \"<campaign name>\""
+    echo "   Then work through harness/PORTAGE.md — it is written to be handed as is to an agent."
   else
     echo "▶ UPDATE of an existing installation — engine v$ver"
     echo "   → $dest"
@@ -241,8 +242,10 @@ do_export() {   # $1 = dossier de destination
     note "  This is the update path for a project already set up: a"
     note "  fresh copy-paste of the folder would have overwritten project.sh and the campaign."
     echo
+    # Le dossier de l'installation mise à jour, pas celui de la source (#15).
+    host_dir="$(basename "$dest")"
     echo "▶ Next, from the host project:"
-    echo "     ./$H/lint.sh && ./$H/selftest.sh && ./$H/loop.sh --check"
+    echo "     ./$host_dir/lint.sh && ./$host_dir/selftest.sh && ./$host_dir/loop.sh --check"
   fi
 }
 
