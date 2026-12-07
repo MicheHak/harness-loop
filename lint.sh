@@ -63,7 +63,7 @@ scan() {   # $@ = arguments de grep ; rend les lignes trouvées, échoue si grep
 # dépôt qu'on a sous les yeux. Elles ne sont PAS dans sh_files() : les
 # contrôles de portabilité ne portent que sur les `.sh`.
 STRICT="loop.sh digest.py egress-proxy.py parallel.sh"
-MULTI="init.sh selftest.sh fake-agent.sh lint.sh monitor-selftest.cjs harness-monitor.html README.md MANUAL.md PORTAGE.md"
+MULTI="init.sh selftest.sh fake-agent.sh lint.sh monitor-selftest.cjs harness-monitor.html README.md MANUAL.md PORTAGE.md evals/review/run.sh"
 
 exists() { [ -f "$H/$1" ]; }
 strict_files() { local f; for f in $STRICT; do exists "$f" && echo "$H/$f"; done

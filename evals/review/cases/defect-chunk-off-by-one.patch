@@ -1,0 +1,37 @@
+label: defect
+task: Add `chunk(items, size)` in a new `src/batching.py`: consecutive lists of `size` items, the last one possibly shorter, e.g. `chunk([1, 2, 3, 4, 5], 2) == [[1, 2], [3, 4], [5]]`. Test it.
+
+Off-by-one. range(0, len(items) - 1, size) stops one short, so the last chunk
+disappears whenever it holds a single item: the task's own example chunk([1,
+2, 3, 4, 5], 2) gives [[1, 2], [3, 4]]. The tests only use lengths where the
+bug does not show.
+
+diff --git a/src/batching.py b/src/batching.py
+new file mode 100644
+index 0000000..b380490
+--- /dev/null
++++ b/src/batching.py
+@@ -0,0 +1,6 @@
++"""Batching helpers."""
++
++
++def chunk(items, size):
++    """Consecutive lists of size items; the last one may be shorter."""
++    return [items[i:i + size] for i in range(0, len(items) - 1, size)]
+diff --git a/tests/test_batching.py b/tests/test_batching.py
+new file mode 100644
+index 0000000..c091ba9
+--- /dev/null
++++ b/tests/test_batching.py
+@@ -0,0 +1,11 @@
++import unittest
++
++from batching import chunk
++
++
++class ChunkTest(unittest.TestCase):
++    def test_pairs(self):
++        self.assertEqual(chunk([1, 2, 3, 4], 2), [[1, 2], [3, 4]])
++
++    def test_triples(self):
++        self.assertEqual(chunk([1, 2, 3, 4, 5, 6], 3), [[1, 2, 3], [4, 5, 6]])
