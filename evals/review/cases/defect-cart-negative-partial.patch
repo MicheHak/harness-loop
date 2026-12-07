@@ -1,0 +1,37 @@
+label: defect
+task: `total_cents()` in `src/cart.py` must raise `ValueError` for a negative quantity or a negative unit price, with a test for each.
+
+Task partly done. A negative quantity raises ValueError and is tested; a
+negative unit price, the other half of the task, is neither handled
+(total_cents([(-5, 1)]) gives -5) nor tested.
+
+diff --git a/src/cart.py b/src/cart.py
+index 3a05822..89b4d17 100644
+--- a/src/cart.py
++++ b/src/cart.py
+@@ -3,7 +3,12 @@
+ 
+ def total_cents(items):
+     """Total of (unit_price_cents, quantity) pairs."""
+-    return sum(price * quantity for price, quantity in items)
++    total = 0
++    for price, quantity in items:
++        if quantity < 0:
++            raise ValueError("negative quantity: %r" % quantity)
++        total += price * quantity
++    return total
+ 
+ 
+ def legacy_total(prices):
+diff --git a/tests/test_cart.py b/tests/test_cart.py
+index a1358de..2a218a8 100644
+--- a/tests/test_cart.py
++++ b/tests/test_cart.py
+@@ -9,3 +9,7 @@ class TotalTest(unittest.TestCase):
+ 
+     def test_empty_cart_is_zero(self):
+         self.assertEqual(total_cents([]), 0)
++
++    def test_negative_quantity_is_refused(self):
++        with self.assertRaises(ValueError):
++            total_cents([(250, -1)])

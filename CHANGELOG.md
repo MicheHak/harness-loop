@@ -4,6 +4,65 @@ All notable changes to the engine. Versions follow [semver](https://semver.org/)
 `VERSION` is bumped whenever the engine's behaviour changes, so a project that
 installed the harness months ago can tell which engine it runs.
 
+## 2.12.0 — reviews that must happen, a hidden acceptance suite, structured events, exit alerts, metrics and reviewer evals
+
+### Changed
+- **Exit 0 now also means every turn was reviewed** (when `AUDIT=1`). An
+  unavailable review still does not stop the turn, but it is recorded in
+  `logs/review-missing` (task, turn, session, commit), across sessions. While
+  that file is non-empty, both ways to finish — `COMPLETE` in the loop and an
+  already-complete campaign on restart — exit **22** instead of 0, naming the
+  unreviewed tasks; a human reviews them and deletes the file (#28: three
+  campaigns had ended in 0 without a single review). Supervisors that treated
+  any non-zero code as a failure will see 22 where they used to see 0.
+- `REVIEW_UNAVAILABLE_MAX` (default 3, `0` = never): that many unavailable
+  reviews in a row stop the campaign with exit **22**, after the turn and any
+  review debt are committed — the reviewer is down, and every later turn would
+  go unreviewed. A budget stop (10, 13) takes precedence.
+
+### Added
+- `ACCEPTANCE_CMD` (empty = off): a hidden acceptance suite, run by the loop
+  only at `COMPLETE`, after the suite is verified green, with the same
+  machinery (timeout, end attestation, re-runs). Red ⇒ exit **23**, work kept,
+  nothing sent back to the agent. Never in the agent's or the reviewer's
+  instruction, removed from their environment, never printed by the
+  preflight. Hidden from the instructions, not a barrier: for real secrecy,
+  keep the tests outside the repository and set it in the launch environment.
+  `parallel.sh` refuses it; run `loop.sh` once the parallel campaign is
+  complete.
+- `logs/events.jsonl`: one JSON object per event, written next to every
+  `turns.tsv` / `audit.tsv` row (`attempt`, `verify`, `flake`, `review_call`,
+  `review`, `quota`, `stop`, `tests_drop`, `no_test`) plus `session_start` and
+  `session_end`. Every event carries `v` (schema version), `ts` (ISO 8601 with
+  UTC offset), the campaign `session`, `turn` and `task`; attempts carry the
+  execution `model` actually passed to the CLI — recorded nowhere before.
+  Written by bash and awk, no python. `parallel.sh` keeps the workers' events
+  in the coordinator's file. `turns.tsv` and `audit.tsv` are unchanged.
+- `project_on_exit` hook in `project.sh`: called once when a session that
+  holds the lock ends, with exit code, phase, reason, campaign and session.
+  Bounded by `PREFLIGHT_TIMEOUT`, output in `loop.log`, failures ignored; it
+  never changes the exit code and the lock is released after it, signals
+  included. Runs outside the agent's egress proxy and without the
+  `PAID_API_TASKS` key. In parallel campaigns only the coordinator calls it.
+  The `project.sh` template carries a commented webhook example.
+- `report.py`: campaign metrics from `turns.tsv` and `audit.tsv`, past
+  campaigns included — cost and tokens per task (execution vs review),
+  first-pass review rate, rounds and fixes per task, unavailable reviews,
+  flakes, verify time, quota waits, test drops; several campaigns side by
+  side, `--json` for machines. Shipped in the kit, with `report-test.py`.
+- `evals/review/`: an offline eval of the reviewer — 10 labelled cases (4
+  correct changes, 6 seeded defects: weakened assertion, hardcoded value,
+  non-discriminating test, partial task, empty input, off-by-one), run through
+  the engine's real owed-review path, reporting recall on defects and the
+  false-alarm rate. It spends tokens and is run on demand; `--dry-run` uses the
+  fake agent, and the bench checks that plumbing. Not part of the kit.
+
+### Fixed
+- An owed review re-run at startup on a campaign already marked `COMPLETE`
+  that returned fixes no longer exits 0 with the fixes poured into `BUGS.md`:
+  as in the loop, the fixes come first — status goes back to `IN_PROGRESS` and
+  the first turn fixes them.
+
 ## 2.11.0 — project capabilities, the operator's setup set aside, campaign-wide parallel caps
 
 ### Added

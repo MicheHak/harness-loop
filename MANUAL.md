@@ -109,7 +109,7 @@ dans la campagne (`SPEC.md`, `TODO.md`, `prompt.md`).
 ```
 
 C'est **la** façon de sortir le moteur d'ici. Le kit contient la liste `ENGINE_FILES` d'`init.sh` — `loop.sh`, `parallel.sh`,
-`digest.py`, `init.sh`, `lint.sh`, `fake-agent.sh`, `selftest.sh`,
+`digest.py`, `report.py`, `report-test.py`, `init.sh`, `lint.sh`, `fake-agent.sh`, `selftest.sh`,
 `regression-tests.sh`, `monitor-selftest.cjs`, `monitor-server.py`,
 `monitor-server-test.py`, `harness-monitor.html`, `README.md`, `MANUAL.md`,
 `PORTAGE.md`, `LICENSE`, `VERSION`, `.gitattributes` — et les dossiers
@@ -324,7 +324,8 @@ PowerShell.
     s'accepte **explicitement** : `echo <nouveau compte> > harness/logs/tests.count`.
   - **L'examen n'est pas perdu.** Un arrêt en code 3 sur un tour déjà commité
     laisse `logs/audit-owed` ; la relance rejoue cet examen **avant** le premier
-    tour, et ses retouches éventuelles font de ce tour un tour de correction.
+    tour, et ses retouches éventuelles font de ce tour un tour de correction —
+    même sur une campagne déjà COMPLETE, qui repasse alors `IN_PROGRESS`.
 - **…y compris à la reprise d'une session.** Un chantier ouvert (tour coupé)
   qui touche un fichier gelé, retire une case de `TODO.md` ou supprime un test
   n'est **jamais** sauvé par la boucle : elle refuse de démarrer, avec le code
@@ -498,7 +499,10 @@ le chien de garde : c'est le CLI mort en cours de tour, et le message le dit)
 fois · 10 plafond de coût · 11 suite rouge deux tours · 12 branche changée sous
 la boucle · 13 plafond de jetons ou mesure demandée indisponible · 14 durée de
 session atteinte · 19 tâche déclarée bloquée (`BLOCKERS_SECTION`) · 21 clé
-d'API écrite dans le dépôt (`PAID_API_TASKS`) · 130 signal reçu. Les codes 2, 3 et 4 valent aussi au **démarrage**,
+d'API écrite dans le dépôt (`PAID_API_TASKS`) · 22 examens manquants
+(`REVIEW_UNAVAILABLE_MAX` indisponibles d'affilée, ou COMPLETE avec
+`logs/review-missing` non vide) · 23 COMPLETE vérifié mais suite d'acceptation
+cachée rouge (`ACCEPTANCE_CMD`) · 130 signal reçu. Les codes 2, 3 et 4 valent aussi au **démarrage**,
 sur un chantier ouvert qui les concerne (le 2 aussi sur un objectif réécrit
 *entre* deux sessions). Un arrêt en code 7 ne tombe qu'**après** le sauvetage
 du tour : le travail d'un second tour coupé n'est plus laissé dans l'arbre.
@@ -614,9 +618,52 @@ tickets qui n'y sont pas passés du premier coup.
 | `AUDIT_MAX_TURNS` | `30` | plafond d'appels d'outils de l'examen |
 | `AUDIT_DIFF_MAX` | `16000` | octets de diff ou de rapport injectés par extrait ; au-delà, il va lire les fichiers. La consigne passe par stdin. |
 | `AUDIT_DISALLOWED(_PATTERNS)` | écriture | ce qui lui est refusé, **en plus** de la denylist du projet |
+| `REVIEW_UNAVAILABLE_MAX` | `3` | examens indisponibles **d'affilée** avant l'arrêt en code 22 ; tout verdict lisible remet le compte à zéro. `0` = jamais |
 
-Une panne de l'examinateur (aucun verdict lisible) n'arrête rien : c'est un
-garde-fou de qualité, pas une dépendance. La boucle le dit et continue.
+**Un examen qui n'a pas eu lieu.** Une panne de l'examinateur (aucun verdict
+lisible) n'arrête pas le tour : c'est un garde-fou de qualité, et une panne
+passagère ne doit pas tuer une campagne de nuit. Mais elle ne disparaît plus :
+trois campagnes ont fini en code 0 sans un seul examen, avec « code 1 » pour
+toute explication (#28). Chaque examen indisponible ajoute une ligne à
+`logs/review-missing` (tâche, tour, session, commit), d'une session à l'autre.
+Deux arrêts en code 22, au motif distinct :
+
+- `REVIEW_UNAVAILABLE_MAX` examens indisponibles d'affilée : l'examinateur est
+  en panne, et chaque tour suivant passerait sans relecture. Le travail du tour
+  est déjà commité, la dette d'un assèchement interrompu déjà consignée dans
+  `BUGS.md` : réparer l'examinateur (la cause est dans le dernier
+  `audit-*.log`), puis relancer ;
+- **COMPLETE avec `logs/review-missing` non vide** (`AUDIT=1`) : la suite est
+  vérifiée verte, mais des tours n'ont jamais été relus. Le message nomme les
+  tâches. Les relire à la main, puis supprimer le fichier : comme un blocage
+  déclaré (`BLOCKERS_SECTION`), aucune relance ne sort en 0 avant. Une relance
+  sur une campagne déjà COMPLETE ne lance aucun agent : elle revérifie, puis
+  refuse ou conclut.
+
+Le code 0 veut donc dire : tout est fait, vérifié, **et** examiné quand
+l'examen est actif. `AUDIT=0` coupe les deux gardes avec l'examen.
+
+### La suite d'acceptation cachée — `ACCEPTANCE_CMD`
+
+L'agent voit tous les tests qui le jugent : le sceau du compte de tests arrête
+une suppression, pas une assertion affaiblie. `ACCEPTANCE_CMD` (vide = coupée)
+est une seconde commande de test que la boucle joue **au seul COMPLETE**, une
+fois `TEST_CMD` vérifié vert, avant le code 0 — dans la fin en cours de session
+comme dans la relance d'une campagne déjà COMPLETE. Même mécanique que la
+suite : `VERIFY_TIMEOUT`, fin attestée, `VERIFY_RETRIES` ; sa sortie va dans
+`logs/acceptance-<tour>-<session>.log`. Rouge ⇒ **code 23**, travail commité et
+gardé, `status.txt` laissé à COMPLETE, rien n'est rendu à l'agent : sa suite
+est verte, celle-ci non, et c'est à un humain de trancher (ajouter des tâches,
+repasser `IN_PROGRESS`). Le préflight l'annonce sans jamais citer la commande.
+
+Ce qu'elle est, dit franchement : **cachée des consignes, pas une barrière.**
+La commande n'entre ni dans la consigne de l'agent, ni dans celle de
+l'examinateur, ni dans l'environnement que la boucle leur transmet. Mais
+l'agent n'a pas de bac à sable et lit le disque : `project.sh`, les tests du
+dépôt, les journaux `logs/acceptance-*.log` d'une session précédente — et, là
+où `/proc` existe, l'environnement initial de la boucle. Pour un vrai secret :
+des tests **hors du dépôt**, et `ACCEPTANCE_CMD` posé dans l'environnement du
+lancement plutôt que dans `project.sh`.
 
 ## Les capacités du projet — réseau, Docker, appels facturés
 
@@ -825,9 +872,16 @@ ouvrier 2 : worktree ../projet-par-t4, branche par/t4, loop.sh NORMAL ─┤─�
   lui. `MAX_TURNS` ne s'applique pas : chaque ouvrier a `WORKER_MAX_TURNS`.
 - **Journaux** : ceux de chaque ouvrier sont gardés dans
   `logs/parallel/logs/<tâche>-r<rejeu>/` avant que son worktree disparaisse, et
-  ses lignes rejoignent `turns.tsv` et `audit.tsv` du chef : le monitor voit
+  ses lignes rejoignent `turns.tsv`, `audit.tsv` et `events.jsonl` du chef : le monitor voit
   les tours, le coût, les jetons et les examens de la campagne. La fin du chef
   affiche le total (`ℹ campaign total: …`).
+- **Examens manquants** (code 22) : un ouvrier dont l'examinateur tombe
+  (`REVIEW_UNAVAILABLE_MAX`) arrête le chef, son worktree repart tel quel à la
+  relance ; un ouvrier COMPLETE dont un tour n'a pas été examiné s'intègre, ses
+  lignes de `logs/review-missing` rejoignent celles du chef, et la fin du chef
+  refuse le code 0 comme `loop.sh`. `ACCEPTANCE_CMD` est **refusé** : chaque
+  ouvrier la jouerait sur sa campagne d'une tâche. La retirer pour le chantier,
+  puis lancer `loop.sh` une fois la campagne COMPLETE : il revérifie et la joue.
 
 Ce que ça coûte, dit franchement : le quota est multiplié par N ; la
 vérification d'intégration reste séquentielle (si la suite dure 10 minutes, le
@@ -966,6 +1020,53 @@ Les KPI de coût et les frises affichent par défaut la **session courante**.
 Le sélecteur permet de consulter tout l'historique conservé dans
 `logs/turns.tsv`, sans déplacer ce fichier entre deux sessions.
 
+## Le bilan des campagnes — `report.py`
+
+```bash
+python3 harness/report.py harness                                  # une campagne
+python3 harness/report.py ../essai-a/harness ../essai-b/harness    # côte à côte
+python3 harness/report.py harness --json                           # pour une machine
+```
+
+Le tableau de bord raconte la session en cours ; `report.py` fait le compte
+d'une campagne entière, après coup. Il prend le dossier du harness ou son
+`logs/`, en accepte plusieurs (une colonne par campagne) et ne lit que
+`logs/turns.tsv` et `logs/audit.tsv` — plus `TODO.md` et `TODO-archive.md` pour
+les cases cochées. Une valeur que ces fichiers ne portent pas s'affiche `n/a`
+(`null` en JSON), jamais `0` : une campagne ancienne, sans note `VERIFY` ni
+`REVIEW`, reste lisible.
+
+| Ligne | Ce qu'elle compte |
+|---|---|
+| `sessions` | valeurs distinctes de `campaign_session=` sur les lignes de tentative |
+| `tasks worked` · `reviewed` · `ticked` | tâches (`task=`) qui ont eu une tentative ; tâches qui ont reçu un verdict (`audit.tsv`) ; cases cochées |
+| `attempts`, `turns`, `… per task` | une ligne `essaiN` est une tentative ; un tour est un couple (session, `T<n>`) par tâche, car `turn` repart à zéro à chaque session. Les moyennes « par tâche » divisent le total de la campagne par `tasks worked` |
+| `cost` / `tokens`, `execution` / `review` | exécution : les lignes de tentative ; examen : les notes `REVIEW`, une par appel d'examinateur (deux en double examen). `(+N unpriced)` : des appels sans prix publié manquent au total, qui n'est qu'un minimum |
+| `unpriced calls` | appels dont `cost_usd` n'est pas un nombre : Codex, tour coupé, CLI mort sans ligne de bilan |
+| `first-pass CLEAN rate` | parmi les premiers examens d'une tâche (`examen=1/…`), la part rendue `CLEAN` |
+| `review rounds per reviewed task` | examens rendus (`clean` ou `retouches`) par tâche examinée |
+| `fixes per reviewed task` | retouches demandées, toutes rondes cumulées, par tâche examinée |
+| `unavailable reviews` | verdicts `indisponible` : des tours que personne n'a examinés |
+| `tasks that hit AUDIT_MAX_ROUNDS` | verdicts `retouches` au dernier rang permis (`examen=3/3`) : le reste est parti dans `BUGS.md` |
+| `flakes`, `verify time` | notes `FLAKE` ; durée cumulée des notes `VERIFY` et nombre de runs |
+| `quota waits` | notes `QUOTA` et attente cumulée annoncée |
+| `declared test drops`, `commits without test` | notes `TESTS-DROP` et `SANS-TEST` |
+| `stops on request` | lignes `ARRET` (`--stop`) |
+| `execution, provider …` · `review, model …` | la ventilation. `turns.tsv` n'écrit **pas** le modèle d'exécution, seulement le fournisseur (`provider=`) ; une note `REVIEW` porte le modèle de l'examinateur (`model=`, `default` pour celui du CLI) |
+
+Les notes de `turns.tsv` ne portent ni session ni tâche : elles héritent de
+celles de la ligne de tentative la plus proche au-dessus. En chantier parallèle,
+les lignes de chaque ouvrier rejoignent d'un bloc les fichiers du chef : le
+rapport sur le dossier du chef couvre toute la campagne. Le JSON donne en plus,
+tâche par tâche, les tours et le coût d'exécution et d'examen.
+
+**Comparer deux campagnes** — même `TODO.md`, un autre `MODEL` ou une autre
+consigne : les faire tourner dans deux copies du projet, puis passer les deux
+dossiers à `report.py`. Les lignes qui tranchent d'ordinaire : le taux `CLEAN`
+au premier examen et les retouches par tâche (la qualité vue par
+l'examinateur), les tours par tâche, le coût par tâche lu avec ses appels sans
+prix. Un écart sur trois tâches ne prouve rien.
+
 ## Les fichiers
 
 | Fichier | Rôle | Qui écrit |
@@ -973,6 +1074,7 @@ Le sélecteur permet de consulter tout l'historique conservé dans
 | `loop.sh` | le moteur | personne |
 | `project.sh` | tout ce que le moteur sait du projet hôte | l'humain, une fois |
 | `digest.py` | rend lisible le flux `stream-json` d'un tour | personne |
+| `report.py`, `report-test.py` | le bilan chiffré d'une ou plusieurs campagnes, lu dans `turns.tsv` et `audit.tsv`, et son test | personne |
 | `egress-proxy.py` | le proxy de sortie d'`ALLOWED_HOSTS` ; écrit `logs/egress.env`, `logs/egress.log` (ALLOW / DENY) | personne |
 | `init.sh` | installe le harness dans un dépôt neuf, et **exporte** le moteur (`--export`) | personne |
 | `lint.sh` | fait respecter les **deux règles absolues** | personne |
@@ -987,6 +1089,7 @@ Le sélecteur permet de consulter tout l'historique conservé dans
 | `monitor-server.py`, `monitor-server-test.py` | serveur HTTP local à port libre et son test | personne |
 | `regression-tests.sh` | cas d'exploitation exécutés par `selftest.sh` | personne |
 | `logs/review-integrity.block`, `logs/stop-unconfirmed` | marqueurs BLOQUANTS (codes 17 et 18) : à lever à la main après inspection, ou par `--confirm-stopped` | la boucle |
+| `logs/review-missing` | une ligne par examen indisponible (tâche, tour, session, commit) ; non vide, COMPLETE sort en code 22 — à supprimer après relecture humaine | la boucle |
 | `SPEC.md` | l'objectif GELÉ | personne (empreinte vérifiée) |
 | `TODO.md` | les tâches, ordonnées | l'agent (coche, ajoute — ne supprime jamais) |
 | `PROGRESS.md`, `DECISIONS.md`, `BUGS.md` | journal, décisions, défauts + restes humains | l'agent |
@@ -998,6 +1101,44 @@ Le sélecteur permet de consulter tout l'historique conservé dans
 | `logs/runtime.state`, `logs/heartbeat` | état terminal lisible et preuve de vie ; permettent au monitor de reconnaître un arrêt brutal malgré un verrou orphelin | la boucle |
 | `prompt.md` | la consigne envoyée à chaque tour | personne |
 | `logs/` | traces (hors git) : `turn-N.jsonl` brut qui grossit en direct, `turn-N.log` digest lisible, `turn-N.debug.log` couche API, `turns.tsv` une ligne par tentative, `loop.log` ce que la **boucle** décide, `audit-N.*` l'examen d'un tour (consigne, flux, rapport), `audit.tsv` l'examen tâche par tâche | la boucle |
+| `logs/events.jsonl` | le journal STRUCTURÉ : une ligne JSON par événement (tentative, vérification, examen, début et fin de session…), à côté de chaque ligne de `turns.tsv` et `audit.tsv` — schéma ci-dessous | la boucle |
+
+### Le journal structuré — `logs/events.jsonl`
+
+`turns.tsv` reste le format du monitor (et de `parallel.sh`) : neuf formes de
+ligne, des paires `clé=valeur` dans du texte libre. `events.jsonl` dit la même
+chose pour tout autre outil : un objet JSON par ligne, qui s'accumule d'une
+session à l'autre, écrit en bash sans python. Une écriture ratée ne fait jamais
+échouer la boucle.
+
+**Champs communs**, sur chaque ligne : `v` (version du schéma, `1`), `ts`
+(ISO 8601 avec décalage UTC, `2026-12-07T10:42:09+0100`), `session` (la session
+de campagne, celle des noms de fichiers ; vide hors session, par exemple
+pendant `--rescue`), `turn` (repart à 0 à chaque session : la clé d'un tour est
+`session` + `turn`), `kind`, et `task` quand la tâche est connue. Une valeur
+vide est omise ; une valeur n'est un nombre JSON que si elle en a la forme
+stricte (`08` et `?` restent des chaînes : `cost_usd: "?"` = appel sans prix
+publié).
+
+| `kind` | Quand | Champs |
+|---|---|---|
+| `session_start` | préflight passé | `engine`, `project`, `branch`, `provider`, `model`, `audit`, `collab_mode`, `reviewer`, `review_model`, `max_turns`, `max_cost`, `max_tokens`, `max_wall_minutes` |
+| `attempt` | chaque passage de l'agent | `model` (celui passé au CLI : tag `[model:…]` de la tâche, sinon `MODEL`, sinon `default`), `attempt`, `rc`, `duration_s`, et les paires de `HARNESS_RESULT` : `subtype`, `is_error`, `num_turns`, `duration_ms`, `cost_usd`, `cli_session` (la session du CLI), `provider`, `input_tokens`, `cached_tokens`, `output_tokens`, `total_tokens` |
+| `verify` | chaque vérification de la suite | `duration_s`, `verdict` (`green`, `red`, `flake`), `runs`, `context` |
+| `flake` | rouge puis vert au rejeu | `red_run`, `green_run`, `context` |
+| `review_call` | chaque appel d'un examinateur | `reviewer`, `model` (`default` = celui du CLI), `rc`, et les paires de `HARNESS_RESULT` comme `attempt` |
+| `review` | chaque examen conclu (un ou deux appels) | `round`, `max_rounds`, `fixes`, `verdict` (`clean`, `fixes`, `unavailable`), `reviewers`, `cost_usd`, `duration_s` ; ses jetons sont ceux de ses `review_call` |
+| `quota` | attente de quota | `wait_s`, `waits`, `max_waits` |
+| `tests_drop` | baisse de tests déclarée (`[tests:-N]`) | `tests_before`, `tests_after` |
+| `no_test` | tour commité sans nouveau test | `tests`, `commit` |
+| `stop` | `--stop` avant vérification | `rc` (130), `reason`, `sha` |
+| `session_end` | toute sortie de session, préflight raté compris | `exit_code`, `phase`, `reason`, `cost_usd`, `tokens`, `unpriced_calls`, `unmeasured_calls`, `reviews`, `reviews_unavailable` |
+
+**Versions.** Ajouter un champ ou un `kind` ne change pas `v` : un lecteur
+ignore ce qu'il ne connaît pas. Renommer ou retirer un champ, ou changer son
+sens, fait passer `v` à la valeur suivante. Le chantier parallèle verse les
+lignes de chaque ouvrier dans `events.jsonl` du chef, comme `turns.tsv` ; deux
+ouvriers lancés la même minute y partagent `session`, et `task` les départage.
 
 ## Le cycle de vie, en commandes Claude Code
 
@@ -1233,6 +1374,7 @@ modifiée sur la machine, rien qui survive au processus.
 | `CONTEXT_POLICY=fail` | Refuse de lancer un tour si le chemin de lecture dépasse `CONTEXT_BUDGET`. Le défaut `warn` conserve le signal sans blocage. |
 | `PROVIDER_PREFLIGHT=auto` | Vérifie l'authentification si le CLI expose la commande ; `strict` refuse aussi un CLI qui ne permet pas ce contrôle ; `off` le désactive explicitement. |
 | `project_preverify` (crochet de `project.sh`) | Assainit l'environnement avant **chaque** vérification, rejeu compris : workers de test zombies, serveurs de dev restés ouverts — la cause connue des FAUX ROUGES. Le préflight annonce désormais qu'elle n'est **pas** déclarée : l'avertissement existait, mais dans un commentaire de `project.sh`, là où on ne le relit plus une fois la campagne lancée — quatre arrêts injustifiés. Le crochet reste du ressort du projet : le moteur ne sait pas distinguer un lanceur de tests d'un serveur d'analyse d'IDE, et un filtre trop large ferait plus de dégâts que les zombies. |
+| `project_on_exit` (crochet de `project.sh`) | Prévient un humain quand la session s'arrête : une campagne arrêtée à 3 h du matin (code 11, 7, 10…) ne le disait à personne. Appelée **une fois** à la sortie, après l'écriture de `runtime.state`, avec dans l'ordre : le code de sortie, la phase (`completed`, `stopped`, `failed`, comme `state=` dans `runtime.state`), le motif, la campagne (le « … » du titre de `TODO.md`, vide sans lui), la session (`MMJJ-HHMM`, celle de `loop.log`). Bornée par `PREFLIGHT_TIMEOUT` (30 s par défaut), sortie ajoutée à `logs/loop.log`, échec ou dépassement consigné en une ligne puis ignoré : elle ne change jamais le code de sortie et le verrou est rendu après elle, signal compris (Ctrl-C, TERM, `--stop-now`) ; un arrêt forcé (`kill -9`, `taskkill /F`) ne laisse rien jouer. Ne la déclenchent que les sessions qui ont pris le verrou — un lancement, `--reset`, y compris un préflight refusé ensuite ; jamais `--check`, `--stop`, `--stop-now`, `--pause`, `--rescue`, `--confirm-stopped`, `--archive-done`, ni un lancement refusé avant le verrou (verrou déjà pris, marqueurs 17 et 18). Elle tourne hors du proxy de sortie de l'agent (`ALLOWED_HOSTS` ne vise que ses commandes : un webhook n'a pas à y figurer) et sans la clé de `PAID_API_TASKS`. En chantier parallèle, le chef l'appelle une fois avec l'issue de la campagne (session : son lancement ; sortie dans `logs/parallel/parallel.log`) ; ses ouvriers, lancés avec `HARNESS_NO_ON_EXIT=1`, ne l'appellent pas. Exemple : `project_on_exit() { curl -fsS -m 10 -d "$4 : $2 (code $1) — $3" "$HARNESS_NOTIFY_URL" >/dev/null; }`, l'adresse venant de l'environnement. |
 | ENGINE.manifest → `source` | Le préflight compare la version INSTALLÉE à celle de la source quand ce chemin est joignable, et annonce le retard (`⚠ engine 1.11.0 — the source is at 2.3.0`). Avant, la bannière disait « faithful copy of … » sans jamais comparer : on tournait deux versions majeures en arrière sans qu'un mot ne le dise. Source injoignable, il se tait. |
 | `AGENT_PREFLIGHT_CMD`, `REVIEW_PREFLIGHT_CMD` | Commandes propres au projet pour vérifier la disponibilité sans génération ; un code non nul refuse le lancement. |
 | `CODEX_GIT_SAFE_DIRECTORY=on` | Rend git visible à l'agent Codex quand son bac à sable l'exécute sous un autre compte que le propriétaire des fichiers. `off` le désactive ; un `shell_environment_policy` explicite dans `CODEX_EXTRA_ARGS` reste prioritaire. |

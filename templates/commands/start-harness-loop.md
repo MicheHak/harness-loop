@@ -61,6 +61,8 @@ Interprète le code de sortie de `loop.sh` :
 | 16 | contexte obligatoire hors budget (`CONTEXT_POLICY=fail`) | résumer les journaux, `--archive-done`, ou relever `CONTEXT_BUDGET` |
 | 17 | l'examinateur a modifié Git ou créé des fichiers | inspecter `git status` et `@@HARNESS@@/logs/review-integrity.block`, résoudre, retirer le marqueur |
 | 18 | arrêt d'un processus NON CONFIRMÉ (délai ou `taskkill` refusé) | lire `@@HARNESS@@/logs/stop-unconfirmed`, éteindre les PID, puis `./@@HARNESS@@/loop.sh --confirm-stopped` ; ni `--rescue` ni relance avant |
+| 22 | examens manquants : `REVIEW_UNAVAILABLE_MAX` examens indisponibles d'affilée (l'examinateur est en panne), ou COMPLETE vérifié avec des tours jamais examinés (`@@HARNESS@@/logs/review-missing`) — le `❌` dit lequel | panne : lire le dernier `audit-*.log`, réparer l'examinateur, relancer. Tours non examinés : les relire avec l'utilisateur (tâche, tour, commit dans le fichier), puis supprimer `@@HARNESS@@/logs/review-missing` et relancer |
+| 23 | COMPLETE vérifié, mais la suite d'acceptation cachée (`ACCEPTANCE_CMD`) est rouge — travail commité | NE PAS relancer l'agent ni lui montrer la sortie : `@@HARNESS@@/logs/acceptance-*.log` est pour l'utilisateur, qui décide (nouvelles tâches, `IN_PROGRESS`) |
 | 130 | arrêt : `--stop` (l'agent a fini, rien n'a été vérifié), ou `--stop-now`, Ctrl-C, TERM (agent interrompu) | normal ; `--rescue` sauve le travail du tour s'il y en a |
 
 Puis rends le bilan : commits produits (`git log --oneline` depuis le sha de départ), tâches cochées avant/après, dernières lignes de `PROGRESS.md`, contenu nouveau de `BUGS.md`. Rappelle `FINISH_HINT` de `project.sh` s'il est renseigné, et la relecture des commits tâche par tâche.

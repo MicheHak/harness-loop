@@ -140,7 +140,7 @@ write_manifest() {   # $1 = destination, $2 = version exportée
 # plutôt qu'une exclusion : une exclusion oublie le fichier qu'on vient
 # d'ajouter et laisse fuir une campagne ; une inclusion ne livre au pire qu'un
 # kit incomplet, et `loop.sh` le dit à la première seconde.
-ENGINE_FILES="loop.sh parallel.sh digest.py egress-proxy.py init.sh lint.sh fake-agent.sh selftest.sh regression-tests.sh monitor-selftest.cjs monitor-server.py monitor-server-test.py harness-monitor.html README.md MANUAL.md PORTAGE.md CHANGELOG.md SECURITY.md LICENSE VERSION .gitattributes"
+ENGINE_FILES="loop.sh parallel.sh digest.py report.py report-test.py egress-proxy.py init.sh lint.sh fake-agent.sh selftest.sh regression-tests.sh monitor-selftest.cjs monitor-server.py monitor-server-test.py harness-monitor.html README.md MANUAL.md PORTAGE.md CHANGELOG.md SECURITY.md LICENSE VERSION .gitattributes"
 ENGINE_DIRS="templates ci assets"
 # Jamais exportés : ils appartiennent à la CAMPAGNE du projet d'origine. Un kit
 # qui les embarque fait échouer le préflight du projet d'accueil sur un fichier
@@ -225,7 +225,7 @@ MANIFEST
 
   # Le bit exécutable ne survit ni à un `git clone` sous Windows ni à certaines
   # copies réseau : on le repose systématiquement.
-  for f in loop.sh init.sh lint.sh selftest.sh fake-agent.sh digest.py; do
+  for f in loop.sh init.sh lint.sh selftest.sh fake-agent.sh digest.py report.py; do
     [ -f "$dest/$f" ] && chmod +x "$dest/$f" 2>/dev/null
   done
 
@@ -783,6 +783,12 @@ AUDIT_MODEL="\${AUDIT_MODEL:-}"
 # retouche ne rapporte.
 AUDIT_MAX_ROUNDS="\${AUDIT_MAX_ROUNDS:-3}"
 
+# Chaque examen INDISPONIBLE s'inscrit dans logs/review-missing : tant qu'il
+# n'est pas vide, une campagne COMPLETE sort en code 22 — relire ces tours à la
+# main, puis supprimer le fichier. Et autant d'examens indisponibles D'AFFILÉE
+# arrêtent la campagne (code 22) : l'examinateur est en panne. 0 = jamais.
+# REVIEW_UNAVAILABLE_MAX="\${REVIEW_UNAVAILABLE_MAX:-3}"
+
 # ── LE CHANTIER PARALLÈLE ── \`./$H/parallel.sh N\` mène plusieurs tâches de
 # front : un \`git worktree\` par tâche marquée \`[P]\` dans TODO.md, un loop.sh
 # normal dans chacun, et une intégration SÉQUENTIELLE vérifiée par la suite
@@ -814,6 +820,14 @@ STOP_APP="\${STOP_APP:-true}"
 # ce trap pour finir par \`exit\` ni employer \`exec\` : la fin ne serait plus
 # attestée, et la suite lue rouge.
 TEST_CMD="\${TEST_CMD:-${T_TEST:+\$STOP_APP; $T_TEST}}"
+
+# Suite d'acceptation CACHÉE, jouée par la boucle au seul COMPLETE, une fois
+# TEST_CMD vert : rouge ⇒ code 23, travail gardé, rien n'est rendu à l'agent.
+# Absente de ses consignes et de celles de l'examinateur, mais ce n'est pas une
+# barrière : l'agent lit le disque, ce fichier compris. Pour la garder hors de
+# sa vue : des tests HORS du dépôt, et la variable posée dans l'environnement
+# du lancement plutôt qu'ici. Vide = coupée.
+# ACCEPTANCE_CMD="\${ACCEPTANCE_CMD:-}"
 
 # Compilation seule, facultative : uniquement citée dans la consigne de l'agent.
 BUILD_CMD="\${BUILD_CMD:-${T_BUILD:+\$STOP_APP; $T_BUILD}}"
@@ -886,6 +900,15 @@ fi
 # project_preverify() {
 #   pkill -f "mon-runner-de-tests" 2>/dev/null
 #   true
+# }
+
+# Prévenir un humain quand une session s'arrête (fin, arrêt, échec) : appelée une
+# fois si elle existe, bornée par PREFLIGHT_TIMEOUT, son échec consigné et ignoré.
+# Arguments : code de sortie, phase (completed, stopped, failed), motif, campagne,
+# session. Ni le proxy de sortie de l'agent ni la clé des tâches payées ne la suivent.
+# project_on_exit() {
+#   [ -n "\${HARNESS_NOTIFY_URL:-}" ] || return 0
+#   curl -fsS -m 10 -d "\${4:-\$PROJECT_NAME} : \$2 (code \$1) — \$3" "\$HARNESS_NOTIFY_URL" >/dev/null
 # }
 
 # ⚠ Refus nominal des outils. Avec --dangerously-skip-permissions, la denylist

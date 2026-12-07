@@ -1,0 +1,4 @@
+# The fixtures are applied byte for byte: a CRLF checkout (core.autocrlf=true,
+# the Windows default) would break `git apply` on the patches and the shebang of
+# base/run-tests.sh.
+* text eol=lf

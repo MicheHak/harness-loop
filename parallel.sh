@@ -56,6 +56,9 @@
 #   17  blocking review marker inherited (see loop.sh)
 #   18  unconfirmed process stop inherited (see loop.sh)
 #   20  a task still fails after its retries — worktree kept for inspection
+#   22  a review never happened: COMPLETE refused while logs/review-missing lists
+#       a turn (review it by hand, delete the file), or a worker's reviewer is down
+#       (ACCEPTANCE_CMD is refused here: run loop.sh once the campaign is COMPLETE)
 #  130  stop requested (--stop, Ctrl-C): the workers finish their turn,
 #       nothing more is integrated, the state resumes at the next launch
 #
@@ -129,7 +132,9 @@ eval "$(sed -n '/^test_count()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^dirty()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^tests_declarations()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^campaign_name()/p' "$H/loop.sh")"
-for fn in stop_agent_tree bounded_run verify_script test_count dirty tests_declarations campaign_name; do
+eval "$(sed -n '/^on_exit_hook()/,/^}/p' "$H/loop.sh")"
+eval "$(sed -n '/^review_missing_gate()/,/^}/p' "$H/loop.sh")"
+for fn in stop_agent_tree bounded_run verify_script test_count dirty tests_declarations campaign_name on_exit_hook review_missing_gate; do
   [ "$(type -t "$fn")" = function ] || {
     echo "❌ cannot extract \"$fn\" from $H/loop.sh (engine modified?) — re-run ./$H/lint.sh" >&2
     exit 1
@@ -142,7 +147,7 @@ say() {
   [ -d "$PDIR" ] && printf '%s %s\n' "$(date '+%H:%M:%S')" "$*" >> "$PDIR/parallel.log" 2>/dev/null
   return 0
 }
-die() { say "❌ $1"; exit "${2:-1}"; }
+die() { PAR_REASON="$1"; say "❌ $1"; exit "${2:-1}"; }
 head_sha()   { git rev-parse HEAD 2>/dev/null || echo none; }
 cur_branch() { git symbolic-ref -q --short HEAD 2>/dev/null || echo "(detached)"; }
 stop_wanted() { [ -f "$PDIR/stop" ] || [ -f "$H/.lock/stop" ]; }
@@ -206,7 +211,7 @@ running_ids() { local p id; for p in "$PDIR"/tasks/*; do
 running_count() { running_ids | grep -c . || true; }
 
 # Les journaux d'un ouvrier survivent à son worktree, et ses lignes rejoignent
-# turns.tsv et audit.tsv du chef : l'intégration les effaçait, et le monitor ne
+# turns.tsv, audit.tsv et events.jsonl du chef : l'intégration les effaçait, et le monitor ne
 # voyait de la campagne ni tour, ni coût, ni examen (#29). Une fois par chantier :
 # la clé porte le rang du rejeu, et un dossier déjà gardé ne se recopie pas
 # (chef interrompu entre la copie et le ménage).
@@ -217,9 +222,13 @@ keep_worker_logs() {   # $1 = id, $2 = worktree
   [ -d "$dst" ] && return 0
   mkdir -p "$PDIR/logs" && cp -R "$2/$H/logs" "$dst" 2>/dev/null \
     || { say "⚠ [$1]: worker logs not kept ($2/$H/logs)"; return 0; }
-  for f in turns.tsv audit.tsv; do
+  for f in turns.tsv audit.tsv events.jsonl; do
     [ -f "$dst/$f" ] && cat "$dst/$f" >> "$H/logs/$f"
   done
+  # Les tours non examinés d'un travail INTÉGRÉ deviennent ceux du chef, que sa
+  # fin refuse aussi (review_missing_gate) ; un chantier jeté par --clean, non.
+  [ "$(trec_get "$1" status)" = integrated ] && [ -s "$dst/review-missing" ] \
+    && cat "$dst/review-missing" >> "$H/logs/review-missing"
   return 0
 }
 
@@ -400,6 +409,8 @@ if [ -n "${ALLOWED_HOSTS:-}${PAID_API_TASKS:-}${BLOCKERS_SECTION:-}" ] || [ "${D
    || [ -n "${TEST_CMD_FROM[*]+x}" ]; then
   die "project capabilities (ALLOWED_HOSTS, DOCKER_MODE, PAID_API_TASKS, BLOCKERS_SECTION, TEST_CMD_FROM) are not supported by parallel.sh — run the campaign with loop.sh"
 fi
+# Chaque ouvrier la jouerait à SON COMPLETE, sur une campagne réduite à une tâche.
+[ -z "${ACCEPTANCE_CMD:-}" ] || die "ACCEPTANCE_CMD is not supported by parallel.sh: each worker would run it on its one-task campaign — unset it here, then run loop.sh once the parallel run is COMPLETE"
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "not a git repository"
 git worktree list >/dev/null 2>&1 || die "\"git worktree\" unavailable (git too old?)"
 BRANCH0="$(cur_branch)"
@@ -451,9 +462,20 @@ printf '*\n' > "$H/logs/.gitignore" 2>/dev/null
 rm -f "$PDIR/stop"
 
 PAR_STARTED="$(date +%s)"; PAR_STARTED_TS="$(date '+%Y-%m-%d %H:%M:%S')"
+SESSION="$(date '+%m%d-%H%M')"   # même forme que loop.sh : passée au crochet de fin
 BUDGET_STOP=0; BUDGET_REASON=""; WORKER_CAPS=""
 STOPPING=0
-on_exit() { rm -rf "$H/.lock" 2>/dev/null; }
+# Le crochet de fin une seule fois, ici : les ouvriers le taisent (HARNESS_NO_ON_EXIT).
+on_exit() {
+  local rc=$? phase=failed
+  trap '' INT TERM   # cf. loop.sh : un signal pendant le ménage sauterait le verrou
+  case "$rc" in
+    0) phase=stopped; [ "$(tr -d '[:space:]' < "$H/status.txt" 2>/dev/null)" = COMPLETE ] && phase=completed ;;
+    130) phase=stopped ;;
+  esac
+  on_exit_hook "$PDIR/parallel.log" "$rc" "$phase" "${PAR_REASON:-parallel run $phase}"
+  rm -rf "$H/.lock" 2>/dev/null
+}
 on_signal() {
   # Premier signal : arrêt PROPRE (les ouvriers finissent leur tour, l'état
   # reste reprenable). Second signal : on n'insiste pas, mais on ne laisse pas
@@ -488,7 +510,7 @@ launch_worker() {   # $1 = id, $2 = worktree, $3 = slug — lance loop.sh et enr
   # elle salirait l'arbre à chaque tour (piège documenté au banc).
   (
     # shellcheck disable=SC2086 — WORKER_CAPS : des paires clé=valeur sans espace
-    cd "$2" && env MAX_TURNS="$WORKER_MAX_TURNS" $WORKER_CAPS bash "./$H/loop.sh" \
+    cd "$2" && env HARNESS_NO_ON_EXIT=1 MAX_TURNS="$WORKER_MAX_TURNS" $WORKER_CAPS bash "./$H/loop.sh" \
       > "$PDIR/worker-$3.out" 2>&1
     printf '%s\n' "$?" > "$PDIR/worker-$3.rc"
   ) &
@@ -888,11 +910,18 @@ while :; do
     rc="$(head -1 "$PDIR/worker-$slug.rc" 2>/dev/null | tr -d '\r\n ')"
     wt="$(trec_get "$id" wt)"
     case "$rc" in
-      0)
+      0|22)
+        # 22 sur un COMPLETE entier : travail vérifié mais pas tout examiné — il
+        # s'intègre, et ses tours non examinés remontent au chef (keep_worker_logs).
         wt_open="$(grep -cE '^[[:space:]]*-[[:space:]]*\[ \]' "$wt/$H/TODO.md" 2>/dev/null || true)"
         if [ "$(tr -d '[:space:]' < "$wt/$H/status.txt" 2>/dev/null)" = COMPLETE ] \
            && [ "${wt_open:-1}" -eq 0 ]; then
           integrate_task "$id" || true
+        elif [ "$rc" = 22 ]; then
+          # Examinateur en panne : relancer l'ouvrier, c'est d'autres tours non examinés.
+          say "✘ [$id]: the worker stopped on unavailable reviews (code 22) — worktree kept, relaunched as is at the next run"
+          trec_set "$id" status interrupted; trec_set "$id" pid ""
+          FATAL_TASK="$id"; FATAL_CODE=22
         else
           say "↻ [$id]: exited with 0 without a full COMPLETE (pause? ${wt_open:-?} open task(s)) — its worktree will be relaunched as is"
           trec_set "$id" status interrupted; trec_set "$id" pid ""
@@ -927,6 +956,7 @@ while :; do
       done
       trec_set "$id" status stopped
     done
+    [ "${FATAL_CODE:-}" = 22 ] && die "the reviewer is unavailable ([$FATAL_TASK] stopped on code 22) — fix it, then relaunch: the worktree resumes as is" 22
     die "task [$FATAL_TASK] failed after retries — see $PDIR/parallel.log" 20
   fi
 
@@ -974,8 +1004,9 @@ if [ "$(todo_done)" -eq "$(todo_count)" ] && [ "$(todo_count)" -gt 0 ]; then
     git commit -q -m "$COMMIT_PREFIX: campaign COMPLETE — all tasks integrated and verified" >/dev/null 2>&1 \
       || die "the COMPLETE commit was refused (hook? git config?)" 12
   fi
-  say "✔ campaign COMPLETE: $(todo_count) task(s) ticked, green suite certified"
   say "ℹ campaign total: $(campaign_totals)"
+  review_missing_gate
+  say "✔ campaign COMPLETE: $(todo_count) task(s) ticked, green suite certified"
   [ -n "${FINISH_HINT:-}" ] && say "ℹ $FINISH_HINT"
 else
   say "ℹ parallel run finished: $(todo_done)/$(todo_count) task(s) ticked — the rest waits for the next run"
