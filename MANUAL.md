@@ -324,7 +324,8 @@ PowerShell.
     s'accepte **explicitement** : `echo <nouveau compte> > harness/logs/tests.count`.
   - **L'examen n'est pas perdu.** Un arrêt en code 3 sur un tour déjà commité
     laisse `logs/audit-owed` ; la relance rejoue cet examen **avant** le premier
-    tour, et ses retouches éventuelles font de ce tour un tour de correction.
+    tour, et ses retouches éventuelles font de ce tour un tour de correction —
+    même sur une campagne déjà COMPLETE, qui repasse alors `IN_PROGRESS`.
 - **…y compris à la reprise d'une session.** Un chantier ouvert (tour coupé)
   qui touche un fichier gelé, retire une case de `TODO.md` ou supprime un test
   n'est **jamais** sauvé par la boucle : elle refuse de démarrer, avec le code
@@ -498,7 +499,10 @@ le chien de garde : c'est le CLI mort en cours de tour, et le message le dit)
 fois · 10 plafond de coût · 11 suite rouge deux tours · 12 branche changée sous
 la boucle · 13 plafond de jetons ou mesure demandée indisponible · 14 durée de
 session atteinte · 19 tâche déclarée bloquée (`BLOCKERS_SECTION`) · 21 clé
-d'API écrite dans le dépôt (`PAID_API_TASKS`) · 130 signal reçu. Les codes 2, 3 et 4 valent aussi au **démarrage**,
+d'API écrite dans le dépôt (`PAID_API_TASKS`) · 22 examens manquants
+(`REVIEW_UNAVAILABLE_MAX` indisponibles d'affilée, ou COMPLETE avec
+`logs/review-missing` non vide) · 23 COMPLETE vérifié mais suite d'acceptation
+cachée rouge (`ACCEPTANCE_CMD`) · 130 signal reçu. Les codes 2, 3 et 4 valent aussi au **démarrage**,
 sur un chantier ouvert qui les concerne (le 2 aussi sur un objectif réécrit
 *entre* deux sessions). Un arrêt en code 7 ne tombe qu'**après** le sauvetage
 du tour : le travail d'un second tour coupé n'est plus laissé dans l'arbre.
@@ -614,9 +618,52 @@ tickets qui n'y sont pas passés du premier coup.
 | `AUDIT_MAX_TURNS` | `30` | plafond d'appels d'outils de l'examen |
 | `AUDIT_DIFF_MAX` | `16000` | octets de diff ou de rapport injectés par extrait ; au-delà, il va lire les fichiers. La consigne passe par stdin. |
 | `AUDIT_DISALLOWED(_PATTERNS)` | écriture | ce qui lui est refusé, **en plus** de la denylist du projet |
+| `REVIEW_UNAVAILABLE_MAX` | `3` | examens indisponibles **d'affilée** avant l'arrêt en code 22 ; tout verdict lisible remet le compte à zéro. `0` = jamais |
 
-Une panne de l'examinateur (aucun verdict lisible) n'arrête rien : c'est un
-garde-fou de qualité, pas une dépendance. La boucle le dit et continue.
+**Un examen qui n'a pas eu lieu.** Une panne de l'examinateur (aucun verdict
+lisible) n'arrête pas le tour : c'est un garde-fou de qualité, et une panne
+passagère ne doit pas tuer une campagne de nuit. Mais elle ne disparaît plus :
+trois campagnes ont fini en code 0 sans un seul examen, avec « code 1 » pour
+toute explication (#28). Chaque examen indisponible ajoute une ligne à
+`logs/review-missing` (tâche, tour, session, commit), d'une session à l'autre.
+Deux arrêts en code 22, au motif distinct :
+
+- `REVIEW_UNAVAILABLE_MAX` examens indisponibles d'affilée : l'examinateur est
+  en panne, et chaque tour suivant passerait sans relecture. Le travail du tour
+  est déjà commité, la dette d'un assèchement interrompu déjà consignée dans
+  `BUGS.md` : réparer l'examinateur (la cause est dans le dernier
+  `audit-*.log`), puis relancer ;
+- **COMPLETE avec `logs/review-missing` non vide** (`AUDIT=1`) : la suite est
+  vérifiée verte, mais des tours n'ont jamais été relus. Le message nomme les
+  tâches. Les relire à la main, puis supprimer le fichier : comme un blocage
+  déclaré (`BLOCKERS_SECTION`), aucune relance ne sort en 0 avant. Une relance
+  sur une campagne déjà COMPLETE ne lance aucun agent : elle revérifie, puis
+  refuse ou conclut.
+
+Le code 0 veut donc dire : tout est fait, vérifié, **et** examiné quand
+l'examen est actif. `AUDIT=0` coupe les deux gardes avec l'examen.
+
+### La suite d'acceptation cachée — `ACCEPTANCE_CMD`
+
+L'agent voit tous les tests qui le jugent : le sceau du compte de tests arrête
+une suppression, pas une assertion affaiblie. `ACCEPTANCE_CMD` (vide = coupée)
+est une seconde commande de test que la boucle joue **au seul COMPLETE**, une
+fois `TEST_CMD` vérifié vert, avant le code 0 — dans la fin en cours de session
+comme dans la relance d'une campagne déjà COMPLETE. Même mécanique que la
+suite : `VERIFY_TIMEOUT`, fin attestée, `VERIFY_RETRIES` ; sa sortie va dans
+`logs/acceptance-<tour>-<session>.log`. Rouge ⇒ **code 23**, travail commité et
+gardé, `status.txt` laissé à COMPLETE, rien n'est rendu à l'agent : sa suite
+est verte, celle-ci non, et c'est à un humain de trancher (ajouter des tâches,
+repasser `IN_PROGRESS`). Le préflight l'annonce sans jamais citer la commande.
+
+Ce qu'elle est, dit franchement : **cachée des consignes, pas une barrière.**
+La commande n'entre ni dans la consigne de l'agent, ni dans celle de
+l'examinateur, ni dans l'environnement que la boucle leur transmet. Mais
+l'agent n'a pas de bac à sable et lit le disque : `project.sh`, les tests du
+dépôt, les journaux `logs/acceptance-*.log` d'une session précédente — et, là
+où `/proc` existe, l'environnement initial de la boucle. Pour un vrai secret :
+des tests **hors du dépôt**, et `ACCEPTANCE_CMD` posé dans l'environnement du
+lancement plutôt que dans `project.sh`.
 
 ## Les capacités du projet — réseau, Docker, appels facturés
 
@@ -828,6 +875,13 @@ ouvrier 2 : worktree ../projet-par-t4, branche par/t4, loop.sh NORMAL ─┤─�
   ses lignes rejoignent `turns.tsv` et `audit.tsv` du chef : le monitor voit
   les tours, le coût, les jetons et les examens de la campagne. La fin du chef
   affiche le total (`ℹ campaign total: …`).
+- **Examens manquants** (code 22) : un ouvrier dont l'examinateur tombe
+  (`REVIEW_UNAVAILABLE_MAX`) arrête le chef, son worktree repart tel quel à la
+  relance ; un ouvrier COMPLETE dont un tour n'a pas été examiné s'intègre, ses
+  lignes de `logs/review-missing` rejoignent celles du chef, et la fin du chef
+  refuse le code 0 comme `loop.sh`. `ACCEPTANCE_CMD` est **refusé** : chaque
+  ouvrier la jouerait sur sa campagne d'une tâche. La retirer pour le chantier,
+  puis lancer `loop.sh` une fois la campagne COMPLETE : il revérifie et la joue.
 
 Ce que ça coûte, dit franchement : le quota est multiplié par N ; la
 vérification d'intégration reste séquentielle (si la suite dure 10 minutes, le
@@ -1035,6 +1089,7 @@ prix. Un écart sur trois tâches ne prouve rien.
 | `monitor-server.py`, `monitor-server-test.py` | serveur HTTP local à port libre et son test | personne |
 | `regression-tests.sh` | cas d'exploitation exécutés par `selftest.sh` | personne |
 | `logs/review-integrity.block`, `logs/stop-unconfirmed` | marqueurs BLOQUANTS (codes 17 et 18) : à lever à la main après inspection, ou par `--confirm-stopped` | la boucle |
+| `logs/review-missing` | une ligne par examen indisponible (tâche, tour, session, commit) ; non vide, COMPLETE sort en code 22 — à supprimer après relecture humaine | la boucle |
 | `SPEC.md` | l'objectif GELÉ | personne (empreinte vérifiée) |
 | `TODO.md` | les tâches, ordonnées | l'agent (coche, ajoute — ne supprime jamais) |
 | `PROGRESS.md`, `DECISIONS.md`, `BUGS.md` | journal, décisions, défauts + restes humains | l'agent |

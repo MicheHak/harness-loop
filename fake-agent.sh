@@ -126,9 +126,9 @@ lpid="$(sed -n 's/^pid=//p' harness/.lock/info 2>/dev/null | head -1 | tr -d '\r
 if [ -n "$lpid" ] && [ -r "/proc/$lpid/environ" ]; then
   if tr '\0' '\n' < "/proc/$lpid/environ" | grep -q '^ANTHROPIC_API_KEY=.'; then loopenv=key; else loopenv=clean; fi
 fi
-printf '%s n=%s ANTHROPIC_API_KEY=%s HARNESS_ANTHROPIC_API_KEY=%s HTTPS_PROXY=%s loopenv=%s\n' \
+printf '%s n=%s ANTHROPIC_API_KEY=%s HARNESS_ANTHROPIC_API_KEY=%s HTTPS_PROXY=%s loopenv=%s ACCEPTANCE_CMD=%s\n' \
   "$([ "$is_audit" -eq 1 ] && echo audit || echo turn)" "$n" "${ANTHROPIC_API_KEY:+set}" \
-  "${HARNESS_ANTHROPIC_API_KEY:+set}" "${HTTPS_PROXY:+set}" "$loopenv" >> "$(dirname "$STATE")/.fake-env"
+  "${HARNESS_ANTHROPIC_API_KEY:+set}" "${HTTPS_PROXY:+set}" "$loopenv" "${ACCEPTANCE_CMD:+set}" >> "$(dirname "$STATE")/.fake-env"
 
 # shellcheck disable=SC2206
 list=($SCENARIOS)

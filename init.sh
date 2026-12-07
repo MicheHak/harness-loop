@@ -783,6 +783,12 @@ AUDIT_MODEL="\${AUDIT_MODEL:-}"
 # retouche ne rapporte.
 AUDIT_MAX_ROUNDS="\${AUDIT_MAX_ROUNDS:-3}"
 
+# Chaque examen INDISPONIBLE s'inscrit dans logs/review-missing : tant qu'il
+# n'est pas vide, une campagne COMPLETE sort en code 22 — relire ces tours à la
+# main, puis supprimer le fichier. Et autant d'examens indisponibles D'AFFILÉE
+# arrêtent la campagne (code 22) : l'examinateur est en panne. 0 = jamais.
+# REVIEW_UNAVAILABLE_MAX="\${REVIEW_UNAVAILABLE_MAX:-3}"
+
 # ── LE CHANTIER PARALLÈLE ── \`./$H/parallel.sh N\` mène plusieurs tâches de
 # front : un \`git worktree\` par tâche marquée \`[P]\` dans TODO.md, un loop.sh
 # normal dans chacun, et une intégration SÉQUENTIELLE vérifiée par la suite
@@ -814,6 +820,14 @@ STOP_APP="\${STOP_APP:-true}"
 # ce trap pour finir par \`exit\` ni employer \`exec\` : la fin ne serait plus
 # attestée, et la suite lue rouge.
 TEST_CMD="\${TEST_CMD:-${T_TEST:+\$STOP_APP; $T_TEST}}"
+
+# Suite d'acceptation CACHÉE, jouée par la boucle au seul COMPLETE, une fois
+# TEST_CMD vert : rouge ⇒ code 23, travail gardé, rien n'est rendu à l'agent.
+# Absente de ses consignes et de celles de l'examinateur, mais ce n'est pas une
+# barrière : l'agent lit le disque, ce fichier compris. Pour la garder hors de
+# sa vue : des tests HORS du dépôt, et la variable posée dans l'environnement
+# du lancement plutôt qu'ici. Vide = coupée.
+# ACCEPTANCE_CMD="\${ACCEPTANCE_CMD:-}"
 
 # Compilation seule, facultative : uniquement citée dans la consigne de l'agent.
 BUILD_CMD="\${BUILD_CMD:-${T_BUILD:+\$STOP_APP; $T_BUILD}}"
