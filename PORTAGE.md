@@ -10,14 +10,15 @@
 > les réponses ne sont pas dans le code.
 
 <!-- # lint-ignore-begin : la règle 4 DOIT nommer le dépôt du moteur — c'est son adresse de remontée, pas une dépendance au projet hôte. -->
-Le moteur est générique et portable (les deux règles absolues, cf. `README.md`).
+Le moteur est générique et portable (les deux règles absolues, cf. `MANUAL.md`).
 Ce qui n'est pas générique vit dans **un seul fichier** : `harness/project.sh`.
 L'essentiel de ce portage consiste à le remplir juste, et à le prouver.
 
 Et il s'améliore par ce que tu vas trouver ici : **règle 4 — tout défaut,
 échec ou comportement inattendu DU MOTEUR (pas de ton projet) ouvre une issue
-GitHub sur MicheHak/skill_agent_harness-**, tout de suite, avant même d'essayer de le
-contourner. Le corriger sur place serait perdu au prochain portage (règle 3).
+GitHub sur MicheHak/harness-loop**, tout de suite, avant même d'essayer de le
+contourner. Ce dépôt est public : l'issue décrit le défaut du moteur, jamais ton
+projet (ni nom, ni code, ni donnée). Le corriger sur place serait perdu au prochain portage (règle 3).
 Un portage réel est le meilleur banc du moteur : c'est là qu'on découvre ce
 qu'aucun test ne montre. Ce que tu remontes est corrigé à la source et revient
 dans ton projet à la mise à jour suivante.
@@ -81,9 +82,12 @@ ls harness/
 ```
 
 **Preuve à donner** : la sortie de `ls harness/`. Il doit rester exactement le
-moteur — `loop.sh`, `digest.py`, `init.sh`, `lint.sh`, `fake-agent.sh`,
-`selftest.sh`, `monitor-test.js`, `harness-monitor.html`, `README.md`,
-`PORTAGE.md`, `VERSION`, `templates/`, `ci/` — et rien d'autre.
+moteur — la liste `ENGINE_FILES` d'`init.sh` — `loop.sh`, `parallel.sh`,
+`digest.py`, `init.sh`, `lint.sh`, `fake-agent.sh`, `selftest.sh`,
+`regression-tests.sh`, `monitor-test.js`, `monitor-server.py`,
+`monitor-server-test.py`, `harness-monitor.html`, `README.md`, `MANUAL.md`,
+`PORTAGE.md`, `LICENSE`, `VERSION`, `.gitattributes` — et les dossiers
+`templates/`, `ci/` et `assets/` — et rien d'autre.
 
 > `LESSONS.md` est l'historique des leçons du moteur, propre à son installation
 > d'origine. Facultatif au portage : le supprimer ne perd rien d'exécutable.
@@ -107,11 +111,11 @@ ls .claude/commands/
 cat harness/logs/.gitignore
 ```
 
-- `.claude/commands/` doit contenir **les huit commandes** :
+- `.claude/commands/` doit contenir **les neuf commandes** :
   `prepare-plan-to-harness-loop.md`, `start-harness-loop.md`,
   `harness-status.md`, `stop-harness-loop.md`, `finish-harness-campaign.md`,
   `new-harness-campaign.md`, `harness-update.md`,
-  `harness-reset.md`. Beaucoup de dépôts n'ont pas de `.claude/commands/`
+  `harness-reset.md`, `harness-parallel.md`. Beaucoup de dépôts n'ont pas de `.claude/commands/`
   du tout : c'est `init.sh` qui le crée, et lui seul. Tant qu'il n'a pas tourné,
   aucune de ces commandes n'existe.
 - `harness/logs/.gitignore` doit contenir `*`. Sans lui, les traces entrent dans
@@ -284,7 +288,7 @@ l'humain — c'est sa facture.
 
 Après chaque tour vérifié, un **second agent** relit le diff et rend un verdict ;
 ses retouches deviennent la tâche du tour suivant (voir *L'examen de chaque tour*
-dans `README.md`). Il tourne sur `AUDIT_MODEL`, et le laisser vide fait tourner
+dans `MANUAL.md`). Il tourne sur `AUDIT_MODEL`, et le laisser vide fait tourner
 l'examinateur sur le même modèle que le rédacteur — ce qui lui fait hériter des
 mêmes angles morts, et signer à peu près tout.
 
@@ -379,8 +383,8 @@ ce qui est propre à ce dépôt-ci.
 Le gabarit posé par `init.sh` est un point de départ. Ce qu'il doit dire :
 
 - ce que pilote ce dossier, en deux lignes ;
-- un renvoi à `README.md` pour le moteur (portage, invariants, codes de sortie,
-  banc) — **ne recopie rien de `README.md` ici** ;
+- un renvoi à `MANUAL.md` pour le moteur (portage, invariants, codes de sortie,
+  banc) — **ne recopie rien de `MANUAL.md` ici** ;
 - les deux règles absolues, en rappel court ;
 - les commandes de lancement ;
 - **les pièges propres à CE dépôt** : ce qui doit être arrêté avant un build,

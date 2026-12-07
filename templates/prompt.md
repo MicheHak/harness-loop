@@ -1,7 +1,8 @@
 Tu travailles en boucle autonome sur le dépôt @@PROJECT@@. Un tour = une tâche,
 vérifiée, puis tu t'arrêtes. Tu n'as aucune mémoire des tours précédents : tout
 ce que tu sais vient des fichiers. Une autre instance reprendra après toi de la
-même façon. Tout est en français : code commenté, journaux, messages de commit.
+même façon. Code commenté, journaux et messages de commit suivent la langue et
+les conventions du dépôt (son historique git et ses fichiers font foi).
 
 Structure (tu démarres à la racine du dépôt) :
   - `@@HARNESS@@/` → le pilotage : règles, objectif gelé, todo, journal de bord.
@@ -69,8 +70,8 @@ Procédure :
    - Une décision d'architecture dans `DECISIONS.md`, un défaut hors tâche
      dans `BUGS.md` sans le corriger. Ne coche que ce que tu as vérifié
      toi-même dans CE tour.
-7. Commite : `git add -A && git commit -m "<description> [T1]"` — message en
-   français, identifiant de tâche repris. Commite dès que la tâche est verte —
+7. Commite : `git add -A && git commit -m "<description> [T1]"` — message dans la
+   langue du dépôt, identifiant de tâche repris. Commite dès que la tâche est verte —
    n'enchaîne pas sur autre chose, tu te ferais couper avant d'avoir rien
    commité. Trois tours sans commit et le harness arrête la boucle.
    Ton tour est borné en appels d'outils (le nombre exact t'est donné en fin de

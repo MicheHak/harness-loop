@@ -86,6 +86,40 @@ class MonitorServerTest(unittest.TestCase):
                     _, errors = process.communicate(timeout=10)
                     self.assertEqual(errors, "")
 
+    def test_foreign_host_and_escaping_link_are_refused(self):
+        script = str(Path(__file__).with_name("monitor-server.py"))
+        with tempfile.TemporaryDirectory(prefix="harness-monitor-test-") as temporary:
+            root = Path(temporary).resolve()
+            project = root / "project"
+            (project / "logs").mkdir(parents=True)
+            (project / "harness-monitor.html").write_text("monitor", encoding="utf-8")
+            secret = root / "secret.txt"
+            secret.write_text("credentials", encoding="utf-8")
+            try:
+                (project / "logs" / "link.txt").symlink_to(secret)
+            except OSError:
+                self.skipTest("symlinks unavailable on this machine")
+            process = subprocess.Popen([sys.executable, script, "--directory", str(project)],
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                output = queue.Queue()
+                threading.Thread(target=lambda: output.put(process.stdout.readline()), daemon=True).start()
+                url = output.get(timeout=15).strip()
+                port = url.split(":")[2].split("/")[0]
+                with urlopen(url, timeout=5) as response:
+                    self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+                for target, headers, code in [
+                    (url, {"Host": "evil.example:" + port}, 403),
+                    (url.replace("harness-monitor.html", "logs/link.txt"), {}, 404),
+                ]:
+                    with self.assertRaises(HTTPError) as caught:
+                        urlopen(Request(target, headers=headers), timeout=5)
+                    self.assertEqual(caught.exception.code, code, target)
+                    caught.exception.close()
+            finally:
+                process.terminate()
+                process.communicate(timeout=10)
+
 
 if __name__ == "__main__":
     unittest.main()

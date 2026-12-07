@@ -25,7 +25,7 @@
 # Porter le harness ailleurs : `./harness/init.sh --export <dossier>` depuis un
 # harness existant (il n'exporte QUE le moteur), copier ce kit dans le nouveau
 # dépôt, puis `./harness/init.sh` — il détecte la pile, écrit `project.sh` et
-# une campagne vierge. Voir `README.md`, et `PORTAGE.md` pour le pas-à-pas.
+# une campagne vierge. Voir `MANUAL.md`, et `PORTAGE.md` pour le pas-à-pas.
 # Surtout PAS par copie du dossier entier : il embarquerait la campagne du
 # projet précédent, et le préflight refuserait de démarrer sur un fichier
 # protégé qui n'existe pas ici. Rien à modifier dans ce fichier.
@@ -991,6 +991,8 @@ heartbeat_start() {
     done
   ) &
   HEARTBEAT_PID=$!
+  # Détaché : son arrêt par KILL ne doit pas imprimer « Killed … » en fin de session.
+  disown "$HEARTBEAT_PID" 2>/dev/null || true
 }
 # La redirection porte sur `say` entier : le message part sur stderr, la copie
 # journalisée garde sa propre redirection et atterrit bien dans le fichier.
@@ -2360,9 +2362,9 @@ case "${1:-}" in
     exit 0 ;;
   # Arrêt PAR LE VERROU : le PID du chef y est écrit, on ne le cherche plus dans
   # `ps` (où les sous-shells de loop.sh portent la même ligne de commande — un
-  # filtre s'est même tué lui-même, vécu). TERM suffit : la boucle sort en 130
-  # dès que l'agent en cours a rendu la main, rend le verrou, consigne un examen
-  # en attente. Un verrou orphelin (PID mort) se lève ici, et seulement ici.
+  # filtre s'est même tué lui-même, vécu). La demande passe par un
+  # fichier (voir plus bas) : la boucle sort en 130 dès que l'agent en cours a
+  # rendu la main, rend le verrou, consigne un examen en attente. Un verrou orphelin (PID mort) se lève ici, et seulement ici.
   --stop)
     [ -d "$H/.lock" ] || { say "✔ aucun verrou : aucune boucle ne tourne ici"; exit 0; }
     p="$(lock_info pid)"
@@ -2858,7 +2860,7 @@ CONT
       break
     fi
     if [ "$rc" -eq 124 ]; then
-      say "⚠ code 124 après ${elapsed}s, bien avant la borne du tour (${turn_limit}s) : ce n'est PAS le chien de garde — le CLI est sorti de lui-même$(case "$res" in *subtype=aucun*|'') printf ' (aucune ligne result : mort avant la fin du tour)' ;; esac) → $base.log, $base.err"
+      say "⚠ code 124 après ${elapsed}s, bien avant la borne du tour (${turn_limit}s) : ce n'est PAS le chien de garde — le CLI est sorti de lui-même$(case "$res" in (*subtype=aucun*|'') printf ' (aucune ligne result : mort avant la fin du tour)' ;; esac) → $base.log, $base.err"
     fi
 
     # Plafond d'outils atteint : on REPREND la session au lieu de tout repayer.
@@ -3003,7 +3005,7 @@ CONT
     # seule compilation de vérification. On ne se fie plus à la parole de
     # l'agent : un tour coûte des minutes, cette garantie coûte des secondes.
     runtime_set verifying verification "suite du tour $turn"
-    say "… vérification de la suite (build + tests)"
+    say "… vérification de la suite de tests (TEST_CMD)"
     if verify_suite "tour $turn"; then
       # Le VERT doit se dire, pas seulement le rouge : sans cette ligne,
       # `loop.log` ne contient un verdict que les jours où ça casse, et un

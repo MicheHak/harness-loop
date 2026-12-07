@@ -452,6 +452,19 @@ for (const provider of ['claude', 'codex']){
   chk('KPI jetons : rien d\'ajouté sans appel non mesuré', !/\?/.test(nodes.get('k-tokens').textContent), nodes.get('k-tokens').textContent);
 }
 
+// Données hostiles : turns.tsv vit dans l'arbre de l'agent, qui peut y écrire
+// n'importe quoi. Aucun champ ne doit fabriquer de balise dans le rendu.
+{
+  const {S, render} = context.view;
+  const evil = '"><img/src/onerror=alert(1)>';
+  S.scope = 'all';
+  S.turnsRaw = `2026-09-09 12:01:00\tT1\tessai1\t3s\trc=0\tsubtype=${evil} task=${evil} cost_usd=1\n`;
+  render();
+  const html = [...nodes.values()].map(n => n.innerHTML || '').join('\n');
+  chk('données hostiles : aucune balise injectée depuis turns.tsv', !/<img/i.test(html), html.match(/.{0,40}<img.{0,40}/i));
+  S.turnsRaw = '';
+}
+
 async function networkChecks(){
   const {S, conditionalGet, pollLive, scopedTurns} = context.view;
   const log = '═══ session 0908-1200 · campagne · 2026-09-08 12:00:00 ═══\n═══ session 0909-1200 · campagne · 2026-09-09 12:00:00 ═══\n';

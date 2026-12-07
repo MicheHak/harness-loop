@@ -1501,7 +1501,7 @@ if [ "$FILTER" = "" ] || case "export" in *"$FILTER"*) true ;; *) false ;; esac;
   ( cd "$HERE/.." && bash "$HERE/init.sh" --export "$kit" >"$ROOT/kit.out" 2>&1 )
   manque=""; fuite=""
   for f in loop.sh digest.py init.sh lint.sh fake-agent.sh selftest.sh monitor-test.js \
-           harness-monitor.html README.md PORTAGE.md VERSION; do
+           harness-monitor.html README.md MANUAL.md PORTAGE.md LICENSE VERSION; do
     [ -f "$kit/$f" ] || manque="$manque $f"
   done
   [ -d "$kit/templates" ] || manque="$manque templates/"
@@ -1774,6 +1774,7 @@ if [ "$FILTER" = "" ] || case "lint" in *"$FILTER"*) true ;; *) false ;; esac; t
   lint_case "lint-tableau-nu"       1 "echo 'f \"\${ZZZ[@]}\"' >> harness/loop.sh"
   lint_case "lint-sed-i-gnu"        1 "echo 'sed -i s/a/b/ fichier' >> harness/loop.sh"
   lint_case "lint-drapeau-gnu"      1 "echo 'readlink -f \"\$0\"' >> harness/loop.sh"
+  lint_case "lint-case-substitution" 1 "echo 'x=\"\$(case \"\$v\" in a*) echo a ;; esac)\"' >> harness/loop.sh"
 # lint-ignore-end
   # Le nom du DOSSIER du dépôt est déduit lui aussi : un dossier dont le nom
   # est une SOUS-CHAÎNE d'un identifiant légitime du moteur déclenchait un

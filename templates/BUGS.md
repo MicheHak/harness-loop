@@ -17,7 +17,8 @@
 > est la file de CE projet. Si ce qui cloche vient du harness lui-même (la
 > boucle, le préflight, le banc, `init.sh`, une commande, un message trompeur),
 > c'est la **règle 4** qui s'applique : ouvrir une **issue GitHub sur
-> MicheHak/skill_agent_harness-**, tout de suite. Le corriger ici serait perdu au prochain
+> MicheHak/harness-loop**, tout de suite. Ce dépôt est public : l'issue décrit le
+> défaut du moteur, jamais ce projet (ni nom, ni code, ni donnée). Le corriger ici serait perdu au prochain
 > portage (règle 3), et le taire condamne le projet suivant à le redécouvrir.
 > Dire ce qui était attendu, ce qui s'est produit, et comment le reproduire.
 <!-- # lint-ignore-end -->
