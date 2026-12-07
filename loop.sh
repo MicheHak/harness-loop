@@ -51,6 +51,8 @@
 #  18 arrêt de processus non confirmé (marqueur logs/stop-unconfirmed, cf. --confirm-stopped)
 #  19 tâche déclarée bloquée par l'agent (BLOCKERS_SECTION de PROGRESS.md)
 #  21 clé d'API écrite dans le dépôt (PAID_API_TASKS) — rien n'est commité par-dessus
+#  22 examens manquants : REVIEW_UNAVAILABLE_MAX indisponibles d'affilée, ou COMPLETE avec logs/review-missing non vide
+#  23 COMPLETE vérifié, mais la suite d'acceptation cachée (ACCEPTANCE_CMD) est rouge — travail gardé
 # 130 arrêt : signal (Ctrl-C, TERM, --stop-now — agent interrompu) ou --stop (l'agent finit, rien n'est vérifié)
 # Usage (depuis la racine ou n'importe où) :
 #   ./harness/loop.sh [--check | --reset | --rescue | --pause | --stop | --stop-now
@@ -279,6 +281,10 @@ MAX_WALL_MINUTES="${MAX_WALL_MINUTES:-120}"
 # (idem MAX_TURNS) — lu en tête du tour suivant, appliqué, consommé (cf. hot_settings).
 # Rejeux d'une vérification ROUGE avant de la compter (cf. verify_suite).
 VERIFY_RETRIES="${VERIFY_RETRIES:-1}"
+# La suite d'acceptation CACHÉE : jouée au seul COMPLETE, jamais citée à l'agent
+# ni à l'examinateur ; vide = coupée. Hors de l'environnement des enfants, sinon
+# l'agent la lirait dans le sien.
+ACCEPTANCE_CMD="${ACCEPTANCE_CMD:-}"; export -n ACCEPTANCE_CMD
 # ── L'EXAMEN ── un second agent relit le tour et rend un verdict (cf. run_audit).
 # Actif par défaut : une suite verte prouve qu'on n'a rien cassé, jamais que la
 # tâche est faite. 0 = coupé.
@@ -298,6 +304,9 @@ CODEX_BIN="${CODEX_BIN:-codex}"
 # BUGS.md et la campagne avance : un examen sans fin ne rend rien, et un
 # examinateur zélé trouvera toujours une virgule à redire.
 AUDIT_MAX_ROUNDS="${AUDIT_MAX_ROUNDS:-3}"
+# Examens indisponibles D'AFFILÉE avant l'arrêt (code 22) : l'examinateur est en
+# panne, chaque tour suivant passerait sans relecture. 0 = jamais.
+REVIEW_UNAVAILABLE_MAX="${REVIEW_UNAVAILABLE_MAX:-3}"
 # Plafond d'appels d'outils de l'examinateur : il lit et rejoue la suite, il
 # n'écrit pas — c'est une fraction du travail d'un tour.
 AUDIT_MAX_TURNS="${AUDIT_MAX_TURNS:-30}"
@@ -1233,7 +1242,7 @@ verify_script() {   # $1 = TEST_CMD → le script que ce shell exécute
 # ROUGES qui ont coûté des tours et fait rejeter un COMPLETE légitime).
 # Best-effort : un crochet qui échoue ne rougit pas la suite.
 VERIFY_LOG=""
-tests_pass()  {   # $1 = étiquette du run, pour le journal de vérification
+tests_pass()  {   # $1 = étiquette du run ; $2 = acceptance : ACCEPTANCE_CMD, dans son propre journal
   bounded_run "$PREFLIGHT_TIMEOUT" bash -c "${STOP_APP:-true}" >/dev/null 2>&1
   if type project_preverify >/dev/null 2>&1; then bounded_run "$VERIFY_TIMEOUT" project_preverify >/dev/null 2>&1; fi
   # La sortie de la suite est GARDÉE. Jetée dans /dev/null, un code 11 disait « rouge
@@ -1242,7 +1251,7 @@ tests_pass()  {   # $1 = étiquette du run, pour le journal de vérification
   # peut arriver ici avant que la boucle l'ait créé, et un journal non ignoré
   # salirait l'arbre qu'on est en train de sauver.
   mkdir -p "$H/logs" 2>/dev/null; [ -f "$H/logs/.gitignore" ] || printf '*\n' > "$H/logs/.gitignore"
-  VERIFY_LOG="$H/logs/verify-${turn:-0}-${SESSION:-manuel}.log"
+  VERIFY_LOG="$H/logs/${2:-verify}-${turn:-0}-${SESSION:-manuel}.log"
   # Le code de sortie vu par le parent ne suffit pas à certifier un VERT : sous
   # Windows, un shell de vérification tué de l'extérieur (`taskkill /F`) a été
   # rapporté en 0 — et `--rescue` a commité « tests verts » sur un journal qui
@@ -1250,13 +1259,14 @@ tests_pass()  {   # $1 = étiquette du run, pour le journal de vérification
   # qui exécute TEST_CMD ATTESTE donc lui-même sa fin, code compris : en fin de
   # script, et par un trap EXIT pour un `exit` explicite. Un shell tué sans
   # dérouler sa sortie n'écrit rien, et un vert sans attestation est refusé.
-  local attest rc got
+  local attest rc got cmd
+  cmd="$(test_cmd_now)"; [ "${2:-}" = acceptance ] && cmd="$ACCEPTANCE_CMD"
   attest="$H/logs/verify-attest.$$"
   rm -f "$attest"
   {
     printf '\n═══ %s · %s ═══\n' "$(date '+%Y-%m-%d %H:%M:%S')" "${1:-verification}"
     export HARNESS_VERIFY_ATTEST="$attest"
-    bounded_run "$VERIFY_TIMEOUT" bash -c "$(verify_script "$(test_cmd_now)")"
+    bounded_run "$VERIFY_TIMEOUT" bash -c "$(verify_script "$cmd")"
   } >> "$VERIFY_LOG" 2>&1
   rc=$?
   got="$(head -1 "$attest" 2>/dev/null | tr -d '\r\n ')"
@@ -1282,7 +1292,7 @@ tests_pass()  {   # $1 = étiquette du run, pour le journal de vérification
 # Chaque appel laisse une note VERIFY dans turns.tsv (durée totale, verdict,
 # runs) et VERIFY_DUR pour la ligne du verdict vert (issue #33).
 VERIFY_DUR=""
-verify_suite() {   # $1 = contexte (tour N, sauvetage, complete)
+verify_suite() {   # $1 = contexte (tour N, sauvetage, complete) ; $2 = acceptance, cf. tests_pass
   local n="${VERIFY_RETRIES:-1}" i=1 t0 t_all verdict=rouge
   # Non entier (`1+1`) : `[ -gt ]` échouait sans jamais sortir de la boucle. `????*`
   # écarte aussi ce qui déborderait `10#` ; `10#` lit `08` en décimal, pas en octal.
@@ -1292,7 +1302,7 @@ verify_suite() {   # $1 = contexte (tour N, sauvetage, complete)
   t_all="$(date +%s)"
   while :; do
     t0="$(date +%s)"
-    if tests_pass "$1 · run $i"; then
+    if tests_pass "$1 · run $i" "${2:-}"; then
       verdict=vert
       if [ "$i" -gt 1 ]; then
         verdict=flake
@@ -2104,18 +2114,28 @@ audit_conclude() {
   [ "$COLLAB_MODE" = dual-review ] && audit_reviewers="$REVIEW_PROVIDER_RESOLVED+$PROVIDER"
   REVIEWS_RUN=$(( ${REVIEWS_RUN:-0} + 1 ))
   if [ "$audit_state" = indisponible ]; then
-    # Jamais bloquant : une panne de l'examinateur ne doit pas arrêter une
-    # campagne, ni consommer le budget d'assèchement de la tâche. Mais compté :
-    # la fin de campagne dit combien de tours personne n'a examinés (#28).
+    # Non bloquant pour CE tour : une panne passagère de l'examinateur n'arrête
+    # pas la campagne ni ne consomme le budget d'assèchement. Mais compté, et
+    # gardé d'une session à l'autre : trois campagnes ont fini en code 0 sans un
+    # seul examen (#28) — COMPLETE refuse désormais le 0 (review_missing_gate).
     REVIEWS_UNAVAILABLE=$(( ${REVIEWS_UNAVAILABLE:-0} + 1 ))
     say "⚠ review unavailable for this turn ($audit_cost \$, $audit_s s) — not blocking, the campaign goes on"
     printf '%s\tT%s\t%s\texamen=—\tretouches=—\tverdict=indisponible\treviewers=%s\tcost_usd=%s\n' \
       "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "${audit_task:-?}" "$audit_reviewers" "$audit_cost" >> "$H/logs/audit.tsv"
+    printf '%s\tT%s\t%s\t%s\n' "${audit_task:-?}" "$turn" "${SESSION:-}" "$(head_sha)" >> "$H/logs/review-missing"
     if [ "$audit_pending" -eq 1 ]; then
       say "⚠ fix rounds for ${audit_task:-the task} INTERRUPTED for lack of a verdict — fixes $audit_hist, to review by hand"
       audit_flush "review unavailable after the fix" || die "commit of the review debt refused; report kept" 15
     fi
+    # Après la dette, pour qu'elle soit commitée ; un budget épuisé n'est pas une
+    # panne de l'examinateur, son propre arrêt (10, 13) passe d'abord.
+    review_unavailable_streak=$(( ${review_unavailable_streak:-0} + 1 ))
+    if [ "$REVIEW_UNAVAILABLE_MAX" -gt 0 ] && [ "$review_unavailable_streak" -ge "$REVIEW_UNAVAILABLE_MAX" ] \
+       && [ "${BUDGET_STOP:-0}" -eq 0 ]; then
+      die "review unavailable $review_unavailable_streak times in a row (REVIEW_UNAVAILABLE_MAX=$REVIEW_UNAVAILABLE_MAX): the reviewer is down and every later turn would go unreviewed — work committed; fix the reviewer (last cause: $audit_base.log), then restart. The unreviewed turns are listed in $H/logs/review-missing" 22
+    fi
   else
+    review_unavailable_streak=0
     # L'INDICATEUR : ce que cette tâche a coûté d'examens, et combien de
     # retouches à chacun. Trois destinations parce qu'il y a trois lecteurs —
     # la console et `loop.log` pour qui regarde tourner, `audit.tsv` pour la
@@ -2152,6 +2172,24 @@ audit_conclude() {
       say "⚠ REVIEW of ${audit_task:-the task}: $audit_n fix(es) — review $audit_round/$AUDIT_MAX_ROUNDS, fixes $audit_hist · $audit_cost \$ · $audit_s s; the next turn fixes them (no new task)"
     fi
   fi
+}
+
+# Les deux gardes de la fin en code 0, sur une suite déjà vérifiée verte. Les
+# examens manquants d'abord (un fichier lu), l'acceptation ensuite (une suite
+# jouée). parallel.sh extrait la première : sa fin heureuse obéit à la même règle.
+# Comme BLOCKERS_SECTION : tant qu'un humain n'a pas relu ces tours et supprimé
+# le fichier, aucune relance ne sort en 0.
+review_missing_gate() {
+  [ "${AUDIT:-1}" != 0 ] && [ -s "$H/logs/review-missing" ] || return 0
+  die "COMPLETE verified, but $(grep -c . "$H/logs/review-missing") review(s) never happened (task(s): $(cut -f1 "$H/logs/review-missing" | sort -u | tr '\n' ' ' | sed 's/ $//')) — review those turns by hand (task, turn, session, commit: $H/logs/review-missing), then delete that file and restart" 22
+}
+# Rouge ⇒ 23, rien n'est rendu à l'agent : la suite qu'il voit est verte, celle-ci
+# non — c'est à un humain de trancher. status.txt reste COMPLETE : une relance
+# rejoue les deux suites sans lancer d'agent.
+acceptance_gate() {
+  [ -n "$ACCEPTANCE_CMD" ] || return 0
+  verify_suite acceptance acceptance && { say "✔ hidden acceptance suite green (ACCEPTANCE_CMD)"; return 0; }
+  die "COMPLETE verified, but the hidden acceptance suite (ACCEPTANCE_CMD) is RED — work committed and kept, nothing is sent back to the agent: a human decides (output: $VERIFY_LOG)" 23
 }
 
 # ── LES CAPACITÉS DU PROJET ─────────────────────────────────────────────────
@@ -2635,6 +2673,7 @@ preflight() {
   for t in "$RESCUE_MAX" "$INFRA_FAILURE_MAX"; do
     case "$t" in ''|*[!0-9]*|0) die "RESCUE_MAX/INFRA_FAILURE_MAX must be a positive integer" ;; esac
   done
+  case "$REVIEW_UNAVAILABLE_MAX" in ''|*[!0-9]*) die "REVIEW_UNAVAILABLE_MAX must be an integer (0 = never stop)" ;; esac
   command -v "$AGENT_BIN" >/dev/null      || die "agent not found: $AGENT_BIN (install the chosen CLI, or set AGENT_BIN and AGENT_PROVIDER)"
   say "  provider: $PROVIDER · CLI: $AGENT_BIN"
   case "$PROVIDER_PREFLIGHT" in auto|strict|off) ;; *) die "invalid PROVIDER_PREFLIGHT" ;; esac
@@ -2808,9 +2847,12 @@ preflight() {
         say "  and picking one DIFFERENT from the writer${MODEL:+ (MODEL=$MODEL)} is the whole point: same provider, same blind spots"
       fi
     fi
+    say "  missing reviews: COMPLETE exits 22 while $H/logs/review-missing lists a turn$([ -s "$H/logs/review-missing" ] && printf ' (%s now)' "$(grep -c . "$H/logs/review-missing")"); $REVIEW_UNAVAILABLE_MAX unavailable in a row stop the campaign (REVIEW_UNAVAILABLE_MAX, 0 = never)"
   else
     say "⚠ review DISABLED (AUDIT=0) — a green but HOLLOW turn will be caught by no one before the human review"
   fi
+  # Annoncée, jamais citée : la commande n'a rien à faire dans un journal que l'agent peut lire.
+  [ -z "$ACCEPTANCE_CMD" ] || say "  hidden acceptance suite: ACTIVE (ACCEPTANCE_CMD, run only at COMPLETE, absent from the agent's and the reviewer's instructions; red ⇒ code 23)"
   # Les deux règles absolues (cf. README) : générique, et portable Windows /
   # macOS / Linux. Un AVERTISSEMENT ici, pas un refus — une campagne ne doit pas
   # être bloquée par un manquement cosmétique. Le banc, lui, échoue pour de bon.
@@ -3156,9 +3198,16 @@ fi
 # VÉRIFIE (gratuit) et l'on sort en 0, sans lancer un agent qui n'a rien à faire
 # et facture quand même (vécu : une troisième boucle lancée sur une campagne
 # close). Suite rouge ⇒ le COMPLETE est faux, on repasse en cours, un tour répare.
-if is_complete && [ "$DONE0" -eq "$TODOS" ]; then
+if is_complete && [ "$DONE0" -eq "$TODOS" ] && [ "$audit_pending" -eq 1 ]; then
+  # L'examen DÛ ci-dessus a rendu des retouches : comme en cours de session, elles
+  # priment sur le COMPLETE — sinon on_exit les versait dans BUGS.md et l'on sortait en 0.
+  say "⚠ COMPLETE written while the owed review of ${audit_task:-the last task} awaits $audit_n fix(es) → IN_PROGRESS, the first turn fixes them"
+  audit_complete_refused=1
+  echo IN_PROGRESS > "$H/status.txt"
+elif is_complete && [ "$DONE0" -eq "$TODOS" ]; then
   say "ℹ status.txt says COMPLETE and $DONE0/$TODOS task(s) ticked — verifying without launching an agent"
   if verify_suite "complete (resume)"; then
+    review_missing_gate; acceptance_gate
     say "✔ campaign already COMPLETE, verified by the harness — nothing to launch"
     [ -n "${FINISH_HINT:-}" ] && say "ℹ $FINISH_HINT"
     exit 0
@@ -3731,8 +3780,10 @@ CONT
       echo IN_PROGRESS > "$H/status.txt"
     else
       verify_suite complete && {
-        say "✔ COMPLETE verified by the harness in $turn turn(s)"
         [ "${REVIEWS_UNAVAILABLE:-0}" -gt 0 ] && say "⚠ $REVIEWS_UNAVAILABLE of ${REVIEWS_RUN:-0} review(s) this session were unavailable: those turns were NOT reviewed — causes in $H/logs/audit.tsv and the audit-*.log files"
+        # Avant le ✔ : le monitor lit cette ligne comme une campagne finie.
+        review_missing_gate; acceptance_gate
+        say "✔ COMPLETE verified by the harness in $turn turn(s)"
         [ -n "${FINISH_HINT:-}" ] && say "ℹ $FINISH_HINT"; exit 0; }
       say "⚠ COMPLETE claimed but the tests fail → refused, going on"
       echo IN_PROGRESS > "$H/status.txt"

@@ -1101,7 +1101,8 @@ if [ "$FILTER" = "" ] || case "examen" in *"$FILTER"*) true ;; *) false ;; esac;
   # pas une dépendance. Sans verdict lisible, on le dit et on continue.
   run_examen "examen-indisponible" "commit-test complete" "audit-muet audit-clean" 3
   x=""
-  [ "$EXAMEN_RC" -eq 0 ] || x="$x code=$EXAMEN_RC"
+  # Le tour 2 a bien eu lieu ; c'est la FIN qui refuse le 0 (code 22, cf. garde-fin).
+  [ "$EXAMEN_RC" -eq 22 ] || x="$x code=$EXAMEN_RC"
   grep -q 'review unavailable' "$EXAMEN_DIR.out" || x="$x panne-non-signalee"
   # La cause, et le bilan en fin de campagne : sans eux, une campagne entière
   # pouvait finir en code 0 sans un examen, sans le dire (#28).
@@ -1189,6 +1190,146 @@ if [ "$FILTER" = "" ] || case "examen" in *"$FILTER"*) true ;; *) false ;; esac;
       ok "examen-desactive-ne-lance-rien (aucun second agent, aucun fichier)"
     fi
   fi
+fi
+
+# ── La fin en code 0 a deux gardes de plus ── un examen qui n'a jamais eu lieu
+# (trois campagnes ont fini en 0 sans un seul, #28) et une suite d'acceptation
+# CACHÉE : l'agent voit tous les tests qui le jugent, et le sceau du compte de
+# tests arrête une suppression, pas une assertion affaiblie.
+if [ "$FILTER" = "" ] || case "garde-fin" in *"$FILTER"*) true ;; *) false ;; esac; then
+  echo "── La fin en code 0 : examens manquants (22), acceptation cachée (23) ──"
+  run_gate() {   # $1 = dépôt, $2 = scénarios de tour, $3 = scénarios d'examen, $4… = environnement
+    local d="$1" scen="$2" aud="$3"; shift 3
+    ( cd "$d" && env FAKE_SCENARIOS="$scen" FAKE_AUDIT_SCENARIOS="$aud" \
+        AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=5 RETRY_WAIT=0 API_RETRY_WAIT=1 TURN_TIMEOUT=120 \
+        "$@" bash ./harness/loop.sh > "$d.out" 2>&1 )
+  }
+
+  # (a) L'examinateur en panne : N indisponibles d'affilée arrêtent tout, sans rien
+  # perdre — trois tours commités, la dette du tour de correction dans BUGS.md.
+  d="$(setup garde-fin-pannes-d-affilee)"
+  run_gate "$d" "commit-test commit-test commit-test commit-test" "audit-1 audit-muet audit-muet" \
+    AUDIT=1 REVIEW_UNAVAILABLE_MAX=2; got=$?
+  x=""
+  [ "$got" -eq 22 ] || x="$x code=$got"
+  [ "$(cat "$d/harness/logs/.fake-turn" 2>/dev/null)" = 3 ] || x="$x tour-de-trop"
+  [ "$(grep -c . "$d/harness/logs/review-missing" 2>/dev/null)" = 2 ] || x="$x review-missing"
+  grep -q '^reason=review unavailable 2 times in a row' "$d/harness/logs/runtime.state" 2>/dev/null || x="$x motif-runtime"
+  [ "$(git -C "$d" log --oneline | grep -c 'fake agent: task')" = 3 ] || x="$x travail-perdu"
+  git -C "$d" show HEAD:harness/BUGS.md 2>/dev/null | grep >/dev/null -e 'Inconclusive review' || x="$x dette-non-commitee"
+  [ -z "$(git -C "$d" status --porcelain)" ] || x="$x arbre-sale"
+  [ -z "$x" ] && ok "garde-fin-pannes-d-affilee (2 indisponibles d'affilée → 22, travail et dette commités)" \
+              || { ko "garde-fin-pannes-d-affilee :$x"; tail -4 "$d.out"; }
+
+  # (b) Un seul examen manquant, puis COMPLETE : 22, et d'une session à l'autre
+  # tant qu'un humain n'a pas supprimé logs/review-missing — sans relancer d'agent.
+  d="$(setup garde-fin-examen-manquant)"
+  run_gate "$d" "commit-test complete" "audit-muet audit-clean" AUDIT=1; got=$?
+  x=""
+  [ "$got" -eq 22 ] || x="$x code=$got"
+  grep -q 'review(s) never happened (task(s): T1)' "$d.out" || x="$x taches-non-nommees"
+  grep -q '^reason=COMPLETE verified, but 1 review(s) never happened' "$d/harness/logs/runtime.state" 2>/dev/null || x="$x motif-runtime"
+  grep -q 'COMPLETE verified by the harness' "$d.out" && x="$x fin-annoncee"
+  run_gate "$d" "nothing" "" AUDIT=1; got=$?
+  [ "$got" -eq 22 ] || x="$x relance=$got"
+  rm -f "$d/harness/logs/review-missing"
+  run_gate "$d" "nothing" "" AUDIT=1; got=$?
+  [ "$got" -eq 0 ] || x="$x apres-relecture=$got"
+  grep -q 'campaign already COMPLETE' "$d.out" || x="$x chemin-de-reprise"
+  [ "$(cat "$d/harness/logs/.fake-turn" 2>/dev/null)" = 2 ] || x="$x agent-relance"
+  [ -z "$x" ] && ok "garde-fin-examen-manquant (COMPLETE → 22 tant que review-missing existe, 0 ensuite)" \
+              || { ko "garde-fin-examen-manquant :$x"; tail -4 "$d.out"; }
+
+  # (c) AUDIT=0 : aucun examen promis, aucune garde — même sur un vieux review-missing.
+  d="$(setup garde-fin-sans-examen)"
+  mkdir -p "$d/harness/logs" && printf '*\n' > "$d/harness/logs/.gitignore"
+  printf 'T1\tT1\t0101-0000\tdeadbeef\n' > "$d/harness/logs/review-missing"
+  run_gate "$d" "commit-test complete" "" AUDIT=0; got=$?
+  [ "$got" -eq 0 ] && ok "garde-fin-sans-examen (AUDIT=0 : pas de garde)" \
+                   || { ko "garde-fin-sans-examen code=$got"; tail -4 "$d.out"; }
+
+  # Un examen DÛ rejoué au démarrage d'une campagne COMPLETE rend des retouches :
+  # elles priment, comme en cours de session — un tour de correction, pas un 0.
+  d="$(setup garde-fin-examen-du-complete)"
+  run_gate "$d" "commit-test complete" "" AUDIT=0; got=$?
+  x=""
+  [ "$got" -eq 0 ] || x="$x campagne=$got"
+  printf 'sha0=%s\nhead=%s\ntask=T1\nmodel=\nline=- [x] **[T1]** première\n' \
+    "$(git -C "$d" rev-parse HEAD~1)" "$(git -C "$d" rev-parse HEAD)" > "$d/harness/logs/audit-owed"
+  # Le compteur du faux agent continue : tour 3 = la correction, tour 4 = le COMPLETE.
+  run_gate "$d" "nothing nothing commit-test complete" "audit-1 audit-clean" AUDIT=1; got=$?
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  grep -q 'review OWED' "$d.out" || x="$x examen-du-non-rejoue"
+  grep -q 'campaign already COMPLETE' "$d.out" && x="$x sortie-sans-correction"
+  grep -q 'FIX turn' "$d.out" || x="$x pas-de-tour-de-correction"
+  grep -q 'REVIEW of T1: CLEAN' "$d.out" || x="$x correction-non-examinee"
+  [ "$(cat "$d/harness/logs/.fake-turn" 2>/dev/null)" = 4 ] || x="$x tours=$(cat "$d/harness/logs/.fake-turn" 2>/dev/null)"
+  [ -z "$x" ] && ok "garde-fin-examen-du-complete (retouches d'un examen dû → tour de correction, pas de 0 direct)" \
+              || { ko "garde-fin-examen-du-complete :$x"; tail -6 "$d.out"; }
+
+  # (d) La suite cachée rouge : 23, travail commité, rien rendu à l'agent (aucun tour
+  # de plus). Ses tests vivent HORS du dépôt ; verte, la relance sort en 0 sans agent.
+  d="$(setup garde-fin-acceptation)"
+  acc="grep -q ACCEPTED '$ROOT/garde-fin-acceptation.flag'"
+  run_gate "$d" "commit-test complete" "" "ACCEPTANCE_CMD=$acc"; got=$?
+  x=""
+  [ "$got" -eq 23 ] || x="$x code=$got"
+  [ "$(cat "$d/harness/logs/.fake-turn" 2>/dev/null)" = 2 ] || x="$x rendu-a-l-agent"
+  git -C "$d" log --oneline | grep >/dev/null -e 'campaign finished' || x="$x travail-perdu"
+  [ -z "$(git -C "$d" status --porcelain)" ] || x="$x arbre-sale"
+  [ "$(tr -d '[:space:]' < "$d/harness/status.txt")" = COMPLETE ] || x="$x status-touche"
+  ls "$d"/harness/logs/acceptance-*.log >/dev/null 2>&1 || x="$x journal-absent"
+  grep -q '^exit_code=23$' "$d/harness/logs/runtime.state" 2>/dev/null || x="$x runtime"
+  grep -q 'hidden acceptance suite: ACTIVE' "$d.out" || x="$x preflight-muet"
+  grep -qF "$acc" "$d.out" && x="$x commande-affichee"
+  echo ACCEPTED > "$ROOT/garde-fin-acceptation.flag"
+  run_gate "$d" "nothing" "" "ACCEPTANCE_CMD=$acc"; got=$?
+  [ "$got" -eq 0 ] || x="$x verte=$got"
+  grep -q 'hidden acceptance suite green' "$d.out" || x="$x acceptation-non-rejouee"
+  [ "$(cat "$d/harness/logs/.fake-turn" 2>/dev/null)" = 2 ] || x="$x agent-relance"
+  [ -z "$x" ] && ok "garde-fin-acceptation (rouge → 23 travail gardé, verte → 0)" \
+              || { ko "garde-fin-acceptation :$x"; tail -4 "$d.out"; }
+
+  # (e) La commande n'atteint ni la consigne du tour, ni celle de l'examen, ni
+  # l'environnement de l'agent — et une suite verte laisse passer le COMPLETE.
+  d="$(setup garde-fin-acceptation-hors-consignes)"
+  run_gate "$d" "commit-test complete" "audit-clean audit-clean" AUDIT=1 \
+    "ACCEPTANCE_CMD=true # acceptance-marker-7f3a"; got=$?
+  x=""
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  ls "$d"/harness/logs/turn-*.prompt.md >/dev/null 2>&1 || x="$x consigne-de-tour-absente"
+  ls "$d"/harness/logs/audit-*.prompt.md >/dev/null 2>&1 || x="$x consigne-d-examen-absente"
+  grep -lF 'acceptance-marker-7f3a' "$d"/harness/logs/*.prompt.md 2>/dev/null | grep >/dev/null -e . && x="$x commande-dans-une-consigne"
+  grep -q 'ACCEPTANCE_CMD=set' "$d/harness/logs/.fake-env" 2>/dev/null && x="$x commande-dans-l-environnement"
+  grep -q 'hidden acceptance suite green' "$d.out" || x="$x acceptation-non-jouee"
+  [ -z "$x" ] && ok "garde-fin-acceptation-hors-consignes (ni consigne, ni examen, ni environnement)" \
+              || { ko "garde-fin-acceptation-hors-consignes :$x"; tail -4 "$d.out"; }
+
+  # (f) parallel.sh : chaque ouvrier jouerait l'acceptation sur SA tâche → refusée.
+  # La garde des examens, elle, tient : un ouvrier dont l'examinateur tombe arrête
+  # le chef (22) ; un ouvrier COMPLETE non examiné s'intègre, et le chef refuse son 0.
+  d="$(setup garde-fin-parallele)"
+  printf '# TODO\n\n- [ ] **[T1]** seule\n' > "$d/harness/TODO.md"
+  ( cd "$d" && git add -A && git commit -qm 'banc : une tâche' ) >/dev/null 2>&1
+  ( cd "$d" && env ACCEPTANCE_CMD=true bash ./harness/parallel.sh 1 --check > "$d.check.out" 2>&1 ); got=$?
+  x=""
+  { [ "$got" -eq 1 ] && grep -q 'ACCEPTANCE_CMD is not supported' "$d.check.out"; } || x="$x acceptation-acceptee=$got"
+  run_par_gate() {   # $1 = dépôt, $2… = environnement
+    local d="$1"; shift
+    ( cd "$d" && env FAKE_SCENARIOS='commit-task complete' FAKE_AUDIT_SCENARIOS='audit-muet audit-clean' AUDIT=1 \
+        AGENT_BIN=./harness/fake-agent.sh WORKER_MAX_TURNS=4 PAR_POLL=1 RETRY_WAIT=0 API_RETRY_WAIT=1 TURN_TIMEOUT=120 \
+        "$@" bash ./harness/parallel.sh 1 > "$d.par.out" 2>&1 )
+  }
+  run_par_gate "$d" REVIEW_UNAVAILABLE_MAX=1; got=$?
+  [ "$got" -eq 22 ] && grep -q 'reviewer is unavailable' "$d.par.out" || x="$x panne-ouvrier=$got"
+  run_par_gate "$d"; got=$?
+  [ "$got" -eq 22 ] && grep -q 'never happened (task(s): T1)' "$d.par.out" || x="$x fin-du-chef=$got"
+  git -C "$d" log --oneline | grep >/dev/null -e 'integrate \[T1\]' || x="$x non-integre"
+  rm -f "$d/harness/logs/review-missing"
+  run_par_gate "$d"; got=$?
+  [ "$got" -eq 0 ] || x="$x apres-relecture=$got"
+  [ -z "$x" ] && ok "garde-fin-parallele (acceptation refusée, examens manquants remontés au chef)" \
+              || { ko "garde-fin-parallele :$x"; tail -6 "$d.par.out"; }
 fi
 
 # ── Un signal ARRÊTE la boucle ────────────────────────────────────────────
