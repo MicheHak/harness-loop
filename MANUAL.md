@@ -237,7 +237,7 @@ et le nombre de tests découverts) et `./harness/loop.sh`.
 
 | Réglage | Pourquoi il est délicat |
 |---|---|
-| `COLLECT_CMD` + `COLLECT_PATTERN` | ils comptent les tests, et le garde-fou anti-triche le plus important est « ce compte ne descend jamais ». Une ligne retenue par le motif doit valoir **exactement un test** : un motif trop large compte les lignes de build (compte gonflé, faux positifs à chaque tour sans rebuild), un motif trop étroit rend 0 et **désactive** le garde-fou. Vérifier le compte à la main ; la boucle prévient s'il tombe à 0. Quand lister proprement exige une compilation d'une minute, un `grep` sur les fichiers de test est un compteur suffisant : ce qu'on veut détecter, c'est une suppression. |
+| `COLLECT_CMD` + `COLLECT_PATTERN` | ils comptent les tests, et le garde-fou anti-triche le plus important est « ce compte ne descend jamais ». Une ligne retenue par le motif doit valoir **exactement un test** : un motif trop large compte les lignes de build (compte gonflé, faux positifs à chaque tour sans rebuild), un motif trop étroit rend 0 et **désactive** le garde-fou. Vérifier le compte à la main ; la boucle prévient s'il vaut 0 au démarrage, puis à **chaque** tour qui touche des fichiers de test sans le faire bouger de 0 (`TESTS-ZERO` dans `turns.tsv`). Quand lister proprement exige une compilation d'une minute, un `grep` sur les fichiers de test est un compteur suffisant : ce qu'on veut détecter, c'est une suppression. |
 | `DISALLOWED` | l'agent tourne en `--dangerously-skip-permissions` : le refus nominal est la **seule** barrière (une allowlist ne fait que pré-approuver, elle n'interdit rien). Cette liste dépend de la **machine** autant que du projet — les serveurs MCP branchés ici ne sont pas ceux d'ailleurs. La revoir avec `claude mcp list` à chaque portage. |
 | `TEST_PATHS_RE` | sert à trois choses : savoir quand recompter les tests, retrancher les chemins de test du signal `SANS-TEST`, et **refuser un sauvetage automatique quand un fichier de test a été supprimé**. Un motif qui ne correspond pas à l'arborescence réelle rend ce dernier garde-fou muet. |
 
@@ -670,7 +670,8 @@ lancement plutôt que dans `project.sh`.
 Par défaut, l'agent n'a pas de réseau au-delà de ce que laisse `DISALLOWED`, pas
 de Docker, et aucune commande qui facture (`templates/prompt.md` le dit). Un
 projet peut lui en accorder davantage dans `project.sh`. Chaque réglage est
-**coupé par défaut** : un projet qui n'en déclare aucun reçoit la consigne
+**coupé par défaut** (sauf `BLOCKERS_SECTION`, que le `project.sh` généré par
+`init.sh` active) : un projet qui n'en déclare aucun reçoit la consigne
 d'avant, octet pour octet. Dès qu'un réglage est actif, la boucle injecte à
 chaque tour, juste après `prompt.md`, une section « Capacités de ce projet »
 tirée des réglages — `prompt.md` est un fichier de campagne, on ne le retouche
@@ -685,7 +686,7 @@ pas pour ça.
 | `PAID_API_TASKS` | vide (coupé) | Identifiants des tâches (`T10 T11`) qui reçoivent `ANTHROPIC_API_KEY`, sous le nom `HARNESS_ANTHROPIC_API_KEY`. Hors d'elles, ni l'agent, ni l'examinateur, ni la suite de tests ne voient la clé. |
 | `PAID_API_SCRIPTS` | vide | Les seules commandes qui peuvent facturer pendant ces tâches ; la consigne les nomme. |
 | `PAID_API_MAX_TOKENS` | `0` (aucun) | Plafond cumulé de tokens facturés sur la campagne, mesuré par la fonction `project_paid_api_tokens` de `project.sh` (obligatoire avec un plafond). Atteint ⇒ code 13. |
-| `BLOCKERS_SECTION` | vide (coupé) | Titre de `PROGRESS.md` sous lequel l'agent déclare sa tâche bloquée. La boucle s'arrête (code 19). |
+| `BLOCKERS_SECTION` | `Blocages` dans le `project.sh` généré ; vide (coupé) s'il n'y figure pas | Titre de `PROGRESS.md` sous lequel l'agent déclare sa tâche bloquée. La boucle s'arrête (code 19). |
 | `TEST_CMD_FROM` | `()` | Tableau Bash de `'ID=commande'` : la commande s'ajoute à `TEST_CMD` (par `&&`) à partir du tour de la tâche `ID`. |
 
 ### Ce que la boucle tient elle-même
@@ -819,9 +820,9 @@ commandes n'ont **aucun** réseau, proxy local compris. Le seul interrupteur,
 ouvre tous les hôtes d'un coup, et que son shell honore alors le proxy dépend
 de l'environnement que Codex lui transmet (`shell_environment_policy`) — non
 vérifié. Docker sous ce bac à sable n'est pas documenté. Codex en **examinateur** n'est pas concerné : en lecture seule, il ne
-reçoit jamais la clé. `parallel.sh` refuse tous ces réglages : la clé resterait
-dans l'environnement du coordinateur, la suite intégrée ignorerait
-`TEST_CMD_FROM`, et N piles Docker se disputeraient les mêmes ports.
+reçoit jamais la clé. `parallel.sh` refuse tous ces réglages sauf
+`BLOCKERS_SECTION` : la clé resterait dans l'environnement du coordinateur, la
+suite intégrée ignorerait `TEST_CMD_FROM`, et N piles Docker se disputeraient les mêmes ports.
 
 ## Le chantier parallèle — plusieurs tâches de front (`parallel.sh`)
 
@@ -859,6 +860,11 @@ ouvrier 2 : worktree ../projet-par-t4, branche par/t4, loop.sh NORMAL ─┤─�
   la base à jour, le diff du premier essai en indice
   (`harness/logs/replay.diff`). Un rejeu (`PAR_REPLAY_MAX=1`) ; ensuite code
   20, chantier conservé pour inspection.
+- **Blocage déclaré** (code 19) : un ouvrier bloqué n'est pas rejoué et rien de
+  lui n'est intégré. Le chef copie son entrée dans le `PROGRESS.md` de la
+  campagne, laisse les autres ouvriers finir leur tour et s'arrête. On lève le
+  blocage sur la branche d'intégration, on retire l'entrée, on commite, on
+  relance : la tâche repart de la base à jour, les autres de leur worktree.
 - **Arrêt et reprise** : `--stop` (ou Ctrl-C) laisse chaque ouvrier finir son
   tour, n'intègre rien de plus, sort en 130 ; l'état (un fichier par tâche
   dans `logs/parallel/tasks/`) fait tout reprendre au prochain lancement — un
@@ -1105,7 +1111,7 @@ prix. Un écart sur trois tâches ne prouve rien.
 
 ### Le journal structuré — `logs/events.jsonl`
 
-`turns.tsv` reste le format du monitor (et de `parallel.sh`) : neuf formes de
+`turns.tsv` reste le format du monitor (et de `parallel.sh`) : dix formes de
 ligne, des paires `clé=valeur` dans du texte libre. `events.jsonl` dit la même
 chose pour tout autre outil : un objet JSON par ligne, qui s'accumule d'une
 session à l'autre, écrit en bash sans python. Une écriture ratée ne fait jamais
@@ -1130,6 +1136,7 @@ publié).
 | `review` | chaque examen conclu (un ou deux appels) | `round`, `max_rounds`, `fixes`, `verdict` (`clean`, `fixes`, `unavailable`), `reviewers`, `cost_usd`, `duration_s` ; ses jetons sont ceux de ses `review_call` |
 | `quota` | attente de quota | `wait_s`, `waits`, `max_waits` |
 | `tests_drop` | baisse de tests déclarée (`[tests:-N]`) | `tests_before`, `tests_after` |
+| `tests_zero` | tour qui touche des fichiers de test alors que le compte reste 0 | `pattern` |
 | `no_test` | tour commité sans nouveau test | `tests`, `commit` |
 | `stop` | `--stop` avant vérification | `rc` (130), `reason`, `sha` |
 | `session_end` | toute sortie de session, préflight raté compris | `exit_code`, `phase`, `reason`, `cost_usd`, `tokens`, `unpriced_calls`, `unmeasured_calls`, `reviews`, `reviews_unavailable` |

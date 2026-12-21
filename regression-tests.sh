@@ -427,6 +427,94 @@ ARGS
   done
 fi
 
+if [ "$FILTER" = "" ] || case "agent-instruction" in *"$FILTER"*) true ;; *) false ;; esac; then
+  echo "── La consigne de l'agent : sortie honnête, blocage en parallèle, compteur à 0 ──"
+
+  # Une campagne posée par init.sh : le blocage est déclaré possible, et une entrée
+  # de journal ajoutée en fin de PROGRESS.md ne passe pas pour un blocage.
+  d="$(setup instruction-init)"; x=""
+  ( cd "$d" && cp -r "$HERE/templates" "$HERE/init.sh" harness/ \
+      && rm -f harness/project.sh harness/prompt.md harness/PROGRESS.md harness/TODO.md harness/SPEC.md \
+      && bash harness/init.sh --stack python > "$d.init.out" 2>&1 \
+      && git add -A && git commit -qm 'banc : init' ) >/dev/null 2>&1 || x="$x init"
+  [ "$( cd "$d" && . harness/project.sh && printf '%s' "$BLOCKERS_SECTION" )" = Blocages ] || x="$x blocage-coupe"
+  [ -z "$( cd "$d" && BLOCKERS_SECTION="" && . harness/project.sh && printf '%s' "$BLOCKERS_SECTION" )" ] || x="$x blocage-non-debrayable"
+  grep -q 'passe à la suivante' "$d/harness/prompt.md" && x="$x tache-suivante"
+  grep -q 'Ne traite jamais les tests en cas particulier' "$d/harness/prompt.md" || x="$x cas-particulier"
+  printf -- '- **[T1]** faite — tests : 3/3 verts\n' >> "$d/harness/PROGRESS.md"
+  ( cd "$d" && git commit -qam 'banc : journal' ) >/dev/null 2>&1
+  # AUDIT=0, et une suite qui n'est pas celle de la pile : le faux agent, rien d'autre.
+  chmod +x "$d/run-tests.sh"; ( cd "$d" && git add -A && git commit -qm 'banc : +x' ) >/dev/null 2>&1
+  ENV="AUDIT=0 COLLECT_CMD=true TEST_CMD=./run-tests.sh" MT=2 run_loop "$d" 'commit-doc blocked'; got=$?
+  { [ "$got" -eq 19 ] && grep -q 'task T2 BLOCKED' "$d.out"; } || x="$x arret($got)"
+  [ -z "$x" ] && ok "instruction-init (blocage actif dans une campagne neuve, journal non confondu)" \
+              || { ko "instruction-init :$x"; tail -6 "$d.out"; }
+
+  # Un ouvrier bloqué : rien d'intégré, aucun rejeu, l'entrée chez le chef, refus de
+  # relancer sans agent, puis reprise sur la base à jour une fois l'entrée retirée.
+  d="$(setup instruction-parallele)"; x=""
+  printf '# TODO\n\n- [ ] **[T1]** seule\n' > "$d/harness/TODO.md"
+  printf 'BLOCKERS_SECTION="Blocages"\n' >> "$d/harness/project.sh"
+  ( cd "$d" && git add -A && git commit -qm 'banc : une tâche' ) >/dev/null 2>&1
+  inst_par() {   # $1 = dépôt, $2 = scénarios
+    ( cd "$1" && env FAKE_SCENARIOS="$2" AGENT_BIN=./harness/fake-agent.sh WORKER_MAX_TURNS=4 PAR_POLL=1 \
+        RETRY_WAIT=0 API_RETRY_WAIT=1 TURN_TIMEOUT=120 bash ./harness/parallel.sh 1 > "$1.par.out" 2>&1 )
+  }
+  inst_resolve() { ( cd "$1" && grep -v '^- \*\*\[T1\]\*\* prerequisite' harness/PROGRESS.md > p.tmp && mv p.tmp harness/PROGRESS.md \
+                       && git commit -qam 'banc : blocage levé' ) >/dev/null 2>&1; }
+  # Deux fois : sans la section dans PROGRESS.md (créée), puis avec (réutilisée).
+  for pass in 1 2; do
+    inst_par "$d" blocked; got=$?
+    { [ "$got" -eq 19 ] && grep -q 'task T1 BLOCKED.*prerequisite missing' "$d.par.out"; } || x="$x arret$pass($got)"
+    [ "$(git -C "$d" show HEAD:harness/PROGRESS.md | grep -c '^- \*\*\[T1\]\*\* prerequisite')" -eq 1 ] || x="$x entree$pass"
+    [ "$(grep -c '^## Blocages' "$d/harness/PROGRESS.md")" -eq 1 ] || x="$x titre$pass"
+    [ "$(grep -c 'task=T1 ' "$d/harness/logs/turns.tsv" 2>/dev/null)" -eq "$pass" ] || x="$x tours$pass"
+    [ "$(git -C "$d" worktree list | grep -c .)" -eq 1 ] || x="$x worktree$pass"
+    [ -z "$(git -C "$d" status --porcelain)" ] || x="$x arbre-sale$pass"
+    inst_par "$d" 'commit-task complete'; got=$?
+    { [ "$got" -eq 19 ] && grep -q 'T1 is still BLOCKED' "$d.par.out"; } || x="$x relance$pass($got)"
+    inst_resolve "$d"
+  done
+  git -C "$d" log --oneline | grep >/dev/null -e 'integrate \[T1\]' && x="$x integre-a-tort"
+  inst_par "$d" 'commit-task complete'; got=$?
+  { [ "$got" -eq 0 ] && grep -q '^- \[x\] \*\*\[T1\]' "$d/harness/TODO.md"; } || x="$x reprise($got)"
+  awk '/^## /{ s = $2 } /fake agent/ && s != "Journal" { bad = 1 } END { exit bad }' "$d/harness/PROGRESS.md" || x="$x journal-sous-blocages"
+  [ -z "$x" ] && ok "instruction-parallele (ouvrier bloqué : 19, entrée chez le chef, reprise une fois levée)" \
+              || { ko "instruction-parallele :$x"; tail -8 "$d.par.out"; }
+
+  # Compteur à 0 alors que des fichiers de test bougent : crié à CHAQUE tour concerné (#38).
+  d="$(setup compteur-zero)"; x=""
+  ENV="COLLECT_PATTERN=^never$" MT=3 run_loop "$d" 'commit-test commit-test commit-notest'; got=$?
+  [ "$got" -eq 6 ] || x="$x code=$got"
+  [ "$(grep -c 'STILL 0 tests counted' "$d/harness/logs/loop.log")" -eq 2 ] || x="$x loop.log"
+  [ "$(grep -c "$(printf '\tTESTS-ZERO\ttask=T')" "$d/harness/logs/turns.tsv")" -eq 2 ] || x="$x turns.tsv"
+  [ "$(grep -c '"kind":"tests_zero"' "$d/harness/logs/events.jsonl")" -eq 2 ] || x="$x events.jsonl"
+  d="$(setup compteur-coupe)"
+  ENV="COLLECT_CMD=" MT=1 run_loop "$d" commit-test
+  grep -q 'TESTS-ZERO' "$d/harness/logs/turns.tsv" && x="$x crie-comptage-coupe"
+  [ -z "$x" ] && ok "compteur-zero (0 test compté après un tour de tests : crié à chaque fois)" \
+              || { ko "compteur-zero :$x"; tail -8 "$d.out"; }
+
+  # Le COLLECT_CMD proposé pour python ne dépend pas de la verbosité des addopts, et
+  # garde leurs autres options (#38). Le compte réel n'est joué que si pytest est là.
+  d="$ROOT/instruction-init"; x=""; proof="pytest absent : commande seule"
+  collect="$( cd "$d" && . harness/project.sh && printf '%s' "$COLLECT_CMD" )"
+  case "$collect" in *' --verbosity=-1') ;; *) x="$x commande($collect)" ;; esac
+  if python -m pytest --version >/dev/null 2>&1; then
+    proof="compte réel"
+    mkdir -p "$ROOT/addopts/a" "$ROOT/addopts/b" "$ROOT/addopts/broken"
+    printf 'def test_one(): pass\ndef test_two(): pass\n' > "$ROOT/addopts/a/test_x.py"
+    cp "$ROOT/addopts/a/test_x.py" "$ROOT/addopts/b/test_x.py"
+    printf 'import missing_module_of_the_bench\n' > "$ROOT/addopts/broken/test_z.py"
+    for opt in '' -q -qq -vv; do
+      printf '[pytest]\naddopts = --import-mode=importlib --ignore=broken %s\n' "$opt" > "$ROOT/addopts/pytest.ini"
+      n="$( cd "$ROOT/addopts" && bash -c "$collect" 2>/dev/null | grep -c '::' )"
+      [ "$n" -eq 4 ] || x="$x addopts[$opt]=$n"
+    done
+  fi
+  [ -z "$x" ] && ok "collecte-addopts ($proof)" || ko "collecte-addopts :$x"
+fi
+
 if [ "$FILTER" = "" ] || case "regressions-2.0" in *"$FILTER"*) true ;; *) false ;; esac; then
   echo "── Régressions 2.0.0 : usage inconnu, arrêt confirmé, --stop différé, SANS-TEST parent, identifiants, contrat de reprise ──"
 

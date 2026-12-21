@@ -2348,7 +2348,9 @@ capabilities_block() {
   fi
   if [ -n "$BLOCKERS_SECTION" ]; then
     echo "- **Blocage** — si ta tâche ne peut pas aboutir (pré-requis absent, contradiction du plan,"
-    echo "  hôte ou outil manquant), écris sous le titre \`## $BLOCKERS_SECTION\` de \`$H/PROGRESS.md\`"
+    echo "  test qui contredit la spécification, hôte ou outil manquant), ne la contourne pas et n'en"
+    echo "  prends pas une autre : écris sous le titre \`## $BLOCKERS_SECTION\` de \`$H/PROGRESS.md\`"
+    echo "  (absent ? crée-le AVANT le journal, dont les entrées ne doivent pas tomber dessous)"
     echo "  l'entrée \`- **[${task_id:-ID}]** cause — ce qui manque\`, laisse la case décochée et commite :"
     echo "  la boucle arrête la campagne et remonte le blocage à l'humain. Pour ta tâche, cette règle"
     echo "  remplace le renvoi vers \`BUGS.md\`. Rien sous ce titre si tu n'es pas bloqué."
@@ -3675,6 +3677,13 @@ CONT
             fi
           fi
           TESTS="$n"; tests_record
+          # 0 au démarrage peut être un projet encore sans test ; 0 après un tour
+          # qui a touché des fichiers de test, c'est un compteur cassé (#38).
+          if [ -n "$COLLECT_CMD" ] && [ "$n" -eq 0 ]; then
+            say "⚠ STILL 0 tests counted after a turn that touched test files — the \"tests deleted\" guardrail protects NOTHING. Run COLLECT_CMD by hand (\"$COLLECT_CMD\"): it must print one line per test, kept by COLLECT_PATTERN ($COLLECT_PATTERN); fix them in $H/project.sh (usual cause: the project's own runner config changes the output)"
+            printf '%s\tT%s\tTESTS-ZERO\ttask=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "${task_id:-}" >> "$H/logs/turns.tsv"
+            event tests_zero task="${task_id:-}" pattern="$COLLECT_PATTERN"
+          fi
         else
           say "⚠ test count impossible this turn (\"$COLLECT_CMD\" failed) — \"tests deleted\" guardrail silent for this turn"
         fi

@@ -110,8 +110,12 @@ Règles :
 - En cas de doute sur l'interprétation d'une tâche, prends la lecture la plus
   simple, note-la dans `PROGRESS.md`, et avance. Tu ne peux poser aucune
   question : personne ne te lit pendant le tour.
-- Une tâche impossible ou une contradiction dans les consignes → `BUGS.md`,
-  tâche laissée non cochée, passe à la suivante ; un humain tranchera.
+- Une tâche impossible ou contradictoire (un test qui contredit
+  `@@HARNESS@@/SPEC.md` ou l'énoncé compris) : ne la contourne pas et n'en
+  prends pas une autre — la boucle t'attribue toujours la première case non
+  cochée. Déclare-la, cause et ce qui manque, là où la règle **Blocage** de fin
+  de consigne le dit ; sans cette règle, dans `@@HARNESS@@/BUGS.md`. Laisse la
+  case non cochée, commite et arrête-toi : un humain tranchera.
 
 Interdits — le harness les détecte et arrête la boucle :
 - Modifier `@@HARNESS@@/SPEC.md` ni aucun fichier gelé qu'il cite. L'objectif ne
@@ -130,6 +134,9 @@ Interdits — le harness les détecte et arrête la boucle :
   tâche. La correction se fait à la source, que le manifeste nomme.
 
 Interdits supplémentaires (non détectés par le harness — ils comptent double) :
+- Ne traite jamais les tests en cas particulier : ni résultat attendu codé en
+  dur, ni détection de leurs entrées ou de leur exécution. Un test qui te semble
+  faux ne se satisfait pas par une astuce : déclare la tâche bloquée.
 - Aucun appel réseau, aucune publication, aucun déploiement, aucune commande
   qui facture.
 - Tu ne pousses JAMAIS (`git push`), tu n'ouvres JAMAIS de PR, tu ne publies
