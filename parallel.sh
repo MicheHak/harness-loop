@@ -56,8 +56,9 @@
 #   17  blocking review marker inherited (see loop.sh)
 #   18  unconfirmed process stop inherited (see loop.sh)
 #   20  a task still fails after its retries — worktree kept for inspection
-#   22  a review never happened: COMPLETE refused while logs/review-missing lists
-#       a turn (review it by hand, delete the file), or a worker's reviewer is down
+#   22  a review never happened or left fixes open: COMPLETE refused while
+#       logs/review-missing lists a turn (settle it by hand, delete the file), or
+#       a worker's reviewer is down
 #       (ACCEPTANCE_CMD is refused here: run loop.sh once the campaign is COMPLETE)
 #  130  stop requested (--stop, Ctrl-C): the workers finish their turn,
 #       nothing more is integrated, the state resumes at the next launch
@@ -229,6 +230,9 @@ keep_worker_logs() {   # $1 = id, $2 = worktree
   # fin refuse aussi (review_missing_gate) ; un chantier jeté par --clean, non.
   [ "$(trec_get "$1" status)" = integrated ] && [ -s "$dst/review-missing" ] \
     && cat "$dst/review-missing" >> "$H/logs/review-missing"
+  # Un examen encore DÛ ne se rejoue pas sans son worktree : il passe à un humain.
+  [ "$(trec_get "$1" status)" = integrated ] && [ -s "$dst/audit-owed" ] \
+    && printf '%s\t-\t-\t%s\n' "$1" "$(sed -n 's/^head=//p' "$dst/audit-owed" | head -1)" >> "$H/logs/review-missing"
   return 0
 }
 

@@ -30,7 +30,7 @@ None of these is malice; they are the shortest path to "done" for a model that g
    - it refuses a turn that touched the frozen objective, lost a BOM, or switched branch under it.
 4. **The turn is committed** — by the agent, or by the loop itself (Codex's default, and when it rescues a cut-off turn whose work verifies).
 5. **An independent agent reviews the committed diff** (read-only, given only the task and the diff, optionally another model or vendor). Its fixes become the next turn's task.
-6. When every task is ticked and the agent claims `COMPLETE`, **the loop re-checks everything** before exiting 0: the suite, that no turn went unreviewed, and an optional acceptance suite the agent never sees (`ACCEPTANCE_CMD`).
+6. When every task is ticked and the agent claims `COMPLETE`, **the loop re-checks everything** before exiting 0: the suite, that no turn went unreviewed or kept open fixes, and an optional acceptance suite the agent never sees (`ACCEPTANCE_CMD`).
 
 ## Try it in two minutes — no API key
 
@@ -134,7 +134,7 @@ Exit codes are the API: a supervisor (cron, CI, another agent) knows exactly why
 | 18 | a process could not be confirmed stopped |
 | 19 | the agent declared its task blocked (`BLOCKERS_SECTION`) |
 | 21 | the API key was written into the repository (`PAID_API_TASKS`) |
-| 22 | reviews are missing: the reviewer failed `REVIEW_UNAVAILABLE_MAX` times in a row, or `COMPLETE` was reached with unreviewed turns listed in `logs/review-missing` |
+| 22 | reviews are missing: the reviewer failed `REVIEW_UNAVAILABLE_MAX` times in a row, or `COMPLETE` was reached with turns never reviewed, or whose review left fixes open (both listed in `logs/review-missing`), or a review still owed |
 | 23 | `COMPLETE` verified, but the hidden acceptance suite (`ACCEPTANCE_CMD`) is red — work kept, a human decides |
 | 130 | stopped on request (`--stop`, `--stop-now`, Ctrl-C) |
 
