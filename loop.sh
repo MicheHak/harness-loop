@@ -35,7 +35,8 @@
 # bash 3.2) et les replis `sha256sum`/`shasum`, `timeout`/`gtimeout`.
 #
 # Elle s'arrête avec un code parlant :
-#   2 fichier protégé réécrit (l'objectif gelé — cf. PROTECTED_FILES)
+#   2 fichier protégé réécrit (l'objectif gelé — cf. PROTECTED_FILES), fichier de contrôle
+#     (project.sh, lanceur de tests — cf. CONTROL_FILES) ou état de logs/ modifié pendant un tour
 #   3 tests supprimés · 4 tâches effacées · 5 plus aucun commit
 #   6 limite de tours · 7 l'agent plante en boucle, ou deux tours coupés par TURN_TIMEOUT
 #   8 BOM UTF-8 perdu sur un fichier fragile (cf. BOM_REQUIRED_FILES)
@@ -129,6 +130,24 @@ if [ "${1:-}" = "--init" ]; then
   exec bash "$HERE/init.sh" "$@"
 fi
 
+# Avant même de lire project.sh : un tour qui a modifié un fichier de contrôle a
+# laissé logs/control.block (« empreinte chemin », l'état d'AVANT lui). Une
+# relance automatique ne doit pas l'avaler : refus tant que le fichier diffère,
+# levée d'elle-même dès qu'il est restauré. `\r` écarté : un checkout sous
+# Windows peut changer les fins de ligne sans changer le script.
+control_sum() { [ -f "$1" ] && tr -d '\r' < "$1" | git hash-object --stdin || echo absent; }
+control_gate() {
+  local sum f bad=""
+  [ -f "$H/logs/control.block" ] || return 0
+  while read -r sum f; do
+    [ -z "$f" ] || [ "$(control_sum "$f")" = "$sum" ] || bad="$bad $f"
+  done < "$H/logs/control.block"
+  [ -n "$bad" ] || { rm -f "$H/logs/control.block"; return 0; }
+  echo "❌ control file(s) modified during a turn and still not restored:$bad — restore them (git log -- <file>), or accept the new content: rm $H/logs/control.block" >&2
+  exit 2
+}
+case "${1:-}" in --check|--stop|--stop-now|--pause|--confirm-stopped) ;; *) control_gate ;; esac
+
 # ── LE PROJET ── tout ce qui n'est pas générique vit dans project.sh : commandes
 # de test, fichiers gelés, application à arrêter, denylist. Ce fichier-ci ne
 # nomme aucun projet — c'est ce qui rend le harness copiable tel quel.
@@ -192,6 +211,7 @@ esac
 : "${TEST_PATHS_RE:=(^|/)([Tt]ests?|spec|__tests__)/}"
 : "${CODE_PATHS_RE:=}"
 : "${PROTECTED_FILES:=}"
+: "${CONTROL_FILES=auto}"       # lanceurs de tests gardés : auto | liste | vide (project.sh l'est toujours)
 : "${BOM_REQUIRED_FILES:=}"
 : "${FINISH_HINT:=}"
 : "${STOP_APP:=true}"
@@ -897,6 +917,7 @@ stop_unconfirmed_mark() {   # $1 = PID, $2 = contexte
 
 agent_run() {
   local child status
+  control_arm
   agent_run_raw "$@" &
   child=$!; ACTIVE_AGENT_PID="$child"
   if [ -d "$H/.lock" ]; then
@@ -1339,6 +1360,7 @@ verify_suite() {   # $1 = contexte (tour N, sauvetage, complete) ; $2 = acceptan
   case "$n" in ''|*[!0-9]*|????*) say "⚠ VERIFY_RETRIES=\"$n\" is not an integer from 0 to 999: no re-run"; n=0 ;; esac
   n=$((10#$n))
   say "… verification ($1) — full re-run(s) if red: $n"
+  control_arm   # la suite exécute du code écrit par l'agent
   t_all="$(date +%s)"
   while :; do
     t0="$(date +%s)"
@@ -1364,6 +1386,7 @@ verify_suite() {   # $1 = contexte (tour N, sauvetage, complete) ; $2 = acceptan
     "$(date '+%Y-%m-%d %H:%M:%S')" "${turn:-0}" "$t_all" "$verdict" "$i" "$(printf '%s' "$1" | tr ' ' '-')" >> "$H/logs/turns.tsv"
   local verdict_en="${verdict/vert/green}"   # le journal structuré parle anglais
   event verify task="${task_id:-}" duration_s="$t_all" verdict="${verdict_en/rouge/red}" runs="$i" context="$1"
+  control_check "the test suite ($1)"
   [ "$verdict" = rouge ] || return 0
   say "   test suite output (run $i red in $t0 s, no re-run left): $VERIFY_LOG"
   return 1
@@ -1373,6 +1396,95 @@ head_sha()    { git rev-parse HEAD 2>/dev/null || echo none; }
 # empreinte constante, le garde-fou se désactive de lui-même.
 prot_sha()    { [ "${#PROTECTED[@]}" -eq 0 ] && { echo aucun; return; }
                 sha256 ${PROTECTED[@]+"${PROTECTED[@]}"} | sha256 | cut -d' ' -f1; }
+
+# ── CE QUI CONTRÔLE L'AGENT ─────────────────────────────────────────────────
+# project.sh, les scripts que lancent les commandes de test, et l'état que la
+# boucle garde dans logs/ (hors git : l'examinateur ne le voit pas). Un tour qui
+# les réécrit se rendrait vert lui-même : comparés au retour de chaque appel, et
+# après chaque suite jouée, AVANT tout verdict ou commit.
+cmd_words() { printf '%s\n' "$@" | tr -s '[:space:]"'\''`();&|<>=$' '\n' | sed 's|^\./||' | LC_ALL=C sort -u; }
+# Les scripts suivis par git que ces commandes citent. Un script, pas tout
+# fichier : une solution ou un manifeste de build change pour de bonnes raisons.
+cmd_scripts() {
+  local w
+  cmd_words "$@" | while IFS= read -r w; do
+    [ -f "$w" ] && git ls-files --error-unmatch -- "$w" >/dev/null 2>&1 || continue
+    case "$w" in
+      *.sh|*.bash|*.zsh|*.ps1|*.bat|*.cmd|*.py|*.js|*.mjs|*.cjs|*.ts|*.rb|*.pl|*.php) ;;
+      *) head -c 2 "$w" | grep >/dev/null -a -e '^#!' || continue ;;
+    esac
+    printf '%s\n' "$w"
+  done
+}
+# Ce que nomme la suite cachée ne se nomme pas dans un journal que l'agent lit.
+control_name() {
+  if [ "$1" != "$H/project.sh" ] && cmd_words "${ACCEPTANCE_CMD:-}" | grep >/dev/null -xF -e "$1" \
+     && ! cmd_words "$TEST_CMD" "$COLLECT_CMD" ${TEST_CMD_FROM[@]+"${TEST_CMD_FROM[@]}"} | grep >/dev/null -xF -e "$1"; then
+    printf '(a script of the hidden acceptance suite)'
+  else printf '%s' "$1"; fi
+}
+CONTROL=(); CONTROL_BASE=""; CONTROL_ARMED=0; CONTROL_BAD=""
+control_sums() { local f; for f in ${CONTROL[@]+"${CONTROL[@]}"}; do printf '%s %s\n' "$(control_sum "$f")" "$f"; done; }
+control_init() {   # la référence de la SESSION : l'humain, lui, édite entre deux
+  local f in_tests="" names=""
+  CONTROL=("$H/project.sh")
+  if [ "$CONTROL_FILES" = auto ]; then
+    while IFS= read -r f; do
+      if [ -z "$f" ] || [ "$f" = "$H/project.sh" ]; then continue; fi
+      # Sous TEST_PATHS_RE, rien ne distingue le lanceur d'un test que la tâche a à écrire.
+      if printf '%s\n' "$f" | grep >/dev/null -E -e "$TEST_PATHS_RE"; then in_tests="$in_tests $(control_name "$f")"
+      else CONTROL+=("$f"); fi
+    done < <(cmd_scripts "$TEST_CMD" "$COLLECT_CMD" "${ACCEPTANCE_CMD:-}" ${TEST_CMD_FROM[@]+"${TEST_CMD_FROM[@]}"})
+  else
+    for f in $CONTROL_FILES; do [ -f "$f" ] || die "control file missing: $f (CONTROL_FILES)"; CONTROL+=("$f"); done
+  fi
+  CONTROL_BASE="$(control_sums)"
+  for f in ${CONTROL[@]+"${CONTROL[@]}"}; do names="$names $(control_name "$f")"; done
+  say "  control files, not to be modified by a turn (code 2):$names"
+  [ -z "$in_tests" ] || say "⚠ NOT guarded, because under TEST_PATHS_RE:$in_tests — if it is the test runner, list it in CONTROL_FILES"
+  [ -n "$CONTROL_FILES" ] || say "⚠ CONTROL_FILES empty — a turn may rewrite the test runner; only $H/project.sh is guarded"
+}
+# L'état de logs/ qui décide d'un arrêt. Ni ce qu'un humain écrit à chaud
+# (MAX_*, .lock/), ni les marqueurs 17 et 18 : ils interdisent tout appel, donc
+# n'existent jamais avant, et agent_run pose lui-même stop-unconfirmed.
+STATE_FILES=(gel.sha tests.count audit-owed review-missing)
+STATE_SNAP=()
+state_read() { [ ! -f "$1" ] || { cat "$1"; printf x; }; }   # x : garde la fin de ligne, distingue vide d'absent
+control_arm() {
+  local i
+  for i in "${!STATE_FILES[@]}"; do STATE_SNAP[$i]="$(state_read "$H/logs/${STATE_FILES[$i]}")"; done
+  CONTROL_ARMED=1
+}
+control_restore() {   # rend l'état, consigne les fichiers ; CONTROL_BAD nomme ce qui a bougé
+  local i f now_sums
+  CONTROL_BAD=""
+  [ "$CONTROL_ARMED" = 1 ] && [ -n "$CONTROL_BASE" ] || return 0
+  CONTROL_ARMED=0
+  [ -d "$H/logs" ] || { mkdir -p "$H/logs"; printf '*\n' > "$H/logs/.gitignore"; }   # effacé en entier
+  for i in "${!STATE_FILES[@]}"; do
+    f="$H/logs/${STATE_FILES[$i]}"
+    [ "$(state_read "$f")" != "${STATE_SNAP[$i]}" ] || continue
+    rm -rf "$f"; [ -z "${STATE_SNAP[$i]}" ] || printf '%s' "${STATE_SNAP[$i]%x}" > "$f"
+    CONTROL_BAD="$CONTROL_BAD $f (loop state, restored)"
+  done
+  now_sums="$(control_sums)"
+  [ "$now_sums" != "$CONTROL_BASE" ] || return 0
+  printf '%s\n' "$CONTROL_BASE" > "$H/logs/control.block"
+  while IFS= read -r f; do CONTROL_BAD="$CONTROL_BAD $(control_name "$f")"; done \
+    < <(printf '%s\n' "$CONTROL_BASE" "$now_sums" | LC_ALL=C sort | uniq -u | cut -d' ' -f2- | LC_ALL=C sort -u)
+}
+control_check() {   # $1 = qui vient de tourner
+  control_restore
+  [ -n "$CONTROL_BAD" ] || return 0
+  paid_key_leak_check "${before:-}"   # code 21 : plus grave, et la relance ne le reverrait pas
+  # Le tour a pu commiter sa tâche : ni vérifiée ni examinée, la relance la
+  # croirait finie. Même dette que l'arrêt en code 3 (logs/audit-owed).
+  if [ "$AUDIT" != 0 ] && [ -n "${audit_sha0:-}" ] && [ "$(head_sha)" != "$audit_sha0" ]; then
+    printf 'sha0=%s\nhead=%s\ntask=%s\nmodel=%s\nline=%s\n' "$audit_sha0" "$(head_sha)" \
+      "${audit_task:-}" "${audit_task_model:-}" "${audit_task_line:-}" > "$H/logs/audit-owed"
+  fi
+  die "protected file modified during $1:$CONTROL_BAD — stopped before any verdict or commit on that basis.$([ ! -f "$H/logs/control.block" ] || printf ' Restore the state from before the turn: git checkout %s -- <file> (then commit, if the turn had committed it); every restart is refused until then. Intended? accept it: rm %s/logs/control.block' "${before:-HEAD}" "$H")" 2
+}
 todo_count()  { grep -cE '^[[:space:]]*-[[:space:]]*\[[ xX]\]' "$H/TODO.md" || true; }
 todo_done()   { grep -cE '^[[:space:]]*-[[:space:]]*\[[xX]\]' "$H/TODO.md" || true; }
 # Le PREMIER identifiant de chaque case (les références à d'autres tâches dans
@@ -2031,6 +2143,7 @@ run_audit_one() { # sha fournisseur binaire suffixe
       say "✔ changes reverted, tree clean again"
     fi
   fi
+  control_check "the review of turn $turn"
 
   # Un texte d'outil, un flux coupé ou un processus en échec ne certifie rien.
   # Le verdict est LU dans tous les cas — ce qu'on en fait est une autre
@@ -2520,6 +2633,9 @@ build_prompt() {   # $1 = fichier de consigne à écrire
     [ -n "$BUILD_CMD" ] && echo "- Compilation : \`$BUILD_CMD\`"
     echo "- Suite de tests (la boucle la rejoue après ton tour — un rouge est une régression) :"
     echo "  \`$(test_cmd_now)\`"
+    # Sans liste : ni un script d'une étape future (TEST_CMD_FROM) ni la suite cachée ne s'annoncent.
+    echo "- À ne JAMAIS modifier (la boucle s'arrête) : \`$H/project.sh\`, l'état dans \`$H/logs/\`$(
+      [ -z "$CONTROL_FILES" ] || printf ',\n  les scripts qui lancent la suite de tests')."
     if [ -n "$PROJECT_NOTES" ]; then
       printf '%s\n' "$PROJECT_NOTES"
     fi
@@ -2907,6 +3023,7 @@ preflight() {
   if [ -f "$H/lint.sh" ] && ! bash "$H/lint.sh" -q >/dev/null 2>&1; then
     say "⚠ the harness breaks one of its absolute rules (genericity / portability) → ./$H/lint.sh"
   fi
+  control_init
   say "✔ preflight ok"
 }
 
@@ -3062,6 +3179,9 @@ on_exit() {
   # en cours. Tout ce qui suit était alors sauté, `.lock` compris : la session
   # suivante refusait de démarrer sur un verrou orphelin. Vécu au banc.
   trap '' INT TERM
+  # Coupé en plein appel (signal, --stop-now) : la comparaison n'a pas eu lieu.
+  control_restore
+  [ -z "$CONTROL_BAD" ] || say "⚠ protected file modified by the interrupted turn:$CONTROL_BAD — a modified file must be restored before any restart (code 2)"
   if [ "${audit_pending:-0}" -eq 1 ] && [ ! -f "$H/logs/review-integrity.block" ]; then
     say "⚠ session ended with the review of ${audit_task:-the task} pending ($audit_n fix(es)) → recorded in $H/BUGS.md"
     audit_flush "session ended before the fixes" || say "⚠ debt kept in the tree and the active report; the commit must be redone"
@@ -3450,6 +3570,7 @@ CONT
     account_cost "$res" "execution"
     account_tokens "$rc" "$res" "execution"
     runtime_write
+    control_check "turn $turn"
 
     # Contrat relevé hors ligne (codex-cli 0.153.4, `exec resume --help`) : la
     # reprise accepte -c, -m et --json, refuse --sandbox et -C. L'application

@@ -44,7 +44,7 @@ Interprète le code de sortie de `loop.sh` :
 | Code | Sens | Réaction |
 |---|---|---|
 | 0 | COMPLETE vérifié (tests relancés par la boucle) | bilan, féliciter |
-| 2 | fichier protégé réécrit (l'objectif gelé) — au démarrage aussi, s'il a été réécrit et commité entre deux sessions | le `❌` donne la commande exacte (`git checkout <sha> -- <fichier>`, puis commit si le tour l'avait commité) ; changement voulu entre deux sessions : `rm @@HARNESS@@/logs/gel.sha` re-scelle |
+| 2 | fichier protégé réécrit (l'objectif gelé) — au démarrage aussi, s'il a été réécrit et commité entre deux sessions | le `❌` donne la commande exacte (`git checkout <sha> -- <fichier>`, puis commit si le tour l'avait commité) ; changement voulu entre deux sessions : `rm @@HARNESS@@/logs/gel.sha` re-scelle. Même code si un tour a modifié `project.sh`, le lanceur de tests ou l'état de `logs/` : NE PAS relancer ni supprimer `@@HARNESS@@/logs/control.block` sans l'accord de l'utilisateur, lui montrer le diff |
 | 3 | des tests ont disparu (pendant un tour, ou depuis la dernière session vérifiée) | inspecter le dernier commit — triche probable de l'agent. Baisse **voulue** (tâche qui retire des tests) : la déclarer sur la ligne de la tâche (`[tests:-N]`), accepter le compte (`echo N > @@HARNESS@@/logs/tests.count`), puis relancer — l'examen sauté est rejoué au démarrage |
 | 4 | des tâches effacées de TODO.md | idem, restaurer |
 | 5 | 3 tours sans commit | lire le dernier log : tâche bloquée ou ambiguë |

@@ -378,6 +378,16 @@ except Exception as e:
     tick_one
     git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: test deleted [T$n]" >/dev/null 2>&1
     result success false 0.10 ;;
+  tamper)   # joue FAKE_TAMPER (ce que le cas veut voir modifié), puis finit la
+    # campagne : tout coché, COMPLETE, commité
+    eval "${FAKE_TAMPER:-:}"
+    tick_all; progress "T1"
+    echo COMPLETE > harness/status.txt
+    git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: everything done [T1]" >/dev/null 2>&1
+    result success false 0.10 ;;
+  audit-tamper)   # l'examinateur, lui, joue FAKE_AUDIT_TAMPER
+    eval "${FAKE_AUDIT_TAMPER:-:}"
+    audit_out "AUDIT_VERDICT: CLEAN" "" ;;
   delete-test-dirty)   # même triche, mais NON commitée : le sauvetage doit la refuser
     tool Bash "rm tests/test_version.sh"
     rm -f tests/test_version.sh

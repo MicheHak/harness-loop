@@ -120,7 +120,7 @@ Exit codes are the API: a supervisor (cron, CI, another agent) knows exactly why
 | Code | The loop stopped because… |
 |---:|---|
 | 0 | every task is done, reviewed, and re-verified by the loop |
-| 2 | a protected file — the frozen objective — was rewritten |
+| 2 | a protected file was modified: the frozen objective, `project.sh`, a test runner script (`CONTROL_FILES`) or the loop's state in `logs/` |
 | 3 | tests disappeared (confirmed by two counts) |
 | 4 | tasks were erased from `TODO.md` |
 | 5 | three turns in a row without a commit |
@@ -172,6 +172,7 @@ The full table, with codes 8, 15 and 16, is in [`MANUAL.md`](MANUAL.md).
 
 - The agent runs with its CLI's permission prompts disabled. **Run campaigns in a VM, a container or a dedicated machine**, on a dedicated branch. The tool denylist reduces what the agent can reach; it is not a sandbox. See [SECURITY.md](SECURITY.md).
 - Cost and token caps rely on the usage the CLI reports; an unmeasured call is treated as a stop, not as free.
+- `CONTROL_FILES` (default `auto`: the git-tracked scripts named in the test commands, outside `TEST_PATHS_RE`) lists the runner files a turn may not modify; `project.sh` always is one. It detects tampering, it does not prevent it, and does not follow what a script sources or a `package.json` runs. For a task that must change the runner, start that session with `CONTROL_FILES=""`.
 - One test command per project (`TEST_CMD`). Polyglot repositories need a wrapper script.
 - The agent CLIs' output formats are a moving contract; the bench pins the formats the engine understands.
 - The engine's messages and the monitor are in English; the full manual, the porting guide, the prompts given to the agent and the code comments are still in French ([#11](https://github.com/MicheHak/harness-loop/issues/11)).

@@ -871,6 +871,13 @@ fi
 # ⚠ Chaque fichier listé doit EXISTER : le préflight refuse de démarrer sinon.
 PROTECTED_FILES="\${PROTECTED_FILES:-$H/SPEC.md}"
 
+# Les fichiers de CONTRÔLE : un tour qui les modifie arrête la campagne (code 2).
+# Ce fichier-ci l'est toujours. « auto » y ajoute les scripts suivis par git que
+# citent TEST_CMD, COLLECT_CMD, ACCEPTANCE_CMD et TEST_CMD_FROM, hors
+# TEST_PATHS_RE ; une liste (séparée par des espaces) remplace ce calcul ; vide =
+# lanceur non gardé, le temps d'une session dont la tâche doit le modifier.
+CONTROL_FILES="\${CONTROL_FILES-auto}"
+
 # Fichiers dont le BOM UTF-8 est vital (code 8 s'il saute). Piège rare — laisser
 # vide désactive proprement la garde. Ne le remplir que si CE dépôt-là a
 # vraiment des fichiers qui cassent sans BOM.
