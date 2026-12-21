@@ -163,6 +163,139 @@ PY
   done
 fi
 
+# ── « Code 0 = chaque tour a été examiné » ── trois trous : un tour commité sur une
+# suite rouge n'était jamais relu (l'examen suivant ne couvrait que la réparation),
+# un examen abandonné avec des retouches laissait sortir en 0, et un agent qui fait
+# T2 au lieu de T1 était jugé sur la ligne de T1.
+if [ "$FILTER" = "" ] || case "review-coverage" in *"$FILTER"*) true ;; *) false ;; esac; then
+  echo "── Couverture de l'examen : tour rouge, examen abandonné, tâche réellement cochée ──"
+  # Une session dans le dépôt $1 : tours, examens, plafond de tours, environnement.
+  review_session() {
+    local d="$1" turns="$2" reviews="$3" max="$4"; shift 4
+    ( cd "$d" && env FAKE_SCENARIOS="$turns" FAKE_AUDIT_SCENARIOS="$reviews" AGENT_BIN=./harness/fake-agent.sh \
+        AUDIT=1 MAX_TURNS="$max" RETRY_WAIT=0 API_RETRY_WAIT=1 TURN_TIMEOUT=120 VERIFY_RETRIES=0 "$@" \
+        bash ./harness/loop.sh > "$d.out" 2>&1 )
+  }
+  # La consigne de l'examen nº $2 du dépôt $1 (l'ordre des tours), section « tâche annoncée ».
+  review_prompt() { ls "$1"/harness/logs/audit-"$2"-*.prompt.md 2>/dev/null | head -1; }
+  announced() { sed -n '/^## La tâche annoncée/,/^## Ce que ce tour/p' "$1" 2>/dev/null; }
+
+  # (1a) Rouge puis réparé : UN examen, sur le diff des deux tours et les deux tâches.
+  d="$(setup review-coverage-red-turn)"
+  review_session "$d" "break repair complete" "" 5; got=$?
+  x=""; p="$(review_prompt "$d" 2)"
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  git -C "$d" log --format=%s | grep >/dev/null -e 'fake agent: regression \[T1\]' || x="$x pas-de-tour-rouge"
+  grep -q 'fake agent: regression \[T1\]' "$p" 2>/dev/null || x="$x tour-rouge-hors-du-diff"
+  announced "$p" | grep >/dev/null -F '**[T1]**' || x="$x ligne-T1-absente"
+  announced "$p" | grep >/dev/null -F '**[T2]**' || x="$x ligne-T2-absente"
+  grep -q 'REVIEW of T1: CLEAN' "$d.out" || x="$x T1-non-examinee"
+  [ -f "$d/harness/logs/audit-owed" ] && x="$x marqueur-garde"
+  [ -z "$x" ] && ok "review-coverage-red-turn (l'examen couvre le tour rouge et sa réparation)" \
+              || { ko "review-coverage-red-turn :$x"; tail -4 "$d.out"; }
+
+  # (1b) La session finit rouge (6, puis 11) : la dette traverse. Relance encore rouge :
+  # aucun examen payé, le premier tour répare. Réparé à la main : examen avant le tour 1.
+  d="$(setup review-coverage-owed-while-red)"
+  review_session "$d" "break" "" 1; got=$?
+  x=""
+  [ "$got" -eq 6 ] || x="$x code=$got"
+  sha0="$(git -C "$d" rev-parse HEAD~1)"
+  grep -qx "sha0=$sha0" "$d/harness/logs/audit-owed" 2>/dev/null || x="$x dette-perdue"
+  review_session "$d" "break repair complete" "" 5; got=$?
+  [ "$got" -eq 0 ] || x="$x relance=$got"
+  grep -q 'owed review postponed (test suite RED)' "$d.out" || x="$x report-muet"
+  [ "$(cat "$d/harness/logs/.fake-audit" 2>/dev/null)" = 2 ] || x="$x examens=$(cat "$d/harness/logs/.fake-audit" 2>/dev/null)"
+  grep -q 'fake agent: regression \[T1\]' "$(review_prompt "$d" 1)" 2>/dev/null || x="$x tour-rouge-hors-du-diff"
+  [ -f "$d/harness/logs/audit-owed" ] && x="$x marqueur-garde"
+  [ -z "$x" ] && ok "review-coverage-owed-while-red (dette gardée, examen après la réparation seulement)" \
+              || { ko "review-coverage-owed-while-red :$x"; tail -4 "$d.out"; }
+  d="$(setup review-coverage-owed-after-code-11)"
+  review_session "$d" "break break" "" 5; got=$?
+  x=""
+  [ "$got" -eq 11 ] || x="$x code=$got"
+  ( cd "$d" && printf 'VERSION=1\n' > src/app.sh && git commit -qam 'human repair' ) >/dev/null 2>&1
+  review_session "$d" "break break complete" "" 1; got=$?
+  [ "$got" -eq 0 ] || x="$x relance=$got"
+  p="$(review_prompt "$d" 0)"
+  grep -q 'fake agent: regression \[T1\]' "$p" 2>/dev/null || x="$x examen-du-non-rejoue"
+  announced "$p" | grep >/dev/null -F '**[T2]**' || x="$x seconde-tache-absente"
+  [ -z "$x" ] && ok "review-coverage-owed-after-code-11 (deux tours rouges, réparés à la main, examinés à la relance)" \
+              || { ko "review-coverage-owed-after-code-11 :$x"; tail -4 "$d.out"; }
+
+  # (1c) Un examen dû qu'on ne peut plus rejouer passe à un humain, pas à la trappe.
+  d="$(setup review-coverage-owed-lost)"
+  review_session "$d" "break" "" 1
+  ( cd "$d" && git reset -q --hard HEAD~1 ) >/dev/null 2>&1
+  review_session "$d" "nothing complete" "" 3; got=$?
+  { [ "$got" -eq 22 ] && grep -q 'never happened (task(s): T1)' "$d.out"; } \
+    && ok "review-coverage-owed-lost (commit hors de la branche → review-missing, 22)" \
+    || { ko "review-coverage-owed-lost code=$got"; tail -4 "$d.out"; }
+
+  # (1d) AUDIT=0 : ni dossier porté d'un tour à l'autre, ni marqueur, ni garde.
+  d="$(setup review-coverage-audit-off)"
+  review_session "$d" "break repair complete" "" 5 AUDIT=0; got=$?
+  { [ "$got" -eq 0 ] && [ ! -f "$d/harness/logs/audit-owed" ] && ! grep -q 'not reviewed yet' "$d.out"; } \
+    && ok "review-coverage-audit-off (AUDIT=0 : rien n'est dû)" \
+    || { ko "review-coverage-audit-off code=$got"; tail -4 "$d.out"; }
+
+  # (2) Abandon au plafond : la campagne avance, COMPLETE sort en 22 en disant vrai,
+  # jusqu'à ce qu'un humain supprime la ligne.
+  d="$(setup review-coverage-abandoned)"
+  review_session "$d" "commit-test commit-test commit-test complete" "audit-1 audit-1 audit-1 audit-clean" 6; got=$?
+  x=""
+  [ "$got" -eq 22 ] || x="$x code=$got"
+  grep -q '1 review(s) left fixes open (task(s): T1' "$d.out" || x="$x motif-absent"
+  grep -q 'never happened' "$d.out" && x="$x motif-faux"
+  [ "$(cat "$d/harness/logs/.fake-turn" 2>/dev/null)" = 4 ] || x="$x campagne-arretee"
+  rm -f "$d/harness/logs/review-missing"
+  review_session "$d" "" "" 1; got=$?
+  [ "$got" -eq 0 ] || x="$x apres-relecture=$got"
+  [ -z "$x" ] && ok "review-coverage-abandoned (retouches laissées → 22 jusqu'à la relecture)" \
+              || { ko "review-coverage-abandoned :$x"; tail -4 "$d.out"; }
+
+  # (2b) Fin de session avec des retouches en attente, puis fin de campagne : 22. Et un
+  # examen en panne PENDANT l'assèchement ne laisse qu'une ligne, pas deux.
+  d="$(setup review-coverage-session-end)"
+  review_session "$d" "commit-test" "audit-1" 1
+  review_session "$d" "commit-test complete" "audit-1 audit-clean" 2; got=$?
+  { [ "$got" -eq 22 ] && grep -q 'left fixes open (task(s): T1' "$d.out"; } \
+    && ok "review-coverage-session-end (retouches en attente à la fin d'une session → 22)" \
+    || { ko "review-coverage-session-end code=$got"; tail -4 "$d.out"; }
+  d="$(setup review-coverage-one-line)"
+  review_session "$d" "commit-test commit-test complete" "audit-1 audit-muet audit-muet" 5; got=$?
+  x=""
+  [ "$got" -eq 22 ] || x="$x code=$got"
+  [ "$(grep -c . "$d/harness/logs/review-missing" 2>/dev/null)" = 2 ] || x="$x lignes"
+  grep -q '1 review(s) never happened (task(s): T3), 1 review(s) left fixes open (task(s): T1 T2' "$d.out" || x="$x motifs-confondus"
+  [ -z "$x" ] && ok "review-coverage-one-line (une ligne par dossier, les deux motifs distingués)" \
+              || { ko "review-coverage-one-line :$x"; tail -4 "$d.out"; }
+
+  # (3) L'agent fait T2 au lieu de T1 : l'examen juge T2, le journal le dit.
+  d="$(setup review-coverage-other-task)"
+  review_session "$d" "commit-other-task" "" 1
+  x=""; p="$(review_prompt "$d" 1)"
+  announced "$p" | grep >/dev/null -F '**[T2]**' || x="$x ligne-T2-absente"
+  announced "$p" | grep >/dev/null -F '**[T1]**' && x="$x jugee-sur-T1"
+  grep -q 'task T1 was assigned but not ticked; ticked instead: T2' "$d.out" || x="$x journal-muet"
+  grep -q 'REVIEW of T2: CLEAN' "$d.out" || x="$x verdict-au-mauvais-nom"
+  [ -z "$x" ] && ok "review-coverage-other-task (jugé sur la tâche réellement cochée)" \
+              || { ko "review-coverage-other-task :$x"; tail -4 "$d.out"; }
+  # Un ouvrier intégré avec un examen encore DÛ : son worktree disparaît, la dette passe au chef.
+  d="$ROOT/review-coverage-parallel-owed"; mkdir -p "$d/wt/harness/logs" "$d/harness/logs"
+  printf 'sha0=aaa\nhead=bbb\ntask=T1\n' > "$d/wt/harness/logs/audit-owed"
+  ( cd "$d" && H=harness; PDIR=harness/logs/parallel; say() { :; }
+    trec_get() { [ "$2" = status ] && echo integrated; }
+    eval "$(sed -n '/^keep_worker_logs()/,/^}/p' "$HERE/parallel.sh")"; keep_worker_logs T1 wt )
+  [ "$(cut -f1,4 "$d/harness/logs/review-missing" 2>/dev/null | tr '\t' ' ')" = 'T1 bbb' ] \
+    && ok "review-coverage-parallel-owed (examen dû d'un ouvrier intégré remonté au chef)" || ko "review-coverage-parallel-owed"
+  # Rien de coché : la tâche assignée reste.
+  d="$(setup review-coverage-nothing-ticked)"
+  review_session "$d" "dirty-green" "" 1
+  announced "$(review_prompt "$d" 1)" | grep >/dev/null -F '**[T1]**' && ! grep -q 'assigned but not ticked' "$d.out" \
+    && ok "review-coverage-nothing-ticked (tâche assignée gardée)" || { ko "review-coverage-nothing-ticked"; tail -4 "$d.out"; }
+fi
+
 if [ "$FILTER" = "" ] || case "regressions-exploitation" in *"$FILTER"*) true ;; *) false ;; esac; then
   echo "── Régressions d'exploitation : Windows, pause, arguments et préflight ──"
   for provider in claude codex; do

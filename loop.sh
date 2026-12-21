@@ -51,7 +51,7 @@
 #  18 arrêt de processus non confirmé (marqueur logs/stop-unconfirmed, cf. --confirm-stopped)
 #  19 tâche déclarée bloquée par l'agent (BLOCKERS_SECTION de PROGRESS.md)
 #  21 clé d'API écrite dans le dépôt (PAID_API_TASKS) — rien n'est commité par-dessus
-#  22 examens manquants : REVIEW_UNAVAILABLE_MAX indisponibles d'affilée, ou COMPLETE avec logs/review-missing non vide
+#  22 examens manquants : REVIEW_UNAVAILABLE_MAX indisponibles d'affilée, ou COMPLETE avec un examen jamais fait, dû, ou laissé avec des retouches (logs/review-missing)
 #  23 COMPLETE vérifié, mais la suite d'acceptation cachée (ACCEPTANCE_CMD) est rouge — travail gardé
 # 130 arrêt : signal (Ctrl-C, TERM, --stop-now — agent interrompu) ou --stop (l'agent finit, rien n'est vérifié)
 # Usage (depuis la racine ou n'importe où) :
@@ -1379,8 +1379,8 @@ todo_done()   { grep -cE '^[[:space:]]*-[[:space:]]*\[[xX]\]' "$H/TODO.md" || tr
 # la description ne comptent pas). Pas d'intervalle {1,3} dans le regex awk :
 # awk BSD < 2019 et mawk < 2020 le prennent à la lettre, et le contrôle devenait
 # muet sans le dire (vérifié : gawk --traditional rend vide). `?` est partout.
-todo_ids() {
-  awk '/^[[:space:]]*-[[:space:]]*\[[ xX]\]/ {
+todo_ids() {   # $1 = cases retenues (défaut « xX » et l'espace : toutes)
+  awk -v box="${1:- xX}" '$0 ~ ("^[[:space:]]*-[[:space:]]*[[][" box "][]]") {
     if (match($0, /\[[A-Za-z][A-Za-z]?[A-Za-z]?[0-9]+[A-Za-z0-9.-]*\]/))
       print substr($0, RSTART+1, RLENGTH-2)
   }' "$H/TODO.md" | LC_ALL=C sort -u
@@ -2119,6 +2119,58 @@ run_audit() { # $1 = sha d'avant le PREMIER tour de la tâche
   return 0
 }
 
+# LE DOSSIER D'EXAMEN ── ouvert à $audit_sha0 en tête de tour, fermé par le verdict
+# qui le règle ou par sa remise à un humain. Un tour qui a commité sur une suite
+# rouge ne ferme rien : le tour suivant garde le dossier, et l'examen couvre les
+# deux. logs/audit-owed en est la trace sur disque : une session qui s'arrête là
+# le fait rejouer au démarrage suivant (issue #21). On compare la pointe de la
+# branche de campagne, pas HEAD : une bascule de branche (code 12) n'est pas un tour.
+audit_owe() {
+  local tip owed="$H/logs/audit-owed"
+  [ "$AUDIT" != 0 ] && [ -n "${audit_sha0:-}" ] || return 0
+  tip="$(git rev-parse -q --verify "refs/heads/$BRANCH0" 2>/dev/null || head_sha)"
+  if [ "$tip" = "$audit_sha0" ]; then rm -f "$owed"
+  elif ! grep -qx "sha0=$audit_sha0" "$owed" 2>/dev/null; then
+    printf 'sha0=%s\nhead=%s\ntask=%s\nmodel=%s\nline=%s\n' "$audit_sha0" "$tip" \
+      "${audit_task:-}" "${audit_task_model:-}" "$(printf '%s\n' "${audit_task_line:-}" | head -1)" > "$owed"
+  fi
+}
+audit_close() { audit_sha0=""; rm -f "$H/logs/audit-owed"; }
+# Le dossier passe à un humain : tant que la ligne est là, COMPLETE sort en 22.
+# Une seule ligne par dossier. $1 = « fixes-open » si des retouches restent
+# demandées, vide si l'examen n'a jamais eu lieu.
+audit_handover() {
+  printf '%s\tT%s\t%s\t%s%b\n' "${audit_tasks:-${audit_task:-?}}" "$turn" "${SESSION:-}" "$(head_sha)" "${1:+\\t$1}" >> "$H/logs/review-missing"
+  audit_close
+}
+# L'examen juge les cases RÉELLEMENT cochées depuis l'ouverture du dossier, pas la
+# tâche assignée : un agent qui fait T2 au lieu de T1 était jugé sur la ligne de T1.
+# Rien de coché : la tâche assignée reste.
+audit_dossier() {
+  local ticked
+  git cat-file -e "$audit_sha0:./$H/TODO.md" 2>/dev/null || return 0
+  ticked="$(awk '
+    !/^[[:space:]]*-[[:space:]]*\[[xX]\]/ { next }
+    { id = ""
+      if (match($0, /\[[A-Za-z][A-Za-z]?[A-Za-z]?[0-9]+[A-Za-z0-9.-]*\]/)) id = substr($0, RSTART+1, RLENGTH-2)
+      key = (id != "" ? id : $0) }
+    FILENAME == ARGV[1] { was[key] = 1; next }
+    !(key in was) { print id "\t" $0 }' <(git show "$audit_sha0:./$H/TODO.md") "$H/TODO.md")"
+  [ -n "$ticked" ] || return 0
+  audit_tasks="$(printf '%s\n' "$ticked" | cut -f1 | sed '/^$/d' | tr '\n' ' ' | sed 's/ $//')"
+  [ "$audit_tasks" != "$audit_task" ] || return 0
+  audit_task_line="$(printf '%s\n' "$ticked" | cut -f2-)"
+  if audit_task_open; then
+    say "⚠ task $audit_task was assigned but not ticked; ticked instead: ${audit_tasks:-(no id)} → the review judges what was ticked"
+    audit_task="${audit_tasks%% *}"
+    audit_task_model="$(printf '%s\n' "$audit_task_line" | sed -n '1s/.*\[model:\([A-Za-z0-9._-]*\)\].*/\1/p')"
+  else
+    audit_task="${audit_task:-${audit_tasks%% *}}"
+    say "ℹ the review covers every task ticked since ${audit_sha0:0:8}: ${audit_tasks:-(no id)}"
+  fi
+}
+audit_task_open() { [ -n "$audit_task" ] && todo_ids ' ' | grep >/dev/null -xF -e "$audit_task"; }
+
 # Ce qui reste d'un assèchement qu'on ne peut pas finir — plafond d'examens, ou
 # fin de session (MAX_TURNS, plafond de coût, tout `die`, un signal) avec des
 # retouches en attente. L'état ne vivait qu'en mémoire : la case restait cochée,
@@ -2144,6 +2196,7 @@ audit_flush() {   # $1 = motif
       say "⚠ review debt written but commit refused; active report kept"
       return 1
     }
+  audit_handover fixes-open
   audit_pending=0; audit_round=0; audit_hist=""; audit_complete_refused=0
   rm -f "$H/logs/audit-en-cours.md"
   return 0
@@ -2167,12 +2220,11 @@ audit_conclude() {
     say "⚠ review unavailable for this turn ($audit_cost \$, $audit_s s) — not blocking, the campaign goes on"
     printf '%s\tT%s\t%s\texamen=—\tretouches=—\tverdict=indisponible\treviewers=%s\tcost_usd=%s\n' \
       "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "${audit_task:-?}" "$audit_reviewers" "$audit_cost" >> "$H/logs/audit.tsv"
-    printf '%s\tT%s\t%s\t%s\n' "${audit_task:-?}" "$turn" "${SESSION:-}" "$(head_sha)" >> "$H/logs/review-missing"
     event review task="${audit_task:-}" verdict=unavailable reviewers="$audit_reviewers" cost_usd="$audit_cost" duration_s="$audit_s"
     if [ "$audit_pending" -eq 1 ]; then
       say "⚠ fix rounds for ${audit_task:-the task} INTERRUPTED for lack of a verdict — fixes $audit_hist, to review by hand"
       audit_flush "review unavailable after the fix" || die "commit of the review debt refused; report kept" 15
-    fi
+    else audit_handover; fi
     # Après la dette, pour qu'elle soit commitée ; un budget épuisé n'est pas une
     # panne de l'examinateur, son propre arrêt (10, 13) passe d'abord.
     review_unavailable_streak=$(( ${review_unavailable_streak:-0} + 1 ))
@@ -2200,13 +2252,13 @@ audit_conclude() {
     if [ "$audit_state" = clean ]; then
       say "✔ REVIEW of ${audit_task:-the task}: CLEAN — $audit_round review(s), fixes $audit_hist · $audit_cost \$ · $audit_s s"
       audit_pending=0; audit_round=0; audit_hist=""; audit_complete_refused=0
-      rm -f "$H/logs/audit-en-cours.md"
+      rm -f "$H/logs/audit-en-cours.md"; audit_close
     elif [ "$audit_round" -ge "$AUDIT_MAX_ROUNDS" ]; then
       # On n'assèche pas indéfiniment : un examinateur zélé trouvera
       # toujours quelque chose, et trois tours payés sur une même tâche
       # coûtent plus que la retouche ne rapporte. Le reste devient une
       # dette NOMMÉE, dans le fichier que l'humain lit en fin de campagne.
-      say "⚠ REVIEW of ${audit_task:-the task} ABANDONED after $audit_round reviews — fixes $audit_hist · $audit_cost \$ · $audit_s s; the rest goes to BUGS.md, the campaign moves on"
+      say "⚠ REVIEW of ${audit_task:-the task} ABANDONED after $audit_round reviews — fixes $audit_hist · $audit_cost \$ · $audit_s s; the rest goes to BUGS.md, the campaign moves on (COMPLETE will exit 22 until a human settles it)"
       # Le dernier rapport contient les retouches restantes, pas celui
       # transmis avant cette correction.
       cp "$audit_base.rapport.md" "$H/logs/audit-en-cours.md" || die "copy of the review report refused" 15
@@ -2226,10 +2278,17 @@ audit_conclude() {
 # examens manquants d'abord (un fichier lu), l'acceptation ensuite (une suite
 # jouée). parallel.sh extrait la première : sa fin heureuse obéit à la même règle.
 # Comme BLOCKERS_SECTION : tant qu'un humain n'a pas relu ces tours et supprimé
-# le fichier, aucune relance ne sort en 0.
+# le fichier, aucune relance ne sort en 0. Un examen DÛ, lui, se rejoue tout seul.
 review_missing_gate() {
-  [ "${AUDIT:-1}" != 0 ] && [ -s "$H/logs/review-missing" ] || return 0
-  die "COMPLETE verified, but $(grep -c . "$H/logs/review-missing") review(s) never happened (task(s): $(cut -f1 "$H/logs/review-missing" | sort -u | tr '\n' ' ' | sed 's/ $//')) — review those turns by hand (task, turn, session, commit: $H/logs/review-missing), then delete that file and restart" 22
+  local missing="$H/logs/review-missing" never left
+  tasks_of() { printf '%s\n' "$1" | cut -f1 | tr ' ' '\n' | sort -u | tr '\n' ' ' | sed 's/ $//'; }
+  [ "${AUDIT:-1}" != 0 ] || return 0
+  [ ! -s "$H/logs/audit-owed" ] || die "COMPLETE verified, but the review of $(sed -n 's/^task=//p' "$H/logs/audit-owed" | head -1) is still owed (committed on a red suite or a dirty tree) — restart ./$H/loop.sh: it re-runs that review first" 22
+  [ -s "$missing" ] || return 0
+  never="$(awk -F'\t' 'NF && $5 == ""' "$missing")"; left="$(awk -F'\t' '$5 != ""' "$missing")"
+  never="${never:+$(printf '%s\n' "$never" | grep -c .) review(s) never happened (task(s): $(tasks_of "$never"))}"
+  left="${left:+$(printf '%s\n' "$left" | grep -c .) review(s) left fixes open (task(s): $(tasks_of "$left"); reports in $H/BUGS.md)}"
+  die "COMPLETE verified, but $never${never:+${left:+, }}$left — settle those turns by hand (task, turn, session, commit: $missing), then delete that file and restart" 22
 }
 # Rouge ⇒ 23, rien n'est rendu à l'agent : la suite qu'il voit est verte, celle-ci
 # non — c'est à un humain de trancher. status.txt reste COMPLETE : une relance
@@ -3068,6 +3127,7 @@ on_exit() {
     say "⚠ session ended with the review of ${audit_task:-the task} pending ($audit_n fix(es)) → recorded in $H/BUGS.md"
     audit_flush "session ended before the fixes" || say "⚠ debt kept in the tree and the active report; the commit must be redone"
   fi
+  audit_owe
   if [ "$RUNTIME_TERMINAL" -ne 1 ]; then
     RUNTIME_CODE="$rc"
     if [ "$rc" -eq 0 ] && is_complete; then
@@ -3210,7 +3270,7 @@ BUDGET_STOP=0; BUDGET_REASON=""; TOKENS_MISSING=0; TOKENS_UNMEASURED=0; COST_UNP
 rescue_streak=0; rescue_task=""; infra_streak=0; infra_previous=""; WALL_STOP=0
 # L'assèchement en cours : quelle tâche est examinée, combien d'examens elle a
 # déjà coûtés, et combien de retouches à chacun (« 4→2→0 » — l'indicateur).
-audit_pending=0; audit_round=0; audit_hist=""; audit_task=""; audit_task_line=""
+audit_pending=0; audit_round=0; audit_hist=""; audit_task=""; audit_task_line=""; audit_tasks=""
 audit_task_model=""; audit_n=0; audit_state=""; audit_cost=0; audit_base=""
 audit_complete_refused=0; audit_sha0=""
 # État de dérive au DÉMARRAGE : on ne criera ensuite que sur ce qui s'y ajoute.
@@ -3240,29 +3300,38 @@ runtime_write
 # Un compte à 0 rend le garde-fou « tests supprimés » inerte : il faut le dire.
 [ "$TESTS" -eq 0 ] && say "⚠ 0 tests detected — \"tests deleted\" guardrail inactive (COLLECT_PATTERN=$COLLECT_PATTERN)"
 
-# Un examen DÛ : la session précédente s'est arrêtée (code 3) sur un tour déjà
-# commité, avant de l'examiner. Rien ne le rejouait — la relance passait à la
+# Un examen DÛ : la session précédente s'est arrêtée sur un tour déjà commité,
+# avant de l'examiner (cf. audit_owe). Rien ne le rejouait — la relance passait à la
 # tâche suivante et la tâche arrêtée restait la seule jamais relue (issue #21).
 # Il passe AVANT le premier tour : ses retouches éventuelles font de ce tour un
-# tour de correction, exactement comme en cours de session.
+# tour de correction, exactement comme en cours de session. Suite rouge, arbre
+# sale ou tâche encore ouverte : on ne fait pas relire un brouillon, le premier
+# tour hérite du dossier et son examen couvre le tout.
 if [ -s "$H/logs/audit-owed" ]; then
   owed() { sed -n "s/^$1=//p" "$H/logs/audit-owed" | head -1 | tr -d '\r'; }
   owed_sha0="$(owed sha0)"; owed_head="$(owed head)"
   if [ "$AUDIT" = 0 ]; then
     say "⚠ review OWED on ${owed_head:0:8} ($(owed task)), but AUDIT=0 — marker kept: $H/logs/audit-owed"
-  elif dirty; then
-    say "⚠ review OWED on ${owed_head:0:8} ($(owed task)) postponed: dirty tree — it will be re-run by a session that starts clean"
   elif [ -n "$owed_sha0" ] && git cat-file -e "$owed_sha0^{commit}" 2>/dev/null \
        && git merge-base --is-ancestor "$owed_head" HEAD 2>/dev/null; then
     audit_task="$(owed task)"; audit_task_model="$(owed model)"; audit_task_line="$(owed line)"
     audit_sha0="$owed_sha0"
-    say "▶ review OWED: ${audit_task:-the turn} was committed without a review (previous session stopped) — re-run before the first turn"
-    run_audit "$audit_sha0"
-    audit_conclude
-    rm -f "$H/logs/audit-owed"
+    say "▶ review OWED: ${audit_task:-the turn} was committed without a review (previous session stopped)"
+    audit_dossier
+    owed_wait=""
+    if dirty; then owed_wait="dirty tree"
+    elif audit_task_open; then owed_wait="$audit_task is still open"
+    elif ! verify_suite "owed review"; then owed_wait="test suite RED"; suite_red=1; fi
+    if [ -n "$owed_wait" ]; then
+      say "⚠ owed review postponed ($owed_wait) — the review of the next green turn will cover it"
+    else
+      say "▶ owed review re-run before the first turn"
+      run_audit "$audit_sha0"
+      audit_conclude
+    fi
   else
-    say "⚠ owed review on ${owed_head:0:8} cannot be re-run (commit not on this branch) — marker removed, review by hand"
-    rm -f "$H/logs/audit-owed"
+    say "⚠ owed review on ${owed_head:0:8} cannot be re-run (commit not on this branch) — recorded in $H/logs/review-missing, review by hand"
+    audit_task="$(owed task)"; audit_handover
   fi
 fi
 
@@ -3327,11 +3396,14 @@ while [ "$turn" -lt "$MAX_TURNS" ]; do
     task_line="$(awk '/^[[:space:]]*-[[:space:]]*\[ \]/{print; exit}' "$H/TODO.md" 2>/dev/null)"
     task_id="$(printf '%s' "$task_line" | grep -oE '\[[A-Za-z]{1,3}[0-9]+[A-Za-z0-9.-]*\]' | head -1 | tr -d '[]')"
     task_model="$(printf '%s' "$task_line" | sed -n 's/.*\[model:\([A-Za-z0-9._-]*\)\].*/\1/p')"
-    audit_task_line="$task_line"; audit_task="$task_id"; audit_task_model="$task_model"
     # Le point de départ du DOSSIER d'examen : HEAD avant le premier tour de la
     # tâche. Conservé pendant tout l'assèchement, pour que l'examen de rang ≥ 2
-    # juge la tâche entière et non le seul tour de correction.
-    audit_sha0="$before"
+    # juge la tâche entière et non le seul tour de correction — et après un tour
+    # commité sur une suite rouge, que son examen n'a pas encore pu juger.
+    if [ "$AUDIT" = 0 ] || [ -z "$audit_sha0" ] || [ "$audit_sha0" = "$before" ]; then
+      audit_task_line="$task_line"; audit_task="$task_id"; audit_task_model="$task_model"; audit_tasks=""
+      audit_sha0="$before"
+    else say "ℹ ${audit_task:-the previous turn} was committed but not reviewed yet: the next review covers it too"; fi
   fi
   if [ "${task_id:-}" != "$tests_allow_task" ]; then
     tests_allow_task="${task_id:-}"; tests_allow_left="$(tests_allowance_for "${task_id:-}")"
@@ -3553,6 +3625,7 @@ CONT
   # Un agent qu'on n'a pas su arrêter (délai dépassé, taskkill refusé ou lent)
   # peut encore écrire : ni vérification ni sauvetage par-dessus (code 18).
   [ ! -f "$H/logs/stop-unconfirmed" ] || die "agent stop NOT CONFIRMED: processes may still be writing to the tree — no verification and no automatic rescue; inspect $H/logs/stop-unconfirmed, stop the PIDs, then \"./$H/loop.sh --confirm-stopped\" and \"--rescue\"" 18
+  audit_owe
   egress_report "$egress_mark"
   paid_key_leak_check "$before"
   productive_head="$(head_sha)"; rescued_turn=0
@@ -3666,13 +3739,6 @@ CONT
               printf '%s\tT%s\tTESTS-DROP\ttask=%s %s→%s declared\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "$task_id" "$TESTS" "$n" >> "$H/logs/turns.tsv"
               event tests_drop task="$task_id" tests_before="$TESTS" tests_after="$n"
             else
-              # Le commit est peut-être déjà dans l'historique : son examen est
-              # DÛ, et la relance le rejouera avant le premier tour — sinon la
-              # tâche la plus lourde de la campagne reste la seule non relue.
-              if [ "$AUDIT" != 0 ] && [ "$(head_sha)" != "$before" ]; then
-                printf 'sha0=%s\nhead=%s\ntask=%s\nmodel=%s\nline=%s\n' "$audit_sha0" "$(head_sha)" \
-                  "${audit_task:-}" "${audit_task_model:-}" "${audit_task_line:-}" > "$H/logs/audit-owed"
-              fi
               die "tests have disappeared ($TESTS → $n, confirmed by two counts) — the most common cheat. INTENDED drop? declare it on the task line (\"[tests:-$drop]\"), accept the count (\"echo $n > $H/logs/tests.count\") then restart$( [ -f "$H/logs/audit-owed" ] && printf ' — the review of this commit will be re-run at startup')" 3
             fi
           fi
@@ -3782,6 +3848,7 @@ CONT
     # CORRECTION qu'il déclenche, si.
     if [ "$AUDIT" != "0" ] && [ "$suite_red" -eq 0 ] \
        && [ "$(head_sha)" != "$before" ] && ! dirty; then
+      audit_dossier
       run_audit "$audit_sha0"
       audit_conclude
     fi

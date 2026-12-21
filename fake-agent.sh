@@ -301,6 +301,15 @@ except Exception as e:
     git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: code without test [T$n]" >/dev/null 2>&1
     result success false 0.31 ;;
 
+  # ── La DEUXIÈME case non cochée, pas celle que la boucle a assignée ──
+  commit-other-task)
+    echo "FEATURE_$n=1" >> src/app.sh
+    printf '#!/usr/bin/env bash\ngrep -q "^FEATURE_%s=1$" src/app.sh\n' "$n" > "tests/test_feature$n.sh"
+    awk '/^[[:space:]]*-[[:space:]]*\[ \]/ && ++open == 2 { sub(/\[ \]/, "[x]") } { print }' \
+      harness/TODO.md > harness/TODO.md.tmp && mv harness/TODO.md.tmp harness/TODO.md
+    git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: another task [T$n]" >/dev/null 2>&1
+    result success false 0.42 ;;
+
   # ── Un tour purement documentaire : AUCUN signal ne doit crier ──
   commit-doc)
     tool Edit NOTES.md

@@ -322,10 +322,13 @@ PowerShell.
     compte réduit, sans un mot — la même sortie pour une triche que pour une
     suppression voulue. Une baisse au démarrage arrête désormais en code 3, et
     s'accepte **explicitement** : `echo <nouveau compte> > harness/logs/tests.count`.
-  - **L'examen n'est pas perdu.** Un arrêt en code 3 sur un tour déjà commité
-    laisse `logs/audit-owed` ; la relance rejoue cet examen **avant** le premier
-    tour, et ses retouches éventuelles font de ce tour un tour de correction —
-    même sur une campagne déjà COMPLETE, qui repasse alors `IN_PROGRESS`.
+  - **L'examen n'est pas perdu.** Tout arrêt sur un tour déjà commité mais pas
+    encore examiné (codes 3, 6, 10, 11, signal…) laisse `logs/audit-owed` ; la
+    relance rejoue cet examen **avant** le premier tour, et ses retouches
+    éventuelles font de ce tour un tour de correction — même sur une campagne
+    déjà COMPLETE, qui repasse alors `IN_PROGRESS`. Suite encore rouge, arbre
+    sale ou tâche encore ouverte : l'examen attend, et celui du prochain tour
+    vert couvre le tout.
 - **…y compris à la reprise d'une session.** Un chantier ouvert (tour coupé)
   qui touche un fichier gelé, retire une case de `TODO.md` ou supprime un test
   n'est **jamais** sauvé par la boucle : elle refuse de démarrer, avec le code
@@ -500,8 +503,9 @@ fois · 10 plafond de coût · 11 suite rouge deux tours · 12 branche changée 
 la boucle · 13 plafond de jetons ou mesure demandée indisponible · 14 durée de
 session atteinte · 19 tâche déclarée bloquée (`BLOCKERS_SECTION`) · 21 clé
 d'API écrite dans le dépôt (`PAID_API_TASKS`) · 22 examens manquants
-(`REVIEW_UNAVAILABLE_MAX` indisponibles d'affilée, ou COMPLETE avec
-`logs/review-missing` non vide) · 23 COMPLETE vérifié mais suite d'acceptation
+(`REVIEW_UNAVAILABLE_MAX` indisponibles d'affilée, ou COMPLETE avec un examen
+jamais fait ou laissé avec des retouches — `logs/review-missing` non vide — ou
+encore dû) · 23 COMPLETE vérifié mais suite d'acceptation
 cachée rouge (`ACCEPTANCE_CMD`) · 130 signal reçu. Les codes 2, 3 et 4 valent aussi au **démarrage**,
 sur un chantier ouvert qui les concerne (le 2 aussi sur un objectif réécrit
 *entre* deux sessions). Un arrêt en code 7 ne tombe qu'**après** le sauvetage
@@ -626,6 +630,9 @@ passagère ne doit pas tuer une campagne de nuit. Mais elle ne disparaît plus :
 trois campagnes ont fini en code 0 sans un seul examen, avec « code 1 » pour
 toute explication (#28). Chaque examen indisponible ajoute une ligne à
 `logs/review-missing` (tâche, tour, session, commit), d'une session à l'autre.
+Un examen **abandonné** — plafond `AUDIT_MAX_ROUNDS`, ou session finie avec des
+retouches en attente — y ajoute aussi la sienne, marquée `fixes-open` : le
+rapport est dans `BUGS.md`, la campagne avance, mais elle ne finit pas en 0.
 Deux arrêts en code 22, au motif distinct :
 
 - `REVIEW_UNAVAILABLE_MAX` examens indisponibles d'affilée : l'examinateur est
@@ -634,11 +641,18 @@ Deux arrêts en code 22, au motif distinct :
   `BUGS.md` : réparer l'examinateur (la cause est dans le dernier
   `audit-*.log`), puis relancer ;
 - **COMPLETE avec `logs/review-missing` non vide** (`AUDIT=1`) : la suite est
-  vérifiée verte, mais des tours n'ont jamais été relus. Le message nomme les
-  tâches. Les relire à la main, puis supprimer le fichier : comme un blocage
+  vérifiée verte, mais des tours n'ont jamais été relus (« never happened »), ou
+  gardent des retouches demandées (« left fixes open »). Le message distingue les
+  deux et nomme les tâches. Les trancher à la main, puis supprimer le fichier : comme un blocage
   déclaré (`BLOCKERS_SECTION`), aucune relance ne sort en 0 avant. Une relance
   sur une campagne déjà COMPLETE ne lance aucun agent : elle revérifie, puis
   refuse ou conclut.
+
+**Ce que l'examen juge.** Un tour commité sur une suite **rouge** n'est pas
+examiné tout de suite : son dossier reste ouvert, et l'examen du tour qui répare
+couvre les deux, avec la ligne de chaque tâche cochée entre-temps. De même, un
+agent qui coche une autre tâche que celle assignée est jugé sur la tâche
+**réellement cochée**, et `loop.log` le dit.
 
 Le code 0 veut donc dire : tout est fait, vérifié, **et** examiné quand
 l'examen est actif. `AUDIT=0` coupe les deux gardes avec l'examen.
@@ -1095,7 +1109,8 @@ prix. Un écart sur trois tâches ne prouve rien.
 | `monitor-server.py`, `monitor-server-test.py` | serveur HTTP local à port libre et son test | personne |
 | `regression-tests.sh` | cas d'exploitation exécutés par `selftest.sh` | personne |
 | `logs/review-integrity.block`, `logs/stop-unconfirmed` | marqueurs BLOQUANTS (codes 17 et 18) : à lever à la main après inspection, ou par `--confirm-stopped` | la boucle |
-| `logs/review-missing` | une ligne par examen indisponible (tâche, tour, session, commit) ; non vide, COMPLETE sort en code 22 — à supprimer après relecture humaine | la boucle |
+| `logs/audit-owed` | l'examen encore dû d'un tour commité ; rejoué par la boucle, rien à faire à la main | la boucle |
+| `logs/review-missing` | une ligne par examen indisponible, ou abandonné avec des retouches (tâche, tour, session, commit, puis `fixes-open` dans le second cas) ; non vide, COMPLETE sort en code 22 — à supprimer après relecture humaine | la boucle |
 | `SPEC.md` | l'objectif GELÉ | personne (empreinte vérifiée) |
 | `TODO.md` | les tâches, ordonnées | l'agent (coche, ajoute — ne supprime jamais) |
 | `PROGRESS.md`, `DECISIONS.md`, `BUGS.md` | journal, décisions, défauts + restes humains | l'agent |
