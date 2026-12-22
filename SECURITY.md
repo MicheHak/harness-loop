@@ -19,6 +19,26 @@ What the harness does:
   objective, branch, and an independent read-only review;
 - stops on cost, token and duration caps.
 
+- stops (exit 2), before verifying or committing, when a turn, a review or the
+  test suite modified `project.sh`, a test runner script (`CONTROL_FILES`) or the
+  loop's own state under `logs/` (seal, test count, owed and missing reviews); a
+  restart is refused until the file is restored or a human accepts it.
+
+That last check compares contents around each call. It is tamper **detection**, not
+isolation, and does not stop:
+
+- a process of the same OS user that writes at another moment (left running in the
+  background, or a turn killed with `SIGKILL` or by a power cut), edits `.git`,
+  the engine itself (`loop.sh`, `digest.py`: reported in an installed copy, not
+  blocked), or deletes the `logs/control.block` marker;
+- indirection: only scripts named in the test commands are guarded — not what they
+  source or call, nor `package.json`, a `Makefile`, a build manifest or the test
+  tool's configuration, nor a runner living under `TEST_PATHS_RE` (announced at
+  startup). List such files in `CONTROL_FILES`;
+- writes to what a human may change while the loop runs (`logs/MAX_COST` and the
+  other live settings, `.lock/`), nor to the other logs, which are evidence, not
+  gates.
+
 What it does not do: confine the agent. So:
 
 - run campaigns in a **VM, a container or a dedicated machine**, not on a

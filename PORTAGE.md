@@ -501,6 +501,7 @@ sache — une campagne peut se dérouler « parfaitement » avec l'anti-triche i
 | Garde-fou | Réglage | État | Motif si inactif |
 |---|---|---|---|
 | Objectif gelé (code 2) | `PROTECTED_FILES` | actif / **inactif** | vide ⇒ rien n'est gelé |
+| Lanceur de tests et `project.sh` (code 2) | `CONTROL_FILES` | actif / **inactif** | lanceur sous `TEST_PATHS_RE`, ou appelé par un `package.json`, un `Makefile`… ⇒ le lister |
 | Tests jamais supprimés (code 3) | `COLLECT_CMD` + `COLLECT_PATTERN` | actif / **inactif** | commande vide, ou compte = 0 |
 | Tâches jamais effacées (code 4) | `TODO.md` | actif / — | |
 | Suite rejouée à chaque tour (code 11) | `TEST_CMD` | actif / — | vide ⇒ le préflight refuse |

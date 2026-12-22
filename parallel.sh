@@ -51,6 +51,7 @@
 # Exit codes:
 #   0   campaign finished (COMPLETE verified), or nothing to do
 #   1   usage, preflight or configuration
+#   2   the frozen objective, or a control file (see loop.sh), was modified
 #   10 / 13 / 14   campaign cost / token / duration cap reached
 #   12  the integration branch changed under the coordinator
 #   17  blocking review marker inherited (see loop.sh)
@@ -84,6 +85,9 @@ H="$(basename "$HERE")"
 cd "$HERE/.." || exit 1
 
 [ -f "$H/loop.sh" ] || { echo "❌ $H/loop.sh missing: incomplete copy of the harness" >&2; exit 1; }
+# Un fichier de contrôle modifié par un tour et pas restauré (cf. loop.sh) : avant de lire project.sh.
+eval "$(sed -n '/^control_sum()/p; /^control_gate()/,/^}/p' "$H/loop.sh")"
+case " $* " in *" --check "*|*" --stop "*|*" --status "*|*" --clean "*) ;; *) control_gate ;; esac
 if [ ! -f "$H/project.sh" ]; then
   echo "❌ $H/project.sh missing — run \"./$H/init.sh\" first" >&2; exit 1
 fi
@@ -112,6 +116,8 @@ fi
 : "${COLLECT_PATTERN:=.}"
 : "${PROTECTED_FILES:=}"
 : "${BLOCKERS_SECTION:=}"
+: "${CONTROL_FILES=auto}"
+: "${TEST_PATHS_RE:=(^|/)([Tt]ests?|spec|__tests__)/}"
 PARALLEL_MAX="${PARALLEL_MAX:-4}"
 WORKER_MAX_TURNS="${WORKER_MAX_TURNS:-12}"
 PAR_REPLAY_MAX="${PAR_REPLAY_MAX:-1}"
@@ -140,7 +146,8 @@ eval "$(sed -n '/^campaign_name()/p' "$H/loop.sh")"
 eval "$(sed -n '/^on_exit_hook()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^review_missing_gate()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^blocker_entry()/,/^}/p' "$H/loop.sh")"
-for fn in stop_agent_tree bounded_run verify_script test_count dirty tests_declarations campaign_name on_exit_hook review_missing_gate blocker_entry; do
+eval "$(sed -n '/^cmd_words()/p; /^cmd_scripts()/,/^}/p; /^control_name()/,/^}/p; /^control_init()/,/^}/p; /^control_sums()/p' "$H/loop.sh")"
+for fn in control_gate cmd_words cmd_scripts control_name control_sums control_init stop_agent_tree bounded_run verify_script test_count dirty tests_declarations campaign_name on_exit_hook review_missing_gate blocker_entry; do
   [ "$(type -t "$fn")" = function ] || {
     echo "❌ cannot extract \"$fn\" from $H/loop.sh (engine modified?) — re-run ./$H/lint.sh" >&2
     exit 1
@@ -512,6 +519,8 @@ trap on_signal INT TERM
 printf '\n═══ parallel run · %s · %s ═══\n' "$PROJECT_NAME" "$(date '+%Y-%m-%d %H:%M:%S')" >> "$PDIR/parallel.log"
 say "▶ coordinator — at most $N worker(s), branch \"$BRANCH0\", $(todo_done)/$(todo_count) task(s) ticked"
 
+control_init
+
 TODO_DECL="$(tests_declarations < "$H/TODO.md")"
 tests_allowance_for() { [ -n "$1" ] && printf '%s\n' "$TODO_DECL" | awk -v id="$1" '$1 == id {print $2; exit}'; return 0; }
 
@@ -742,11 +751,11 @@ integrate_task() {   # $1 = id — 0 intégré, 1 renvoyé en file/échec
       git rm -q --cached -- "$H/$f" >/dev/null 2>&1; rm -f "$H/$f"
     fi
   done
-  # Les fichiers GELÉS ne bougent pas, même par merge.
-  for f in $PROTECTED_FILES; do
+  # Les fichiers GELÉS et les fichiers de contrôle ne bougent pas, même par merge.
+  for f in $PROTECTED_FILES ${CONTROL[@]+"${CONTROL[@]}"}; do
     if ! git diff --cached --quiet HEAD -- "$f" 2>/dev/null; then
       rollback_merge
-      task_failed "$id" "the worker modified a frozen file ($f)"
+      task_failed "$id" "the worker modified a frozen or control file ($f)"
       return 1
     fi
   done

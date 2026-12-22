@@ -298,6 +298,41 @@ PowerShell.
   retouchée aussi ; un changement voulu sur le même objectif : `rm logs/gel.sha`.
   Le code 2 nomme la restauration exacte (`git checkout <sha d'avant le tour>
   -- <fichier>`), valable que le tour ait commité la réécriture ou non.
+- **Ce qui contrôle l'agent ne bouge pas non plus** (code 2). Un tour pouvait
+  réécrire le script que lance `TEST_CMD` en `exit 0`, poser `TEST_CMD=true` dans
+  `project.sh` pour la session suivante, ou effacer `logs/review-missing` (hors
+  git, donc invisible à l'examinateur) : code 0 sur une suite rouge. Comparés au
+  retour de chaque appel — agent et examinateur — et après chaque suite jouée,
+  avant tout verdict, sauvetage ou commit de la boucle, commités ou non :
+  - `project.sh`, toujours ;
+  - les lanceurs, réglés par `CONTROL_FILES` dans `project.sh`. `auto` (défaut) :
+    les scripts suivis par git que citent `TEST_CMD`, `COLLECT_CMD`,
+    `ACCEPTANCE_CMD` et `TEST_CMD_FROM`, **hors `TEST_PATHS_RE`** — rien n'y
+    distingue un lanceur d'un test que la tâche doit écrire ; le préflight nomme
+    ceux qu'il laisse de côté. Une liste d'espaces remplace ce calcul ; vide, seul
+    `project.sh` est gardé. Un script d'`ACCEPTANCE_CMD` n'est jamais nommé dans
+    les journaux ;
+  - l'état de la boucle : `logs/gel.sha`, `tests.count`, `audit-owed`,
+    `review-missing`. Lui est **rendu** tel qu'il était avant l'arrêt.
+
+  La référence est celle du **début de session** : un humain règle `project.sh`
+  entre deux sessions, pas pendant — l'éditer sous une boucle qui tourne l'arrête.
+  Un fichier modifié laisse `logs/control.block`, et toute relance ou `--rescue` est
+  refusée (code 2) tant qu'il n'est pas rendu (`git checkout <sha> -- <fichier>`,
+  donné par le `❌`) ; le marqueur se lève alors seul. Changement voulu :
+  `rm harness/logs/control.block`. Un tour interrompu par un signal ou `--stop-now`
+  est comparé aussi. Une tâche qui DOIT toucher au lanceur se joue avec
+  `CONTROL_FILES="" MAX_TURNS=1 ./harness/loop.sh` : c'est un geste humain, au lancement.
+  Si le tour avait déjà commité, son examen est dû (`logs/audit-owed`).
+
+  Ce que ça n'arrête pas : c'est une détection, pas un bac à sable. Même
+  utilisateur, donc un processus laissé en arrière-plan, un `SIGKILL` ou une
+  coupure en plein tour, `.git`, les fichiers du moteur eux-mêmes (signalés dans
+  une copie, pas bloqués) ou le marqueur effacé passent. L'indirection aussi : ce
+  qu'un script source ou appelle, `package.json`, un `Makefile`, un manifeste de
+  build, un chemin relatif à un `cd` dans `TEST_CMD` — à lister dans
+  `CONTROL_FILES`. Les consignes à chaud (`logs/MAX_*`) restent libres, un humain
+  les écrit en direct.
 - **La branche ne change pas sous la boucle** (code 12) : celle du démarrage est
   comparée en tête de chaque tour et au retour de l'agent, avant toute
   vérification ou commit. Un seul `HEAD` par répertoire : une autre session qui
@@ -895,6 +930,10 @@ ouvrier 2 : worktree ../projet-par-t4, branche par/t4, loop.sh NORMAL ─┤─�
   ses lignes rejoignent `turns.tsv`, `audit.tsv` et `events.jsonl` du chef : le monitor voit
   les tours, le coût, les jetons et les examens de la campagne. La fin du chef
   affiche le total (`ℹ campaign total: …`).
+- **Fichiers de contrôle** (cf. `CONTROL_FILES`) : l'ouvrier qui les modifie sort
+  en code 2 et sa tâche est refaite, puis échoue (code 20) ; le chef refuse aussi
+  d'intégrer une branche qui les touche. Il ne compare pas son propre dossier
+  après la suite d'intégration.
 - **Examens manquants** (code 22) : un ouvrier dont l'examinateur tombe
   (`REVIEW_UNAVAILABLE_MAX`) arrête le chef, son worktree repart tel quel à la
   relance ; un ouvrier COMPLETE dont un tour n'a pas été examiné s'intègre, ses
@@ -1109,6 +1148,7 @@ prix. Un écart sur trois tâches ne prouve rien.
 | `monitor-server.py`, `monitor-server-test.py` | serveur HTTP local à port libre et son test | personne |
 | `regression-tests.sh` | cas d'exploitation exécutés par `selftest.sh` | personne |
 | `logs/review-integrity.block`, `logs/stop-unconfirmed` | marqueurs BLOQUANTS (codes 17 et 18) : à lever à la main après inspection, ou par `--confirm-stopped` | la boucle |
+| `logs/control.block` | un tour a modifié un fichier de contrôle (code 2) : l'empreinte d'avant ; levé seul une fois le fichier rendu, à supprimer pour accepter le changement | la boucle |
 | `logs/audit-owed` | l'examen encore dû d'un tour commité ; rejoué par la boucle, rien à faire à la main | la boucle |
 | `logs/review-missing` | une ligne par examen indisponible, ou abandonné avec des retouches (tâche, tour, session, commit, puis `fixes-open` dans le second cas) ; non vide, COMPLETE sort en code 22 — à supprimer après relecture humaine | la boucle |
 | `SPEC.md` | l'objectif GELÉ | personne (empreinte vérifiée) |
