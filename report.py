@@ -10,7 +10,8 @@ que la session en cours.
 
 Usage : python3 harness/report.py <harness|logs> [<harness|logs> …] [--json]
 
-Plusieurs dossiers : une colonne par campagne. Une valeur que les journaux ne
+Une colonne par campagne : par dossier, et par ligne CAMPAIGN que loop.sh écrit dans
+turns.tsv quand le titre du TODO en ouvre une nouvelle. Une valeur que les journaux ne
 portent pas s'affiche « n/a » (null en JSON) — jamais un zéro inventé.
 """
 import json
@@ -81,7 +82,8 @@ def count_ticked(harness):
     return ticked if found else None
 
 
-def campaign(path):
+def campaigns(path):
+    """Les bilans d'un dossier, de la campagne la plus ancienne à celle en cours."""
     logs = path
     if not any(os.path.isfile(os.path.join(path, f)) for f in ("turns.tsv", "audit.tsv")):
         logs = os.path.join(path, "logs")
@@ -89,7 +91,21 @@ def campaign(path):
     audits = read_rows(os.path.join(logs, "audit.tsv"))
     if turns is None and audits is None:
         raise SystemExit("report.py: neither turns.tsv nor audit.tsv in {} or {}".format(path, logs))
+    cuts = [c for c in turns or [] if len(c) >= 4 and c[2] == "CAMPAIGN"]
+    if not cuts:
+        return [campaign(path, logs, turns, audits)]
+    names = ["".join(cuts[0][4:5])] + [c[3] for c in cuts]
+    # Par date, pas par rang : audit.tsv ne porte pas la ligne CAMPAIGN.
+    dates = [""] + [c[0] for c in cuts] + ["~"]
+    found = []
+    for name, since, until in zip(names, dates, dates[1:]):
+        part = [c for c in turns if since <= c[0] < until]
+        reviews = None if audits is None else [c for c in audits if since <= c[0] < until]
+        found.append(campaign("{} « {} »".format(path, name), logs, part, reviews, current=until == "~"))
+    return found
 
+
+def campaign(path, logs, turns, audits, current=True):
     execution, review = bucket(), bucket()
     by_provider, by_review_model, per_task = {}, {}, {}
     sessions, turn_keys = set(), set()
@@ -145,7 +161,7 @@ def campaign(path):
     tasks = len(per_task)
     m = {"campaign": path, "logs": logs,
          "sessions": len(sessions) if turns is not None else None,
-         "tasks_worked": tasks, "tasks_ticked": count_ticked(os.path.dirname(os.path.abspath(logs))),
+         "tasks_worked": tasks, "tasks_ticked": count_ticked(os.path.dirname(os.path.abspath(logs))) if current else None,
          "attempts": attempts, "turns": len(turn_keys),
          "attempts_per_task": ratio(attempts, tasks), "turns_per_task": ratio(len(turn_keys), tasks),
          "execution": summary(execution), "review": summary(review),
@@ -266,7 +282,7 @@ def main(argv):
     if not paths or any(p.startswith("-") for p in paths):
         print("usage: report.py <harness-or-logs-dir> [<dir> ...] [--json]", file=sys.stderr)
         return 2
-    metrics = [campaign(p) for p in paths]
+    metrics = [m for p in paths for m in campaigns(p)]
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except AttributeError:  # python < 3.7 : on fait sans

@@ -786,7 +786,8 @@ AUDIT_MODEL="\${AUDIT_MODEL:-}"
 # retouche ne rapporte.
 AUDIT_MAX_ROUNDS="\${AUDIT_MAX_ROUNDS:-3}"
 
-# Un examen INDISPONIBLE, ou abandonné ci-dessus, s'inscrit dans logs/review-missing : tant qu'il
+# Une PANNE de l'examinateur est rejouée, puis l'examen reste dû (logs/audit-owed). Un
+# examen perdu, ou abandonné ci-dessus, s'inscrit dans logs/review-missing : tant qu'il
 # n'est pas vide, une campagne COMPLETE sort en code 22 — relire ces tours à la
 # main, puis supprimer le fichier. Et autant d'examens indisponibles D'AFFILÉE
 # arrêtent la campagne (code 22) : l'examinateur est en panne. 0 = jamais.

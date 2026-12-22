@@ -111,6 +111,22 @@ class ReportTest(unittest.TestCase):
             self.assertIsNone(old[key], key)
         self.assertIsNone(old["review"]["cost_usd"])
 
+    def test_second_campaign_in_the_same_project(self):
+        with open(str(self.harness / "logs" / "turns.tsv"), "a", encoding="utf-8") as stream:
+            stream.write("2026-02-01 08:00:00\tT0\tCAMPAIGN\tv2\tv1\n"
+                         "2026-02-01 08:01:00\tT1\tessai1\t9s\trc=0\t" + RESULT.format("0.40", "anthropic", 40)
+                         + " task=T1 campaign_session=0201-0800\n")
+        with open(str(self.harness / "logs" / "audit.tsv"), "a", encoding="utf-8") as stream:
+            stream.write("2026-02-01 08:02:00\tT1\tT1\texamen=1/2\tretouches=0\tverdict=clean\treviewers=claude\tcost_usd=0.05\n")
+        code, out, err = run(str(self.harness), "--json")
+        self.assertEqual(code, 0, err)
+        first, second = json.loads(out)
+        self.assertTrue(first["campaign"].endswith("« v1 »") and second["campaign"].endswith("« v2 »"))
+        self.assertEqual((first["attempts"], first["reviews"], first["tasks_ticked"]), (5, 3, None))
+        self.assertEqual((second["attempts"], second["turns"], second["tasks_reviewed"]), (1, 1, 1))
+        self.assertEqual((second["execution"]["cost_usd"], second["first_pass_clean_rate"]), (0.4, 1.0))
+        self.assertEqual(second["tasks_ticked"], 2)
+
     def test_side_by_side_text(self):
         code, out, err = run(str(self.harness), str(self.old))
         self.assertEqual(code, 0, err)

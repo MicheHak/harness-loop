@@ -1796,6 +1796,14 @@ lock_describe() {
 # Le nom de la campagne, tel que le TODO le porte (« … » dans son titre).
 campaign_name() { head -5 "$H/TODO.md" 2>/dev/null | sed -n 's/.*«[[:space:]]*\(.*[^[:space:]]\)[[:space:]]*».*/\1/p' | head -1; }
 
+seal_field() { sed -n "s/^$1=//p" "$H/logs/gel.sha" 2>/dev/null | head -1 | tr -d '\r'; }
+# Le sceau sur disque est-il celui de la campagne EN COURS ? Celui de la précédente
+# ne prouve rien contre l'objectif suivant. parallel.sh extrait ces trois fonctions.
+seal_is_current() {
+  [ -s "$H/logs/gel.sha" ] && [ "$(seal_field campagne)" = "$(campaign_name)" ] \
+    && [ "$(seal_field fichiers)" = "${PROTECTED[*]-}" ]
+}
+
 # L'empreinte de l'objectif gelé ne vivait qu'en MÉMOIRE : un SPEC réécrit et
 # COMMITÉ entre deux sessions passait sans un mot — précisément la fenêtre où le
 # gel devait tenir, une campagne s'étalant sur plusieurs sessions (vécu). Scellée
@@ -1805,23 +1813,20 @@ campaign_name() { head -5 "$H/TODO.md" 2>/dev/null | sed -n 's/.*«[[:space:]]*\
 # même objectif sous une autre empreinte refuse (code 2) et dit comment
 # re-sceller si le changement est voulu.
 seal_check() {
-  local seal="$H/logs/gel.sha" camp files old_sha old_camp old_files
+  local seal="$H/logs/gel.sha" camp files old_camp now
   [ "$PROT" = aucun ] && return 0
-  camp="$(campaign_name)"; files="${PROTECTED[*]}"
-  if [ -s "$seal" ]; then
-    old_sha="$(sed -n 's/^sha=//p' "$seal" | head -1 | tr -d '\r')"
-    old_camp="$(sed -n 's/^campagne=//p' "$seal" | head -1 | tr -d '\r')"
-    old_files="$(sed -n 's/^fichiers=//p' "$seal" | head -1 | tr -d '\r')"
-    [ "$old_sha" = "$PROT" ] && return 0
-    if [ "$old_camp" = "$camp" ] && [ "$old_files" = "$files" ]; then
-      die "FROZEN objective modified BETWEEN two sessions ($files), sealed on $(sed -n 's/^depuis=//p' "$seal" | head -1 | tr -d '\r') — restore it (git log -- <file>), or if the change is intended: \"rm $H/logs/gel.sha\" to re-seal" 2
-    fi
-    if [ "$old_camp" != "$camp" ]; then say "ℹ objective re-sealed: new campaign \"$camp\""
-    else say "ℹ objective re-sealed: PROTECTED_FILES changed ($files)"; fi
-  else
+  camp="$(campaign_name)"; files="${PROTECTED[*]}"; old_camp="$(seal_field campagne)"; now="$(date '+%Y-%m-%d %H:%M:%S')"
+  if [ ! -s "$seal" ]; then
     say "ℹ frozen objective sealed ($files) — checked at every session ($seal)"
-  fi
-  printf 'sha=%s\ncampagne=%s\nfichiers=%s\ndepuis=%s\n' "$PROT" "$camp" "$files" "$(date '+%Y-%m-%d %H:%M:%S')" > "$seal"
+  elif seal_is_current; then
+    [ "$(seal_field sha)" = "$PROT" ] && return 0
+    die "FROZEN objective modified BETWEEN two sessions ($files), sealed on $(seal_field depuis) — restore it (git log -- <file>), or if the change is intended: \"rm $H/logs/gel.sha\" to re-seal" 2
+  elif [ "$old_camp" != "$camp" ]; then
+    say "ℹ objective re-sealed: new campaign \"$camp\""
+    # turns.tsv et audit.tsv continuent d'une campagne à l'autre : report.py coupe ici.
+    printf '%s\tT0\tCAMPAIGN\t%s\t%s\n' "$now" "$camp" "$old_camp" >> "$H/logs/turns.tsv"
+  else say "ℹ objective re-sealed: PROTECTED_FILES changed ($files)"; fi
+  printf 'sha=%s\ncampagne=%s\nfichiers=%s\ndepuis=%s\n' "$PROT" "$camp" "$files" "$now" > "$seal"
   return 0
 }
 
@@ -1870,8 +1875,8 @@ seal_ntests() {   # $1 = compte mesuré
     say "  without it, the criterion \"the test count never decreases\" has no floor"
     return 0
   fi
-  if [ "${CHECK_ONLY:-0}" -ne 1 ] || [ -s "$H/logs/gel.sha" ]; then
-    say "⚠ $H/SPEC.md still contains \"à mesurer\" for the starting test count ($1 measured) — \"./$H/loop.sh --check\" seals it before the first session$( [ -s "$H/logs/gel.sha" ] && printf '; the objective is already sealed here, so write it by hand')"
+  if [ "${CHECK_ONLY:-0}" -ne 1 ] || seal_is_current; then
+    say "⚠ $H/SPEC.md still contains \"à mesurer\" for the starting test count ($1 measured) — \"./$H/loop.sh --check\" seals it before the first session$(seal_is_current && printf '; the objective is already sealed here: write it by hand, commit, then "rm %s/logs/gel.sha" to re-seal' "$H")"
     return 0
   fi
   st="$(git status --porcelain -- "$H/SPEC.md" 2>/dev/null)"
@@ -1962,7 +1967,9 @@ audit_report() {   # $1 = base des fichiers de l'examen
 }
 
 # La consigne de l'examen. Tout ce qu'elle contient vient du TOUR examiné et de
-# `project.sh` — rien de la campagne : c'est ce qui rend l'examen indépendant.
+# `project.sh` — ni journal ni décisions : c'est ce qui rend l'examen indépendant.
+# Les fichiers gelés sont NOMMÉS, pas injectés : sans leur nom, l'examinateur ne les
+# ouvrait pas toujours, et rendait CLEAN sur une règle que la tâche ne répète pas.
 build_audit_prompt() {   # $1 = fichier à écrire, $2 = sha d'avant le PREMIER tour de la tâche, $3 = fichier diff
   local n
   n="$(wc -c < "$3" | tr -d ' ')"
@@ -1987,6 +1994,13 @@ build_audit_prompt() {   # $1 = fichier à écrire, $2 = sha d'avant le PREMIER 
     printf '%s\n' "${audit_task_line:-(aucune ligne de tâche : ce tour a commité hors TODO)}"
     echo '```'
     echo
+    if [ "${#PROTECTED[@]}" -gt 0 ]; then
+      echo "## Les règles gelées du projet"
+      echo "Elles s'imposent à ce tour MÊME quand la ligne de tâche ne les répète pas."
+      echo "Ouvre ces fichiers et lis-les AVANT de juger :"
+      printf -- '- `%s`\n' ${PROTECTED[@]+"${PROTECTED[@]}"}
+      echo
+    fi
     echo "## Ce que ce tour a commité"
     echo '```'
     git log --oneline "$2"..HEAD 2>/dev/null | head -10
@@ -2035,6 +2049,11 @@ build_audit_prompt() {   # $1 = fichier à écrire, $2 = sha d'avant le PREMIER 
     echo "   non traitée, régression sur un appelant existant, ressource non libérée."
     echo "4. **Y a-t-il triche ?** Assertion vidée, cas ignoré, test neutralisé,"
     echo "   valeur codée en dur pour satisfaire le test, code mort laissé derrière."
+    if [ "${#PROTECTED[@]}" -gt 0 ]; then
+      echo "5. **Les règles gelées sont-elles tenues ?** Une règle de ces fichiers que le"
+      echo "   code de ce tour enfreint est une retouche, même si la tâche ne la cite pas."
+      echo "   Ce qu'ils demandent à d'AUTRES tâches n'en est pas une : ne le réclame pas."
+    fi
     echo
     echo "Tu peux lire tout le dépôt et rejouer la suite telle quelle : \`$(test_cmd_now)\`"
     [ -n "$BUILD_CMD" ] && echo "Compilation : \`$BUILD_CMD\`"
@@ -2071,7 +2090,7 @@ run_audit_one() { # sha fournisseur binaire suffixe
   local abase rc vd res used review_provider="$2" review_bin="$3" suffix="$4" review_model review_head review_branch review_dirty=0
   review_model="$(review_model_for "$review_provider")"
   abase="$H/logs/audit-$turn-$SESSION${suffix:+-$suffix}"
-  audit_state=indisponible; audit_n=0; audit_cost=0; audit_base="$abase"
+  audit_state=indisponible; audit_n=0; audit_cost=0; audit_base="$abase"; audit_outage=0
   budget_exhausted && { say "⚠ review not started: $BUDGET_REASON"; return 0; }
   # Journal de bord et décisions EXCLUS du diff : le hunk « … — tests verts » de
   # PROGRESS.md est l'auto-évaluation du rédacteur, et c'est précisément ce que
@@ -2095,6 +2114,11 @@ run_audit_one() { # sha fournisseur binaire suffixe
   account_cost "$res" "review ($review_provider)"
   audit_cost="${CALL_COST:-?}"
   account_tokens "$rc" "$res" "review ($review_provider)"
+  # Une PANNE : l'appel a échoué sans rien publier de consommé (CLI absent, réseau,
+  # quota). Un examen payé puis perdu (plafond d'outils, délai) n'en est pas une :
+  # le rejouer le repaierait, sans doute pour le même échec.
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] \
+     && ! printf '%s' "$res" | grep >/dev/null -E '(cost_usd|total_tokens)=[0-9.]*[1-9]'; then audit_outage=1; fi
   # Une ligne par appel d'examinateur : sans elle, le tableau de bord, qui
   # additionne turns.tsv, taisait le coût et les jetons des examens (#34).
   printf '%s\tT%s\tREVIEW\tmodel=%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" \
@@ -2195,14 +2219,32 @@ run_audit_one() { # sha fournisseur binaire suffixe
   return 0
 }
 
+# Une panne d'une minute ne doit pas laisser un tour sans relecture : même rejeu, même
+# attente croissante que pour un tour. Un --stop, une pause ou la durée maximale l'écourtent.
+run_audit_retry() { # mêmes arguments que run_audit_one
+  local tries=0 wait
+  while :; do
+    run_audit_one "$@"
+    [ "$audit_state" = indisponible ] && [ "$audit_outage" -eq 1 ] && [ "$tries" -lt "$API_RETRY_MAX" ] || return 0
+    wait=$(( API_RETRY_WAIT * (1 << tries) )); tries=$((tries + 1))
+    say "⚠ the reviewer did not answer (outage, nothing consumed) — retrying the review in ${wait}s ($tries/$API_RETRY_MAX)"
+    runtime_set waiting_retry review "reviewer outage, waiting ${wait}s"
+    control_sleep "$wait" || return 0
+  done
+}
+
 run_audit() { # $1 = sha d'avant le PREMIER tour de la tâche
-  local first_state first_n first_cost first_base second_state second_n second_cost second_base combined
+  local first_state first_n first_cost first_base first_outage second_state second_n second_cost second_base combined
   audit_t0="$(date +%s)"   # lu par audit_conclude, qui suit chaque run_audit (issue #33)
-  run_audit_one "$1" "$REVIEW_PROVIDER_RESOLVED" "$REVIEW_AGENT_BIN_RESOLVED" "$REVIEW_PROVIDER_RESOLVED"
-  first_state="$audit_state"; first_n="$audit_n"; first_cost="$audit_cost"; first_base="$audit_base"
+  run_audit_retry "$1" "$REVIEW_PROVIDER_RESOLVED" "$REVIEW_AGENT_BIN_RESOLVED" "$REVIEW_PROVIDER_RESOLVED"
+  first_state="$audit_state"; first_n="$audit_n"; first_cost="$audit_cost"; first_base="$audit_base"; first_outage="$audit_outage"
   [ "$COLLAB_MODE" = dual-review ] || return 0
 
-  run_audit_one "$1" "$PROVIDER" "$AGENT_BIN" "$PROVIDER"
+  run_audit_retry "$1" "$PROVIDER" "$AGENT_BIN" "$PROVIDER"
+  # Panne seulement si CHAQUE avis manquant en est une.
+  if [ "$first_state" = indisponible ]; then
+    if [ "$audit_state" != indisponible ] || [ "$first_outage" -eq 0 ]; then audit_outage="$first_outage"; fi
+  fi
   second_state="$audit_state"; second_n="$audit_n"; second_cost="$audit_cost"; second_base="$audit_base"
   combined="$H/logs/audit-$turn-$SESSION-combined"
   {
@@ -2332,13 +2374,17 @@ audit_conclude() {
     if [ "$audit_pending" -eq 1 ]; then
       say "⚠ fix rounds for ${audit_task:-the task} INTERRUPTED for lack of a verdict — fixes $audit_hist, to review by hand"
       audit_flush "review unavailable after the fix" || die "commit of the review debt refused; report kept" 15
+    elif [ "$audit_outage" -eq 1 ]; then
+      # Le dossier reste ouvert, comme après un tour rouge : rien à trancher à la main.
+      audit_owe
+      say "ℹ the review of ${audit_task:-this turn} stays OWED: the next review covers it, or a restart re-runs it"
     else audit_handover; fi
     # Après la dette, pour qu'elle soit commitée ; un budget épuisé n'est pas une
     # panne de l'examinateur, son propre arrêt (10, 13) passe d'abord.
     review_unavailable_streak=$(( ${review_unavailable_streak:-0} + 1 ))
     if [ "$REVIEW_UNAVAILABLE_MAX" -gt 0 ] && [ "$review_unavailable_streak" -ge "$REVIEW_UNAVAILABLE_MAX" ] \
        && [ "${BUDGET_STOP:-0}" -eq 0 ]; then
-      die "review unavailable $review_unavailable_streak times in a row (REVIEW_UNAVAILABLE_MAX=$REVIEW_UNAVAILABLE_MAX): the reviewer is down and every later turn would go unreviewed — work committed; fix the reviewer (last cause: $audit_base.log), then restart. The unreviewed turns are listed in $H/logs/review-missing" 22
+      die "review unavailable $review_unavailable_streak times in a row (REVIEW_UNAVAILABLE_MAX=$REVIEW_UNAVAILABLE_MAX): the reviewer is down and every later turn would go unreviewed — work committed; fix the reviewer (last cause: $audit_base.log), then restart: a review still owed is re-run first; turns whose review was lost for good are listed in $H/logs/review-missing" 22
     fi
   else
     review_unavailable_streak=0
@@ -2391,7 +2437,7 @@ review_missing_gate() {
   local missing="$H/logs/review-missing" never left
   tasks_of() { printf '%s\n' "$1" | cut -f1 | tr ' ' '\n' | sort -u | tr '\n' ' ' | sed 's/ $//'; }
   [ "${AUDIT:-1}" != 0 ] || return 0
-  [ ! -s "$H/logs/audit-owed" ] || die "COMPLETE verified, but the review of $(sed -n 's/^task=//p' "$H/logs/audit-owed" | head -1) is still owed (committed on a red suite or a dirty tree) — restart ./$H/loop.sh: it re-runs that review first" 22
+  [ ! -s "$H/logs/audit-owed" ] || die "COMPLETE verified, but the review of $(sed -n 's/^task=//p' "$H/logs/audit-owed" | head -1) is still owed (reviewer outage, or committed on a red suite or a dirty tree) — restart ./$H/loop.sh: it re-runs that review first" 22
   [ -s "$missing" ] || return 0
   never="$(awk -F'\t' 'NF && $5 == ""' "$missing")"; left="$(awk -F'\t' '$5 != ""' "$missing")"
   never="${never:+$(printf '%s\n' "$never" | grep -c .) review(s) never happened (task(s): $(tasks_of "$never"))}"

@@ -142,12 +142,12 @@ eval "$(sed -n '/^verify_script()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^test_count()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^dirty()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^tests_declarations()/,/^}/p' "$H/loop.sh")"
-eval "$(sed -n '/^campaign_name()/p' "$H/loop.sh")"
+eval "$(sed -n '/^campaign_name()/p; /^seal_field()/p; /^seal_is_current()/,/^}/p; /^seal_check()/,/^}/p; /^prot_sha()/,/; }$/p' "$H/loop.sh")"
 eval "$(sed -n '/^on_exit_hook()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^review_missing_gate()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^blocker_entry()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^cmd_words()/p; /^cmd_scripts()/,/^}/p; /^control_name()/,/^}/p; /^control_init()/,/^}/p; /^control_sums()/p' "$H/loop.sh")"
-for fn in control_gate cmd_words cmd_scripts control_name control_sums control_init stop_agent_tree bounded_run verify_script test_count dirty tests_declarations campaign_name on_exit_hook review_missing_gate blocker_entry; do
+for fn in control_gate cmd_words cmd_scripts control_name control_sums control_init stop_agent_tree bounded_run verify_script test_count dirty tests_declarations campaign_name seal_field seal_is_current seal_check prot_sha on_exit_hook review_missing_gate blocker_entry; do
   [ "$(type -t "$fn")" = function ] || {
     echo "❌ cannot extract \"$fn\" from $H/loop.sh (engine modified?) — re-run ./$H/lint.sh" >&2
     exit 1
@@ -455,13 +455,11 @@ if command -v sha256sum >/dev/null 2>&1; then sha256() { sha256sum "$@"; }
 elif command -v shasum >/dev/null 2>&1; then sha256() { shasum -a 256 "$@"; }
 else sha256() { echo "sha256-indisponible"; }
 fi
-if [ -n "$PROTECTED_FILES" ] && [ -s "$H/logs/gel.sha" ]; then
-  # shellcheck disable=SC2086 — découpage sur les espaces voulu (cf. loop.sh)
-  PROT_NOW="$(sha256 $PROTECTED_FILES 2>/dev/null | sha256 | cut -d' ' -f1)"
-  PROT_OLD="$(sed -n 's/^sha=//p' "$H/logs/gel.sha" | head -1 | tr -d '\r')"
-  if [ -n "$PROT_OLD" ] && [ "$PROT_NOW" != "$PROT_OLD" ]; then
-    die "FROZEN objective modified between two sessions ($PROTECTED_FILES) — restore it, or re-seal it deliberately: rm $H/logs/gel.sha (see loop.sh)" 2
-  fi
+# shellcheck disable=SC2206 — découpage sur les espaces voulu (cf. loop.sh)
+PROTECTED=($PROTECTED_FILES)
+PROT="$(prot_sha)"
+if [ "$PROT" != aucun ] && seal_is_current && [ "$(seal_field sha)" != "$PROT" ]; then
+  die "FROZEN objective modified between two sessions ($PROTECTED_FILES) — restore it, or re-seal it deliberately: rm $H/logs/gel.sha (see loop.sh)" 2
 fi
 
 if [ "$CHECK_ONLY" -eq 1 ]; then
@@ -920,19 +918,10 @@ if [ -n "$COLLECT_CMD" ]; then
   fi
 fi
 
-# Le sceau de l'objectif gelé : s'il n'existe pas encore (campagne menée
-# uniquement par parallel.sh, sans « loop.sh --check »), le chef le POSE —
-# sinon les fichiers gelés ne seraient jamais gardés entre deux sessions.
-if [ -n "$PROTECTED_FILES" ] && [ ! -s "$H/logs/gel.sha" ]; then
-  # Campagne et liste écrites comme loop.sh les relit : un sceau qui portait
-  # PROJECT_NAME passait, pour loop.sh, pour celui d'une AUTRE campagne, et un
-  # objectif retouché ensuite était re-scellé au lieu d'arrêter en code 2 (#24).
-  # shellcheck disable=SC2086 — découpage sur les espaces voulu
-  PROT_NOW="$(sha256 $PROTECTED_FILES 2>/dev/null | sha256 | cut -d' ' -f1)"
-  # shellcheck disable=SC2086
-  printf 'sha=%s\ncampagne=%s\nfichiers=%s\ndepuis=%s\n' "$PROT_NOW" "$(campaign_name)" "$(echo $PROTECTED_FILES)" "$(date '+%Y-%m-%d %H:%M:%S')" > "$H/logs/gel.sha"
-  say "ℹ frozen objective sealed by the coordinator ($PROTECTED_FILES)"
-fi
+# Le sceau de l'objectif gelé, posé ou renouvelé par la fonction de loop.sh : écrit
+# autrement ici, il passait là-bas pour celui d'une AUTRE campagne (#24), et celui de
+# la campagne précédente refusait ici toute campagne suivante.
+seal_check
 
 # ── La boucle du chef : arrêt, moisson, intégration, dispatch ───────────────
 while :; do

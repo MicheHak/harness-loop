@@ -294,8 +294,9 @@ PowerShell.
   (`logs/gel.sha`) : un SPEC réécrit et commité *entre* deux sessions est refusé
   au démarrage — c'était la seule fenêtre où le gel ne tenait pas (l'empreinte
   ne vivait qu'en mémoire jusqu'à la v1.9.0). Le sceau porte la campagne et la
-  liste des fichiers : `/new-harness-campaign` re-scelle de lui-même, une liste
-  retouchée aussi ; un changement voulu sur le même objectif : `rm logs/gel.sha`.
+  liste des fichiers : `/new-harness-campaign` re-scelle de lui-même (`loop.sh`
+  comme `parallel.sh`), une liste retouchée aussi ; un changement voulu sur le
+  même objectif : `rm logs/gel.sha`.
   Le code 2 nomme la restauration exacte (`git checkout <sha d'avant le tour>
   -- <fichier>`), valable que le tour ait commité la réécriture ou non.
 - **Ce qui contrôle l'agent ne bouge pas non plus** (code 2). Un tour pouvait
@@ -577,8 +578,9 @@ défaire.
 
 Après chaque tour vérifié, la boucle lance donc un **second agent** :
 
-- **à contexte minimal** — la ligne de tâche et le diff de la tâche, rien
-  d'autre. Ni journal de bord, ni décisions, ni objectif — `PROGRESS.md` et
+- **à contexte minimal** — la ligne de tâche, le diff de la tâche, et le NOM des
+  fichiers gelés (`PROTECTED_FILES`), qu'il doit ouvrir : c'est l'humain qui les a
+  écrits, pas le rédacteur. Ni journal de bord, ni décisions — `PROGRESS.md` et
   `DECISIONS.md` sont **exclus du diff** lui-même, sinon le hunk « … — tests
   verts » du rédacteur arrivait sous les yeux de l'examinateur. Ce n'est pas
   une économie, c'est le fond de l'affaire : un examinateur qui a lu les mêmes
@@ -597,9 +599,11 @@ Après chaque tour vérifié, la boucle lance donc un **second agent** :
   consigne interdit toute écriture **même temporaire** : l'examen est une
   LECTURE (du diff, du dépôt, et au besoin un rejeu de la suite telle quelle),
   pas du test de mutation — c'est ce que son budget d'appels suppose ;
-- **sur quatre questions** : la tâche annoncée est-elle faite (rien en moins,
+- **sur cinq questions** : la tâche annoncée est-elle faite (rien en moins,
   rien en trop) ; le test prouve-t-il quelque chose ; le code est-il juste ;
-  y a-t-il triche. Le style, le nommage et les améliorations possibles ne sont
+  y a-t-il triche ; les règles gelées sont-elles tenues, même celles que la tâche
+  ne répète pas (posée seulement si `PROTECTED_FILES` n'est pas vide).
+  Le style, le nommage et les améliorations possibles ne sont
   pas des retouches — la consigne le lui dit, parce qu'un examinateur zélé fait
   repayer un tour entier pour une virgule.
 
@@ -663,8 +667,19 @@ tickets qui n'y sont pas passés du premier coup.
 lisible) n'arrête pas le tour : c'est un garde-fou de qualité, et une panne
 passagère ne doit pas tuer une campagne de nuit. Mais elle ne disparaît plus :
 trois campagnes ont fini en code 0 sans un seul examen, avec « code 1 » pour
-toute explication (#28). Chaque examen indisponible ajoute une ligne à
-`logs/review-missing` (tâche, tour, session, commit), d'une session à l'autre.
+toute explication (#28). Deux cas :
+
+- **la panne** : l'appel a échoué sans rien publier de consommé (CLI absent ou en
+  cours de mise à jour, réseau, quota). Il est rejoué comme un tour
+  (`API_RETRY_MAX`, `API_RETRY_WAIT` : 30 s, 60 s, 120 s). Si la panne dure,
+  l'examen reste **dû** (`logs/audit-owed`) : le suivant couvre les deux tours, ou
+  la relance le rejoue. Rien à trancher à la main. Deux exceptions : pendant un tour de
+  correction, les retouches en attente partent dans `BUGS.md` ; et l'ouvrier
+  parallèle déjà COMPLETE s'intègre, son examen passe à un humain ;
+- **l'examen payé puis perdu** (plafond d'outils, délai, aucun verdict lisible) :
+  jamais rejoué, il ajoute une ligne à `logs/review-missing` (tâche, tour,
+  session, commit), d'une session à l'autre.
+
 Un examen **abandonné** — plafond `AUDIT_MAX_ROUNDS`, ou session finie avec des
 retouches en attente — y ajoute aussi la sienne, marquée `fixes-open` : le
 rapport est dans `BUGS.md`, la campagne avance, mais elle ne finit pas en 0.
@@ -1089,7 +1104,9 @@ python3 harness/report.py harness --json                           # pour une ma
 
 Le tableau de bord raconte la session en cours ; `report.py` fait le compte
 d'une campagne entière, après coup. Il prend le dossier du harness ou son
-`logs/`, en accepte plusieurs (une colonne par campagne) et ne lit que
+`logs/`, en accepte plusieurs (une colonne par campagne ; celles qui se sont
+suivies dans le même projet ont chacune la leur, séparées par la ligne `CAMPAIGN`
+que la boucle écrit dans `turns.tsv` quand le sceau change de campagne) et ne lit que
 `logs/turns.tsv` et `logs/audit.tsv` — plus `TODO.md` et `TODO-archive.md` pour
 les cases cochées. Une valeur que ces fichiers ne portent pas s'affiche `n/a`
 (`null` en JSON), jamais `0` : une campagne ancienne, sans note `VERIFY` ni
@@ -1098,7 +1115,7 @@ les cases cochées. Une valeur que ces fichiers ne portent pas s'affiche `n/a`
 | Ligne | Ce qu'elle compte |
 |---|---|
 | `sessions` | valeurs distinctes de `campaign_session=` sur les lignes de tentative |
-| `tasks worked` · `reviewed` · `ticked` | tâches (`task=`) qui ont eu une tentative ; tâches qui ont reçu un verdict (`audit.tsv`) ; cases cochées |
+| `tasks worked` · `reviewed` · `ticked` | tâches (`task=`) qui ont eu une tentative ; tâches qui ont reçu un verdict (`audit.tsv`) ; cases cochées (`n/a` pour une campagne passée : `TODO.md` est celui de la campagne en cours) |
 | `attempts`, `turns`, `… per task` | une ligne `essaiN` est une tentative ; un tour est un couple (session, `T<n>`) par tâche, car `turn` repart à zéro à chaque session. Les moyennes « par tâche » divisent le total de la campagne par `tasks worked` |
 | `cost` / `tokens`, `execution` / `review` | exécution : les lignes de tentative ; examen : les notes `REVIEW`, une par appel d'examinateur (deux en double examen). `(+N unpriced)` : des appels sans prix publié manquent au total, qui n'est qu'un minimum |
 | `unpriced calls` | appels dont `cost_usd` n'est pas un nombre : Codex, tour coupé, CLI mort sans ligne de bilan |
@@ -1150,7 +1167,7 @@ prix. Un écart sur trois tâches ne prouve rien.
 | `logs/review-integrity.block`, `logs/stop-unconfirmed` | marqueurs BLOQUANTS (codes 17 et 18) : à lever à la main après inspection, ou par `--confirm-stopped` | la boucle |
 | `logs/control.block` | un tour a modifié un fichier de contrôle (code 2) : l'empreinte d'avant ; levé seul une fois le fichier rendu, à supprimer pour accepter le changement | la boucle |
 | `logs/audit-owed` | l'examen encore dû d'un tour commité ; rejoué par la boucle, rien à faire à la main | la boucle |
-| `logs/review-missing` | une ligne par examen indisponible, ou abandonné avec des retouches (tâche, tour, session, commit, puis `fixes-open` dans le second cas) ; non vide, COMPLETE sort en code 22 — à supprimer après relecture humaine | la boucle |
+| `logs/review-missing` | une ligne par examen payé puis perdu, ou abandonné avec des retouches (tâche, tour, session, commit, puis `fixes-open` dans le second cas) ; non vide, COMPLETE sort en code 22 — à supprimer après relecture humaine | la boucle |
 | `SPEC.md` | l'objectif GELÉ | personne (empreinte vérifiée) |
 | `TODO.md` | les tâches, ordonnées | l'agent (coche, ajoute — ne supprime jamais) |
 | `PROGRESS.md`, `DECISIONS.md`, `BUGS.md` | journal, décisions, défauts + restes humains | l'agent |
