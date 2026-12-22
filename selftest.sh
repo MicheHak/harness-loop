@@ -374,13 +374,19 @@ if [ "$FILTER" = "" ] || case "reprise" in *"$FILTER"*) true ;; *) false ;; esac
   ( cd "$d" && git add -A >/dev/null 2>&1 && git commit -q -m "banc : campagne alpha" >/dev/null 2>&1 )
   MT=1 run_loop "$d" "nothing"; s1=$?
   printf '# TODO — campagne « beta »\n\n- [ ] **[T1]** une\n' > "$d/harness/TODO.md"
-  printf 'Objectif gelé de beta.\n' > "$d/harness/SPEC.md"
+  printf 'Objectif gelé de beta.\nTests au départ : à mesurer (`./harness/loop.sh --check`).\n' > "$d/harness/SPEC.md"
   ( cd "$d" && git add -A >/dev/null 2>&1 && git commit -q -m "banc : campagne beta" >/dev/null 2>&1 )
+  # L'ancien sceau n'empêche plus `--check` de sceller le compte de la campagne neuve.
+  ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh --check >"$d.out" 2>&1 )
+  x=""; grep -q 'Tests au départ : 2\.' "$d/harness/SPEC.md" || x="$x compte-non-scelle"
   MT=1 run_loop "$d" "nothing"; got=$?
-  if [ "$s1" -eq 6 ] && [ "$got" -eq 6 ] && grep -q 're-sealed' "$d.out"; then
-    ok "gel-nouvelle-campagne-rescelle (autre campagne ⇒ nouveau sceau, pas de code 2)"
+  grep -q 're-sealed' "$d.out" || x="$x re-sealed-absent"
+  MT=1 run_loop "$d" "nothing"; [ "$?" -eq 6 ] || x="$x relance"
+  [ "$(grep -c "$(printf '\tCAMPAIGN\tbeta\talpha')" "$d/harness/logs/turns.tsv")" = 1 ] || x="$x ligne-CAMPAIGN"
+  if [ "$s1" -eq 6 ] && [ "$got" -eq 6 ] && [ -z "$x" ]; then
+    ok "gel-nouvelle-campagne-rescelle (autre campagne ⇒ nouveau sceau, compte scellé, pas de code 2)"
   else
-    ko "gel-nouvelle-campagne-rescelle : codes $s1 / $got (attendu 6 / 6), ou « re-scellé » absent"
+    ko "gel-nouvelle-campagne-rescelle : codes $s1 / $got (attendu 6 / 6)$x"
     tail -3 "$d.out" 2>/dev/null | sed 's/^/      /'
   fi
 fi
@@ -1142,7 +1148,9 @@ if [ "$FILTER" = "" ] || case "examen" in *"$FILTER"*) true ;; *) false ;; esac;
   # apparaître dans le diff (le tour écrit PROGRESS.md à chaque passage).
   grep -q 'Consigne du banc' "$ap" 2>/dev/null && x="$x prompt.md-injecte"
   grep -q 'Objectif gelé' "$ap" 2>/dev/null && x="$x SPEC.md-injecte"
-  [ -z "$x" ] && ok "examen-argv (écriture refusée, denylist du projet héritée, contexte minimal)" \
+  # Son NOM, lui, doit y être : sans lui, une règle que la tâche ne répète pas passait.
+  grep -qxF -- '- `harness/SPEC.md`' "$ap" 2>/dev/null || x="$x fichier-gele-non-nomme"
+  [ -z "$x" ] && ok "examen-argv (écriture refusée, denylist du projet héritée, contexte minimal, fichier gelé nommé)" \
               || ko "examen-argv :$x"
   # Contexte MINIMAL, vraiment : le diff embarquait la ligne de PROGRESS.md du tour
   # (« … — tests verts »), c'est-à-dire l'auto-évaluation du rédacteur, sous les yeux de

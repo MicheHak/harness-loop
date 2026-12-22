@@ -3,7 +3,7 @@
 **A portable bash harness that runs a coding agent (Claude Code or Codex) one task per turn — and does not trust it.** After every turn the loop re-runs the test suite itself, checks that nothing was deleted or rewritten to get there, has an independent agent review the diff, and commits. Anything else stops the campaign with an exit code that says why.
 
 [![CI](https://github.com/MicheHak/harness-loop/actions/workflows/harness.yml/badge.svg)](https://github.com/MicheHak/harness-loop/actions/workflows/harness.yml)
-![version](https://img.shields.io/badge/version-2.13.0-blue)
+![version](https://img.shields.io/badge/version-2.14.0-blue)
 ![bash](https://img.shields.io/badge/bash-3.2%2B-4EAA25)
 ![license](https://img.shields.io/badge/license-MIT-lightgrey)
 
@@ -134,7 +134,7 @@ Exit codes are the API: a supervisor (cron, CI, another agent) knows exactly why
 | 18 | a process could not be confirmed stopped |
 | 19 | the agent declared its task blocked (`BLOCKERS_SECTION`) |
 | 21 | the API key was written into the repository (`PAID_API_TASKS`) |
-| 22 | reviews are missing: the reviewer failed `REVIEW_UNAVAILABLE_MAX` times in a row, or `COMPLETE` was reached with turns never reviewed, or whose review left fixes open (both listed in `logs/review-missing`), or a review still owed |
+| 22 | reviews are missing: the reviewer failed `REVIEW_UNAVAILABLE_MAX` times in a row (an outage is retried first), or `COMPLETE` was reached with turns never reviewed, or whose review left fixes open (both listed in `logs/review-missing`), or a review still owed (a restart re-runs it) |
 | 23 | `COMPLETE` verified, but the hidden acceptance suite (`ACCEPTANCE_CMD`) is red — work kept, a human decides |
 | 130 | stopped on request (`--stop`, `--stop-now`, Ctrl-C) |
 
@@ -150,7 +150,7 @@ The full table, with codes 8, 15 and 16, is in [`MANUAL.md`](MANUAL.md).
 
 - **`logs/events.jsonl`** — one JSON object per event (attempt, verify, review call, review verdict, quota, stop, session start and end), with the campaign session, turn, task, execution and review model, cost and tokens, and an ISO timestamp with its UTC offset. Versioned (`v`), so a log pipeline can ingest it as is. `turns.tsv` stays for the monitor.
 - **`project_on_exit`** — a hook in `project.sh`, called once when a session ends, with the exit code, phase, reason, campaign and session: the place for a webhook, so a campaign that stops at 3 a.m. tells someone. Bounded by a timeout; it never changes the exit code.
-- **`report.py`** — reads `turns.tsv` and `audit.tsv` of one or more campaigns, past ones included, and prints cost and tokens per task, first-pass review rate, review rounds and fixes per task, unavailable reviews, flakes, quota waits: side by side, to compare two campaigns that differ by model or prompt.
+- **`report.py`** — reads `turns.tsv` and `audit.tsv` of one or more campaigns, past ones included, and prints cost and tokens per task, first-pass review rate, review rounds and fixes per task, unavailable reviews, flakes, quota waits: side by side (campaigns run one after the other in the same project get a column each), to compare two campaigns that differ by model or prompt.
 
 ## Tested without spending a token
 

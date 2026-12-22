@@ -4,6 +4,31 @@ All notable changes to the engine. Versions follow [semver](https://semver.org/)
 `VERSION` is bumped whenever the engine's behaviour changes, so a project that
 installed the harness months ago can tell which engine it runs.
 
+## 2.14.0 — the reviewer reads the frozen rules, a second campaign starts clean, a reviewer outage is retried
+
+### Fixed
+- **The reviewer is told which files are frozen.** Its instruction never named
+  `PROTECTED_FILES`: when it did not open `SPEC.md` by itself, it approved code
+  that broke a rule the task line did not repeat (seen in 1 of 4 identical
+  trials with a real reviewer). The files are named, not pasted, and a broken
+  frozen rule is now an explicit fix.
+- **A second campaign in the same project.** `parallel.sh` refused it with code 2
+  because it compared the seal of the previous campaign; it now renews the seal
+  as `loop.sh` does. `loop.sh --check` seals the starting test count again (it
+  saw the old seal and gave up). When the objective is already sealed, the
+  message no longer leads straight to a code 2.
+- **`report.py` added successive campaigns together.** It now prints one column
+  per campaign. `loop.sh` and `parallel.sh` write a `CAMPAIGN` line in
+  `turns.tsv` when the title of `TODO.md` opens a new one; campaigns that
+  followed each other before this version stay merged.
+- **A reviewer outage is retried.** A review call that fails without publishing
+  any consumption (CLI missing, network, quota) is replayed like a turn
+  (`API_RETRY_MAX`, `API_RETRY_WAIT`). If the outage lasts, the review stays owed
+  (`logs/audit-owed`): the next review covers it, or a restart re-runs it. It no
+  longer lands in `logs/review-missing` for a human to settle. A review that was
+  paid for and then lost (tool-call cap, timeout, no verdict) is still never
+  replayed.
+
 ## 2.13.0 — exit 0 that holds: every turn reviewed, controls out of the agent's hands, an honest way out
 
 ### Changed

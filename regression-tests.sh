@@ -232,6 +232,27 @@ if [ "$FILTER" = "" ] || case "review-coverage" in *"$FILTER"*) true ;; *) false
     && ok "review-coverage-owed-lost (commit hors de la branche → review-missing, 22)" \
     || { ko "review-coverage-owed-lost code=$got"; tail -4 "$d.out"; }
 
+  # (1c') Une panne passagère est rejouée : personne n'a rien à trancher.
+  d="$(setup review-coverage-outage-short)"
+  review_session "$d" "commit-test complete" "audit-crash audit-clean" 5; got=$?
+  { [ "$got" -eq 0 ] && grep -q 'retrying the review in 1s (1/3)' "$d.out" && [ ! -s "$d/harness/logs/review-missing" ]; } \
+    && ok "review-coverage-outage-short (examen rejoué, code 0)" \
+    || { ko "review-coverage-outage-short code=$got"; tail -4 "$d.out"; }
+  # Une panne qui dure : l'examen suivant couvre les deux tours ; sur le dernier, la relance le rejoue.
+  d="$(setup review-coverage-outage-long)"
+  review_session "$d" "commit-test complete" "audit-crash audit-clean" 5 API_RETRY_MAX=0; got=$?
+  x=""; p="$(review_prompt "$d" 2)"
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  announced "$p" | grep >/dev/null -F '**[T1]**' || x="$x T1-non-couverte"
+  d="$(setup review-coverage-outage-last)"
+  review_session "$d" "commit-test complete" "audit-clean audit-crash" 5 API_RETRY_MAX=0; got=$?
+  [ "$got" -eq 22 ] || x="$x dernier-tour=$got"
+  [ ! -s "$d/harness/logs/review-missing" ] || x="$x passe-a-un-humain"
+  review_session "$d" "" "" 1; got=$?
+  { [ "$got" -eq 0 ] && [ "$(cat "$d/harness/logs/.fake-turn")" = 2 ]; } || x="$x relance=$got"
+  [ -z "$x" ] && ok "review-coverage-outage-long (examen dû : couvert par le suivant, ou rejoué à la relance)" \
+              || { ko "review-coverage-outage-long :$x"; tail -4 "$d.out"; }
+
   # (1d) AUDIT=0 : ni dossier porté d'un tour à l'autre, ni marqueur, ni garde.
   d="$(setup review-coverage-audit-off)"
   review_session "$d" "break repair complete" "" 5 AUDIT=0; got=$?
@@ -687,7 +708,7 @@ if [ "$FILTER" = "" ] || case "regressions-2.0" in *"$FILTER"*) true ;; *) false
     && ok "jetons-codex-turn-failed-sans-usage (échec terminal sans mesure = incident, pas plafond)" \
     || { ko "jetons-codex-turn-failed-sans-usage code=$got"; tail -4 "$d.out"; }
   d="$(setup jetons-review-interrompue)"
-  ( cd "$d" && env AUDIT=1 FAKE_AUDIT_SCENARIOS='audit-crash audit-clean audit-clean' FAKE_SCENARIOS='commit-test commit-test commit-test' \
+  ( cd "$d" && env AUDIT=1 FAKE_AUDIT_SCENARIOS='audit-crash audit-clean audit-clean' FAKE_SCENARIOS='commit-test commit-test commit-test' API_RETRY_MAX=0 \
       AGENT_BIN=./harness/fake-agent.sh MAX_TOKENS=100000000 MAX_TURNS=3 RETRY_WAIT=0 API_RETRY_WAIT=1 TURN_TIMEOUT=120 \
       bash harness/loop.sh > "$d.out" 2>&1 ); got=$?
   if [ "$got" -eq 6 ] && grep -q 'verdict=indisponible' "$d/harness/logs/audit.tsv" \
@@ -1185,6 +1206,20 @@ if [ "$FILTER" = "" ] || case "parallele" in *"$FILTER"*) true ;; *) false ;; es
       ok "par-sceau-garde (objectif retouché après le chef : code 2 pour loop.sh)"
     else ko "par-sceau-garde : code=$got, l'objectif retouché est passé"; tail -4 "$d.out"; fi
   else ko "par-sceau-garde : le chef n'a pas posé de sceau"; fi
+
+  # ── …et celui de la campagne PRÉCÉDENTE n'interdit pas la suivante ──
+  d="$(setup par-sceau-nouvelle-campagne)"
+  par_todo "$d" '- [ ] **[T1]** [P] première'
+  sed -i.bak '1s/.*/# TODO — campagne « alpha »/' "$d/harness/TODO.md" && rm -f "$d/harness/TODO.md.bak"
+  git -C "$d" commit -qam 'banc : campagne alpha' >/dev/null 2>&1
+  run_par "$d" 1 'commit-task complete'; s1=$?
+  printf '# TODO — campagne « beta »\n\n- [ ] **[T2]** [P] deuxième\n' > "$d/harness/TODO.md"
+  printf 'Objectif gelé de beta.\n' > "$d/harness/SPEC.md"; echo IN_PROGRESS > "$d/harness/status.txt"
+  git -C "$d" commit -qam 'banc : campagne beta' >/dev/null 2>&1
+  run_par "$d" 1 'commit-task complete'; got=$?
+  if [ "$s1" -eq 0 ] && [ "$got" -eq 0 ] && grep -q '^campagne=beta' "$d/harness/logs/gel.sha"; then
+    ok "par-sceau-nouvelle-campagne (sceau renouvelé, pas de code 2)"
+  else ko "par-sceau-nouvelle-campagne : codes $s1 / $got (attendu 0 / 0)"; tail -4 "$d.par.out"; fi
 
   # ── Conflit sur un fichier partagé : la 2e tâche est REJOUÉE, puis passe ──
   d="$(setup par-replay)"
