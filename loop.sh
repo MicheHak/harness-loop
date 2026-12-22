@@ -2265,8 +2265,9 @@ audit_dossier() {
     !(key in was) { print id "\t" $0 }' <(git show "$audit_sha0:./$H/TODO.md") "$H/TODO.md")"
   [ -n "$ticked" ] || return 0
   audit_tasks="$(printf '%s\n' "$ticked" | cut -f1 | sed '/^$/d' | tr '\n' ' ' | sed 's/ $//')"
-  [ "$audit_tasks" != "$audit_task" ] || return 0
+  # Avant le retour : un humain a pu réécrire l'énoncé depuis (blocage levé entre deux sessions).
   audit_task_line="$(printf '%s\n' "$ticked" | cut -f2-)"
+  [ "$audit_tasks" != "$audit_task" ] || return 0
   if audit_task_open; then
     say "⚠ task $audit_task was assigned but not ticked; ticked instead: ${audit_tasks:-(no id)} → the review judges what was ticked"
     audit_task="${audit_tasks%% *}"

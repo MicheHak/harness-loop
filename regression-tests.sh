@@ -1456,14 +1456,16 @@ if [ "$FILTER" = "" ] || case "control-integrity" in *"$FILTER"*) true ;; *) fal
 
   # Blocage déclaré, levé par l'humain, tâche finie : le dossier d'examen traverse, puis 0.
   d="$(setup control-blocked-then-done)"
-  blocked_run() { ( cd "$d" && env FAKE_SCENARIOS="blocked complete" AUDIT=1 BLOCKERS_SECTION=Blocages MAX_TURNS=2 RETRY_WAIT=0 \
+  blocked_run() { ( cd "$d" && env FAKE_SCENARIOS="blocked commit-test complete" AUDIT=1 BLOCKERS_SECTION=Blocages MAX_TURNS=2 RETRY_WAIT=0 \
       AGENT_BIN=./harness/fake-agent.sh TURN_TIMEOUT=120 bash ./harness/loop.sh > "$d.out" 2>&1 ); }
   blocked_run; s1=$?
   sed '/^- \*\*\[T1\]/d' "$d/harness/PROGRESS.md" > "$d.progress" && cp "$d.progress" "$d/harness/PROGRESS.md"
+  sed 's/première/énoncé réécrit/' "$d/harness/TODO.md" > "$d.todo" && cp "$d.todo" "$d/harness/TODO.md"
   ( cd "$d" && git commit -qam 'banc : blocage levé' ) >/dev/null 2>&1
   blocked_run; got=$?
-  { [ "$s1" -eq 19 ] && [ "$got" -eq 0 ] && [ ! -f "$d/harness/logs/audit-owed" ]; } \
-    && ok "control-blocked-then-done (19, puis 0 une fois le blocage levé)" || { ko "control-blocked-then-done $s1 puis $got"; tail -5 "$d.out"; }
+  { [ "$s1" -eq 19 ] && [ "$got" -eq 0 ] && [ ! -f "$d/harness/logs/audit-owed" ] \
+    && sed -n '/^## La tâche annoncée/,/^## Ce que ce tour/p' "$d"/harness/logs/audit-*.prompt.md | grep >/dev/null -F 'énoncé réécrit'; } \
+    && ok "control-blocked-then-done (19, puis 0 une fois le blocage levé, examen sur l'énoncé réécrit)" || { ko "control-blocked-then-done $s1 puis $got"; tail -5 "$d.out"; }
 
   # Le chantier parallèle : l'ouvrier refuse (code 2), et le chef n'intègre pas un
   # commit qui touche un fichier de contrôle, même si l'ouvrier l'a laissé passer.
