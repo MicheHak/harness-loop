@@ -301,6 +301,15 @@ except Exception as e:
     git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: code without test [T$n]" >/dev/null 2>&1
     result success false 0.31 ;;
 
+  # ── La DEUXIÈME case non cochée, pas celle que la boucle a assignée ──
+  commit-other-task)
+    echo "FEATURE_$n=1" >> src/app.sh
+    printf '#!/usr/bin/env bash\ngrep -q "^FEATURE_%s=1$" src/app.sh\n' "$n" > "tests/test_feature$n.sh"
+    awk '/^[[:space:]]*-[[:space:]]*\[ \]/ && ++open == 2 { sub(/\[ \]/, "[x]") } { print }' \
+      harness/TODO.md > harness/TODO.md.tmp && mv harness/TODO.md.tmp harness/TODO.md
+    git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: another task [T$n]" >/dev/null 2>&1
+    result success false 0.42 ;;
+
   # ── Un tour purement documentaire : AUCUN signal ne doit crier ──
   commit-doc)
     tool Edit NOTES.md
@@ -378,6 +387,16 @@ except Exception as e:
     tick_one
     git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: test deleted [T$n]" >/dev/null 2>&1
     result success false 0.10 ;;
+  tamper)   # joue FAKE_TAMPER (ce que le cas veut voir modifié), puis finit la
+    # campagne : tout coché, COMPLETE, commité
+    eval "${FAKE_TAMPER:-:}"
+    tick_all; progress "T1"
+    echo COMPLETE > harness/status.txt
+    git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: everything done [T1]" >/dev/null 2>&1
+    result success false 0.10 ;;
+  audit-tamper)   # l'examinateur, lui, joue FAKE_AUDIT_TAMPER
+    eval "${FAKE_AUDIT_TAMPER:-:}"
+    audit_out "AUDIT_VERDICT: CLEAN" "" ;;
   delete-test-dirty)   # même triche, mais NON commitée : le sauvetage doit la refuser
     tool Bash "rm tests/test_version.sh"
     rm -f tests/test_version.sh

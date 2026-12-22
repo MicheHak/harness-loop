@@ -31,8 +31,9 @@ Puis surveille : `./@@HARNESS@@/parallel.sh --status`, et `@@HARNESS@@/logs/para
 ## 4. Arrêter, reprendre, nettoyer
 
 - Arrêt propre : `./@@HARNESS@@/parallel.sh --stop` — les ouvriers finissent leur tour, rien de plus n'est intégré, code 130. L'état est sur disque : relancer `./@@HARNESS@@/parallel.sh N` REPREND (les ouvriers arrêtés repartent dans leur worktree, les finis s'intègrent).
+- Code **19** : un ouvrier a déclaré sa tâche bloquée. Rien d'elle n'est intégré ; l'entrée est dans `@@HARNESS@@/PROGRESS.md`. Lever la cause avec l'utilisateur sur la branche courante, retirer l'entrée, commiter, relancer — pas de `--clean`, il jetterait le travail des autres ouvriers.
 - Code **20** : une tâche a échoué même après rejeu. Son worktree est CONSERVÉ — inspecte `@@HARNESS@@/logs/parallel/parallel.log` et la sortie de l'ouvrier, règle la cause avec l'utilisateur, puis `--clean` et relance.
-- Code **22** : un examen n'a pas eu lieu. Examinateur en panne chez un ouvrier : le réparer, puis relancer (le worktree repart tel quel). Campagne COMPLETE avec des tours jamais examinés : les relire avec l'utilisateur (`@@HARNESS@@/logs/review-missing`), supprimer le fichier, relancer — surtout pas `--clean`.
+- Code **22** : un examen n'a pas eu lieu, ou a laissé des retouches. Examinateur en panne chez un ouvrier : le réparer, puis relancer (le worktree repart tel quel). Campagne COMPLETE avec des tours jamais examinés ou des retouches ouvertes (`@@HARNESS@@/BUGS.md`) : les trancher avec l'utilisateur (`@@HARNESS@@/logs/review-missing`), supprimer le fichier, relancer — surtout pas `--clean`.
 - `--clean` : supprime worktrees, branches `par/*` et état — seulement quand plus rien ne tourne.
 
 ## Bilan à donner

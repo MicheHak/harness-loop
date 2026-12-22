@@ -1022,7 +1022,8 @@ if [ "$FILTER" = "" ] || case "examen" in *"$FILTER"*) true ;; *) false ;; esac;
   run_examen "examen-plafond" "commit-test commit-test commit-test complete" \
              "audit-2 audit-2 audit-clean audit-clean" 5 AUDIT_MAX_ROUNDS=2
   x=""
-  [ "$EXAMEN_RC" -eq 0 ] || x="$x code=$EXAMEN_RC"
+  # Le tour d'après a bien eu lieu ; c'est la FIN qui refuse le 0 (cf. review-coverage).
+  [ "$EXAMEN_RC" -eq 22 ] || x="$x code=$EXAMEN_RC"
   grep -q 'ABANDONED' "$EXAMEN_DIR.out" || x="$x abandon-non-annonce"
   grep -q 'Inconclusive review' "$EXAMEN_DIR/harness/BUGS.md" 2>/dev/null || x="$x dette-absente-de-BUGS.md"
   grep -q 'fixes 2→2' "$EXAMEN_DIR.out" || x="$x historique-absent"

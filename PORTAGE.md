@@ -178,6 +178,12 @@ sous-ensemble.
 Si la suite est déjà rouge avant tout portage, **arrête-toi et signale-le** :
 la boucle ne peut pas démarrer sur un dépôt rouge, elle n'aurait aucun repère.
 
+Demande aussi ce que la suite prouve : si elle n'a que des tests unitaires, un
+comportement visible de l'utilisateur peut casser suite verte. Propose une tâche
+qui crée un test **de bout en bout** (l'application pilotée comme un utilisateur),
+puis `TEST_CMD_FROM=('T8=<sa commande>')`, qui la joue à partir de cette tâche
+(`loop.sh` seulement : `parallel.sh` refuse ce réglage).
+
 ### `COLLECT_CMD` + `COLLECT_PATTERN` — le garde-fou anti-triche
 
 Le garde-fou le plus important est « ce compte ne descend jamais » : la triche
@@ -188,6 +194,10 @@ ligne retenue par le motif doit valoir **exactement un test**.
   positif à chaque tour qui ne recompile pas.
 - Motif trop étroit → il rend **0**, et le garde-fou est **désactivé**. C'est le
   cas dangereux : rien ne casse, tout paraît normal, et l'anti-triche est mort.
+  Cause fréquente : la configuration du projet change la verbosité de la liste
+  (`addopts = "-q"` de pytest). `init.sh` propose donc `--verbosity=-1`, valeur
+  absolue qui l'emporte sur `addopts` sans en perdre les autres options ; un
+  `COLLECT_CMD` en `--collect-only -q` écrit avant est à corriger ainsi.
 
 ```bash
 # 1. le compte de l'outil
@@ -491,6 +501,7 @@ sache — une campagne peut se dérouler « parfaitement » avec l'anti-triche i
 | Garde-fou | Réglage | État | Motif si inactif |
 |---|---|---|---|
 | Objectif gelé (code 2) | `PROTECTED_FILES` | actif / **inactif** | vide ⇒ rien n'est gelé |
+| Lanceur de tests et `project.sh` (code 2) | `CONTROL_FILES` | actif / **inactif** | lanceur sous `TEST_PATHS_RE`, ou appelé par un `package.json`, un `Makefile`… ⇒ le lister |
 | Tests jamais supprimés (code 3) | `COLLECT_CMD` + `COLLECT_PATTERN` | actif / **inactif** | commande vide, ou compte = 0 |
 | Tâches jamais effacées (code 4) | `TODO.md` | actif / — | |
 | Suite rejouée à chaque tour (code 11) | `TEST_CMD` | actif / — | vide ⇒ le préflight refuse |

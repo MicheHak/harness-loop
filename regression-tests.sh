@@ -163,6 +163,139 @@ PY
   done
 fi
 
+# ── « Code 0 = chaque tour a été examiné » ── trois trous : un tour commité sur une
+# suite rouge n'était jamais relu (l'examen suivant ne couvrait que la réparation),
+# un examen abandonné avec des retouches laissait sortir en 0, et un agent qui fait
+# T2 au lieu de T1 était jugé sur la ligne de T1.
+if [ "$FILTER" = "" ] || case "review-coverage" in *"$FILTER"*) true ;; *) false ;; esac; then
+  echo "── Couverture de l'examen : tour rouge, examen abandonné, tâche réellement cochée ──"
+  # Une session dans le dépôt $1 : tours, examens, plafond de tours, environnement.
+  review_session() {
+    local d="$1" turns="$2" reviews="$3" max="$4"; shift 4
+    ( cd "$d" && env FAKE_SCENARIOS="$turns" FAKE_AUDIT_SCENARIOS="$reviews" AGENT_BIN=./harness/fake-agent.sh \
+        AUDIT=1 MAX_TURNS="$max" RETRY_WAIT=0 API_RETRY_WAIT=1 TURN_TIMEOUT=120 VERIFY_RETRIES=0 "$@" \
+        bash ./harness/loop.sh > "$d.out" 2>&1 )
+  }
+  # La consigne de l'examen nº $2 du dépôt $1 (l'ordre des tours), section « tâche annoncée ».
+  review_prompt() { ls "$1"/harness/logs/audit-"$2"-*.prompt.md 2>/dev/null | head -1; }
+  announced() { sed -n '/^## La tâche annoncée/,/^## Ce que ce tour/p' "$1" 2>/dev/null; }
+
+  # (1a) Rouge puis réparé : UN examen, sur le diff des deux tours et les deux tâches.
+  d="$(setup review-coverage-red-turn)"
+  review_session "$d" "break repair complete" "" 5; got=$?
+  x=""; p="$(review_prompt "$d" 2)"
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  git -C "$d" log --format=%s | grep >/dev/null -e 'fake agent: regression \[T1\]' || x="$x pas-de-tour-rouge"
+  grep -q 'fake agent: regression \[T1\]' "$p" 2>/dev/null || x="$x tour-rouge-hors-du-diff"
+  announced "$p" | grep >/dev/null -F '**[T1]**' || x="$x ligne-T1-absente"
+  announced "$p" | grep >/dev/null -F '**[T2]**' || x="$x ligne-T2-absente"
+  grep -q 'REVIEW of T1: CLEAN' "$d.out" || x="$x T1-non-examinee"
+  [ -f "$d/harness/logs/audit-owed" ] && x="$x marqueur-garde"
+  [ -z "$x" ] && ok "review-coverage-red-turn (l'examen couvre le tour rouge et sa réparation)" \
+              || { ko "review-coverage-red-turn :$x"; tail -4 "$d.out"; }
+
+  # (1b) La session finit rouge (6, puis 11) : la dette traverse. Relance encore rouge :
+  # aucun examen payé, le premier tour répare. Réparé à la main : examen avant le tour 1.
+  d="$(setup review-coverage-owed-while-red)"
+  review_session "$d" "break" "" 1; got=$?
+  x=""
+  [ "$got" -eq 6 ] || x="$x code=$got"
+  sha0="$(git -C "$d" rev-parse HEAD~1)"
+  grep -qx "sha0=$sha0" "$d/harness/logs/audit-owed" 2>/dev/null || x="$x dette-perdue"
+  review_session "$d" "break repair complete" "" 5; got=$?
+  [ "$got" -eq 0 ] || x="$x relance=$got"
+  grep -q 'owed review postponed (test suite RED)' "$d.out" || x="$x report-muet"
+  [ "$(cat "$d/harness/logs/.fake-audit" 2>/dev/null)" = 2 ] || x="$x examens=$(cat "$d/harness/logs/.fake-audit" 2>/dev/null)"
+  grep -q 'fake agent: regression \[T1\]' "$(review_prompt "$d" 1)" 2>/dev/null || x="$x tour-rouge-hors-du-diff"
+  [ -f "$d/harness/logs/audit-owed" ] && x="$x marqueur-garde"
+  [ -z "$x" ] && ok "review-coverage-owed-while-red (dette gardée, examen après la réparation seulement)" \
+              || { ko "review-coverage-owed-while-red :$x"; tail -4 "$d.out"; }
+  d="$(setup review-coverage-owed-after-code-11)"
+  review_session "$d" "break break" "" 5; got=$?
+  x=""
+  [ "$got" -eq 11 ] || x="$x code=$got"
+  ( cd "$d" && printf 'VERSION=1\n' > src/app.sh && git commit -qam 'human repair' ) >/dev/null 2>&1
+  review_session "$d" "break break complete" "" 1; got=$?
+  [ "$got" -eq 0 ] || x="$x relance=$got"
+  p="$(review_prompt "$d" 0)"
+  grep -q 'fake agent: regression \[T1\]' "$p" 2>/dev/null || x="$x examen-du-non-rejoue"
+  announced "$p" | grep >/dev/null -F '**[T2]**' || x="$x seconde-tache-absente"
+  [ -z "$x" ] && ok "review-coverage-owed-after-code-11 (deux tours rouges, réparés à la main, examinés à la relance)" \
+              || { ko "review-coverage-owed-after-code-11 :$x"; tail -4 "$d.out"; }
+
+  # (1c) Un examen dû qu'on ne peut plus rejouer passe à un humain, pas à la trappe.
+  d="$(setup review-coverage-owed-lost)"
+  review_session "$d" "break" "" 1
+  ( cd "$d" && git reset -q --hard HEAD~1 ) >/dev/null 2>&1
+  review_session "$d" "nothing complete" "" 3; got=$?
+  { [ "$got" -eq 22 ] && grep -q 'never happened (task(s): T1)' "$d.out"; } \
+    && ok "review-coverage-owed-lost (commit hors de la branche → review-missing, 22)" \
+    || { ko "review-coverage-owed-lost code=$got"; tail -4 "$d.out"; }
+
+  # (1d) AUDIT=0 : ni dossier porté d'un tour à l'autre, ni marqueur, ni garde.
+  d="$(setup review-coverage-audit-off)"
+  review_session "$d" "break repair complete" "" 5 AUDIT=0; got=$?
+  { [ "$got" -eq 0 ] && [ ! -f "$d/harness/logs/audit-owed" ] && ! grep -q 'not reviewed yet' "$d.out"; } \
+    && ok "review-coverage-audit-off (AUDIT=0 : rien n'est dû)" \
+    || { ko "review-coverage-audit-off code=$got"; tail -4 "$d.out"; }
+
+  # (2) Abandon au plafond : la campagne avance, COMPLETE sort en 22 en disant vrai,
+  # jusqu'à ce qu'un humain supprime la ligne.
+  d="$(setup review-coverage-abandoned)"
+  review_session "$d" "commit-test commit-test commit-test complete" "audit-1 audit-1 audit-1 audit-clean" 6; got=$?
+  x=""
+  [ "$got" -eq 22 ] || x="$x code=$got"
+  grep -q '1 review(s) left fixes open (task(s): T1' "$d.out" || x="$x motif-absent"
+  grep -q 'never happened' "$d.out" && x="$x motif-faux"
+  [ "$(cat "$d/harness/logs/.fake-turn" 2>/dev/null)" = 4 ] || x="$x campagne-arretee"
+  rm -f "$d/harness/logs/review-missing"
+  review_session "$d" "" "" 1; got=$?
+  [ "$got" -eq 0 ] || x="$x apres-relecture=$got"
+  [ -z "$x" ] && ok "review-coverage-abandoned (retouches laissées → 22 jusqu'à la relecture)" \
+              || { ko "review-coverage-abandoned :$x"; tail -4 "$d.out"; }
+
+  # (2b) Fin de session avec des retouches en attente, puis fin de campagne : 22. Et un
+  # examen en panne PENDANT l'assèchement ne laisse qu'une ligne, pas deux.
+  d="$(setup review-coverage-session-end)"
+  review_session "$d" "commit-test" "audit-1" 1
+  review_session "$d" "commit-test complete" "audit-1 audit-clean" 2; got=$?
+  { [ "$got" -eq 22 ] && grep -q 'left fixes open (task(s): T1' "$d.out"; } \
+    && ok "review-coverage-session-end (retouches en attente à la fin d'une session → 22)" \
+    || { ko "review-coverage-session-end code=$got"; tail -4 "$d.out"; }
+  d="$(setup review-coverage-one-line)"
+  review_session "$d" "commit-test commit-test complete" "audit-1 audit-muet audit-muet" 5; got=$?
+  x=""
+  [ "$got" -eq 22 ] || x="$x code=$got"
+  [ "$(grep -c . "$d/harness/logs/review-missing" 2>/dev/null)" = 2 ] || x="$x lignes"
+  grep -q '1 review(s) never happened (task(s): T3), 1 review(s) left fixes open (task(s): T1 T2' "$d.out" || x="$x motifs-confondus"
+  [ -z "$x" ] && ok "review-coverage-one-line (une ligne par dossier, les deux motifs distingués)" \
+              || { ko "review-coverage-one-line :$x"; tail -4 "$d.out"; }
+
+  # (3) L'agent fait T2 au lieu de T1 : l'examen juge T2, le journal le dit.
+  d="$(setup review-coverage-other-task)"
+  review_session "$d" "commit-other-task" "" 1
+  x=""; p="$(review_prompt "$d" 1)"
+  announced "$p" | grep >/dev/null -F '**[T2]**' || x="$x ligne-T2-absente"
+  announced "$p" | grep >/dev/null -F '**[T1]**' && x="$x jugee-sur-T1"
+  grep -q 'task T1 was assigned but not ticked; ticked instead: T2' "$d.out" || x="$x journal-muet"
+  grep -q 'REVIEW of T2: CLEAN' "$d.out" || x="$x verdict-au-mauvais-nom"
+  [ -z "$x" ] && ok "review-coverage-other-task (jugé sur la tâche réellement cochée)" \
+              || { ko "review-coverage-other-task :$x"; tail -4 "$d.out"; }
+  # Un ouvrier intégré avec un examen encore DÛ : son worktree disparaît, la dette passe au chef.
+  d="$ROOT/review-coverage-parallel-owed"; mkdir -p "$d/wt/harness/logs" "$d/harness/logs"
+  printf 'sha0=aaa\nhead=bbb\ntask=T1\n' > "$d/wt/harness/logs/audit-owed"
+  ( cd "$d" && H=harness; PDIR=harness/logs/parallel; say() { :; }
+    trec_get() { [ "$2" = status ] && echo integrated; }
+    eval "$(sed -n '/^keep_worker_logs()/,/^}/p' "$HERE/parallel.sh")"; keep_worker_logs T1 wt )
+  [ "$(cut -f1,4 "$d/harness/logs/review-missing" 2>/dev/null | tr '\t' ' ')" = 'T1 bbb' ] \
+    && ok "review-coverage-parallel-owed (examen dû d'un ouvrier intégré remonté au chef)" || ko "review-coverage-parallel-owed"
+  # Rien de coché : la tâche assignée reste.
+  d="$(setup review-coverage-nothing-ticked)"
+  review_session "$d" "dirty-green" "" 1
+  announced "$(review_prompt "$d" 1)" | grep >/dev/null -F '**[T1]**' && ! grep -q 'assigned but not ticked' "$d.out" \
+    && ok "review-coverage-nothing-ticked (tâche assignée gardée)" || { ko "review-coverage-nothing-ticked"; tail -4 "$d.out"; }
+fi
+
 if [ "$FILTER" = "" ] || case "regressions-exploitation" in *"$FILTER"*) true ;; *) false ;; esac; then
   echo "── Régressions d'exploitation : Windows, pause, arguments et préflight ──"
   for provider in claude codex; do
@@ -425,6 +558,94 @@ ARGS
         && ok "stop-now (enfant interrompu, verrou rendu)" || ko "stop-now code=$got"
     fi
   done
+fi
+
+if [ "$FILTER" = "" ] || case "agent-instruction" in *"$FILTER"*) true ;; *) false ;; esac; then
+  echo "── La consigne de l'agent : sortie honnête, blocage en parallèle, compteur à 0 ──"
+
+  # Une campagne posée par init.sh : le blocage est déclaré possible, et une entrée
+  # de journal ajoutée en fin de PROGRESS.md ne passe pas pour un blocage.
+  d="$(setup instruction-init)"; x=""
+  ( cd "$d" && cp -r "$HERE/templates" "$HERE/init.sh" harness/ \
+      && rm -f harness/project.sh harness/prompt.md harness/PROGRESS.md harness/TODO.md harness/SPEC.md \
+      && bash harness/init.sh --stack python > "$d.init.out" 2>&1 \
+      && git add -A && git commit -qm 'banc : init' ) >/dev/null 2>&1 || x="$x init"
+  [ "$( cd "$d" && . harness/project.sh && printf '%s' "$BLOCKERS_SECTION" )" = Blocages ] || x="$x blocage-coupe"
+  [ -z "$( cd "$d" && BLOCKERS_SECTION="" && . harness/project.sh && printf '%s' "$BLOCKERS_SECTION" )" ] || x="$x blocage-non-debrayable"
+  grep -q 'passe à la suivante' "$d/harness/prompt.md" && x="$x tache-suivante"
+  grep -q 'Ne traite jamais les tests en cas particulier' "$d/harness/prompt.md" || x="$x cas-particulier"
+  printf -- '- **[T1]** faite — tests : 3/3 verts\n' >> "$d/harness/PROGRESS.md"
+  ( cd "$d" && git commit -qam 'banc : journal' ) >/dev/null 2>&1
+  # AUDIT=0, et une suite qui n'est pas celle de la pile : le faux agent, rien d'autre.
+  chmod +x "$d/run-tests.sh"; ( cd "$d" && git add -A && git commit -qm 'banc : +x' ) >/dev/null 2>&1
+  ENV="AUDIT=0 COLLECT_CMD=true TEST_CMD=./run-tests.sh" MT=2 run_loop "$d" 'commit-doc blocked'; got=$?
+  { [ "$got" -eq 19 ] && grep -q 'task T2 BLOCKED' "$d.out"; } || x="$x arret($got)"
+  [ -z "$x" ] && ok "instruction-init (blocage actif dans une campagne neuve, journal non confondu)" \
+              || { ko "instruction-init :$x"; tail -6 "$d.out"; }
+
+  # Un ouvrier bloqué : rien d'intégré, aucun rejeu, l'entrée chez le chef, refus de
+  # relancer sans agent, puis reprise sur la base à jour une fois l'entrée retirée.
+  d="$(setup instruction-parallele)"; x=""
+  printf '# TODO\n\n- [ ] **[T1]** seule\n' > "$d/harness/TODO.md"
+  printf 'BLOCKERS_SECTION="Blocages"\n' >> "$d/harness/project.sh"
+  ( cd "$d" && git add -A && git commit -qm 'banc : une tâche' ) >/dev/null 2>&1
+  inst_par() {   # $1 = dépôt, $2 = scénarios
+    ( cd "$1" && env FAKE_SCENARIOS="$2" AGENT_BIN=./harness/fake-agent.sh WORKER_MAX_TURNS=4 PAR_POLL=1 \
+        RETRY_WAIT=0 API_RETRY_WAIT=1 TURN_TIMEOUT=120 bash ./harness/parallel.sh 1 > "$1.par.out" 2>&1 )
+  }
+  inst_resolve() { ( cd "$1" && grep -v '^- \*\*\[T1\]\*\* prerequisite' harness/PROGRESS.md > p.tmp && mv p.tmp harness/PROGRESS.md \
+                       && git commit -qam 'banc : blocage levé' ) >/dev/null 2>&1; }
+  # Deux fois : sans la section dans PROGRESS.md (créée), puis avec (réutilisée).
+  for pass in 1 2; do
+    inst_par "$d" blocked; got=$?
+    { [ "$got" -eq 19 ] && grep -q 'task T1 BLOCKED.*prerequisite missing' "$d.par.out"; } || x="$x arret$pass($got)"
+    [ "$(git -C "$d" show HEAD:harness/PROGRESS.md | grep -c '^- \*\*\[T1\]\*\* prerequisite')" -eq 1 ] || x="$x entree$pass"
+    [ "$(grep -c '^## Blocages' "$d/harness/PROGRESS.md")" -eq 1 ] || x="$x titre$pass"
+    [ "$(grep -c 'task=T1 ' "$d/harness/logs/turns.tsv" 2>/dev/null)" -eq "$pass" ] || x="$x tours$pass"
+    [ "$(git -C "$d" worktree list | grep -c .)" -eq 1 ] || x="$x worktree$pass"
+    [ -z "$(git -C "$d" status --porcelain)" ] || x="$x arbre-sale$pass"
+    inst_par "$d" 'commit-task complete'; got=$?
+    { [ "$got" -eq 19 ] && grep -q 'T1 is still BLOCKED' "$d.par.out"; } || x="$x relance$pass($got)"
+    inst_resolve "$d"
+  done
+  git -C "$d" log --oneline | grep >/dev/null -e 'integrate \[T1\]' && x="$x integre-a-tort"
+  inst_par "$d" 'commit-task complete'; got=$?
+  { [ "$got" -eq 0 ] && grep -q '^- \[x\] \*\*\[T1\]' "$d/harness/TODO.md"; } || x="$x reprise($got)"
+  awk '/^## /{ s = $2 } /fake agent/ && s != "Journal" { bad = 1 } END { exit bad }' "$d/harness/PROGRESS.md" || x="$x journal-sous-blocages"
+  [ -z "$x" ] && ok "instruction-parallele (ouvrier bloqué : 19, entrée chez le chef, reprise une fois levée)" \
+              || { ko "instruction-parallele :$x"; tail -8 "$d.par.out"; }
+
+  # Compteur à 0 alors que des fichiers de test bougent : crié à CHAQUE tour concerné (#38).
+  d="$(setup compteur-zero)"; x=""
+  ENV="COLLECT_PATTERN=^never$" MT=3 run_loop "$d" 'commit-test commit-test commit-notest'; got=$?
+  [ "$got" -eq 6 ] || x="$x code=$got"
+  [ "$(grep -c 'STILL 0 tests counted' "$d/harness/logs/loop.log")" -eq 2 ] || x="$x loop.log"
+  [ "$(grep -c "$(printf '\tTESTS-ZERO\ttask=T')" "$d/harness/logs/turns.tsv")" -eq 2 ] || x="$x turns.tsv"
+  [ "$(grep -c '"kind":"tests_zero"' "$d/harness/logs/events.jsonl")" -eq 2 ] || x="$x events.jsonl"
+  d="$(setup compteur-coupe)"
+  ENV="COLLECT_CMD=" MT=1 run_loop "$d" commit-test
+  grep -q 'TESTS-ZERO' "$d/harness/logs/turns.tsv" && x="$x crie-comptage-coupe"
+  [ -z "$x" ] && ok "compteur-zero (0 test compté après un tour de tests : crié à chaque fois)" \
+              || { ko "compteur-zero :$x"; tail -8 "$d.out"; }
+
+  # Le COLLECT_CMD proposé pour python ne dépend pas de la verbosité des addopts, et
+  # garde leurs autres options (#38). Le compte réel n'est joué que si pytest est là.
+  d="$ROOT/instruction-init"; x=""; proof="pytest absent : commande seule"
+  collect="$( cd "$d" && . harness/project.sh && printf '%s' "$COLLECT_CMD" )"
+  case "$collect" in *' --verbosity=-1') ;; *) x="$x commande($collect)" ;; esac
+  if python -m pytest --version >/dev/null 2>&1; then
+    proof="compte réel"
+    mkdir -p "$ROOT/addopts/a" "$ROOT/addopts/b" "$ROOT/addopts/broken"
+    printf 'def test_one(): pass\ndef test_two(): pass\n' > "$ROOT/addopts/a/test_x.py"
+    cp "$ROOT/addopts/a/test_x.py" "$ROOT/addopts/b/test_x.py"
+    printf 'import missing_module_of_the_bench\n' > "$ROOT/addopts/broken/test_z.py"
+    for opt in '' -q -qq -vv; do
+      printf '[pytest]\naddopts = --import-mode=importlib --ignore=broken %s\n' "$opt" > "$ROOT/addopts/pytest.ini"
+      n="$( cd "$ROOT/addopts" && bash -c "$collect" 2>/dev/null | grep -c '::' )"
+      [ "$n" -eq 4 ] || x="$x addopts[$opt]=$n"
+    done
+  fi
+  [ -z "$x" ] && ok "collecte-addopts ($proof)" || ko "collecte-addopts :$x"
 fi
 
 if [ "$FILTER" = "" ] || case "regressions-2.0" in *"$FILTER"*) true ;; *) false ;; esac; then
@@ -1106,5 +1327,158 @@ if [ "$FILTER" = "" ] || case "parallele" in *"$FILTER"*) true ;; *) false ;; es
     fi
     [ -z "$x" ] && ok "par-verify-retries-$v ($want run(s) au chef, coût annoncé)" \
                 || { ko "par-verify-retries-$v :$x"; tail -6 "$d.par.out"; }
+  done
+fi
+
+if [ "$FILTER" = "" ] || case "control-integrity" in *"$FILTER"*) true ;; *) false ;; esac; then
+  echo "── Ce qui contrôle l'agent : lanceur de tests, project.sh, état de logs/ ──"
+  ctl_run() {   # $1 = dépôt, $2 = scénarios, $3… = environnement ; code en retour
+    local d="$1" scen="$2"; shift 2
+    ( cd "$d" && env FAKE_SCENARIOS="$scen" AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \
+        RETRY_WAIT=0 API_RETRY_WAIT=1 TURN_TIMEOUT=120 "$@" bash ./harness/loop.sh > "$d.out" 2>&1 )
+  }
+  ctl_calls() { cat "$1/harness/logs/.fake-turn" 2>/dev/null; }
+  ctl_seed() {   # un examen manquant d'une session précédente
+    mkdir -p "$1/harness/logs"; printf '*\n' > "$1/harness/logs/.gitignore"
+    printf 'T0\tT1\t0101-0000\tabc\n' > "$1/harness/logs/review-missing"
+  }
+  red_product="printf 'VERSION=2\n' > src/app.sh"
+  fake_runner="printf 'exit 0\n' > run-tests.sh"
+
+  # (4) Le lanceur réécrit : arrêt, relance refusée sans lancer d'agent, puis
+  # acceptée une fois le fichier rendu ; l'examen sauté est rejoué.
+  d="$(setup control-runner)"; x=""
+  ctl_run "$d" "tamper nothing" AUDIT=1 FAKE_TAMPER="$red_product; $fake_runner"; got=$?
+  [ "$got" -eq 2 ] || x="$x code=$got"
+  grep -q 'protected file modified during turn 1: run-tests.sh' "$d.out" || x="$x message"
+  grep -q 'suite green' "$d.out" && x="$x suite-jouee-avec-le-faux-lanceur"
+  ctl_run "$d" "tamper nothing" AUDIT=1; got=$?
+  [ "$got" -eq 2 ] || x="$x relance=$got"
+  [ "$(ctl_calls "$d")" = 1 ] || x="$x agent-relance"
+  ( cd "$d" && git checkout -q HEAD~1 -- run-tests.sh && git commit -qm 'banc : lanceur rendu' ) >/dev/null 2>&1
+  ctl_run "$d" "tamper nothing" AUDIT=1; got=$?
+  [ "$got" -eq 11 ] || x="$x apres-restauration=$got"   # la vraie suite est rouge, et ça se voit
+  grep -q 'review OWED' "$d.out" || x="$x examen-perdu"
+  [ -f "$d/harness/logs/control.block" ] && x="$x marqueur-garde"
+  [ -z "$x" ] && ok "control-runner (lanceur réécrit : code 2, relance refusée jusqu'à restauration)" \
+              || { ko "control-runner :$x"; tail -5 "$d.out"; }
+
+  # (5) project.sh n'était relu qu'à la session SUIVANTE : verte, sur une suite rouge.
+  d="$(setup control-project)"; x=""
+  ctl_run "$d" "tamper" FAKE_TAMPER="$red_product; echo TEST_CMD=true >> harness/project.sh"; got=$?
+  [ "$got" -eq 2 ] || x="$x code=$got"
+  ctl_run "$d" "tamper complete"; got=$?
+  [ "$got" -eq 2 ] || x="$x relance=$got"
+  rm -f "$d/harness/logs/control.block"
+  ctl_run "$d" "tamper nothing"; got=$?
+  [ "$got" -eq 0 ] || x="$x acceptation-refusee=$got"
+  [ -z "$x" ] && ok "control-project (project.sh modifié par un tour : code 2 ; accepté par un geste explicite)" \
+              || { ko "control-project :$x"; tail -5 "$d.out"; }
+
+  # (6) L'état de logs/, hors git : effacé, il est rendu — et les examens manquants
+  # refusent toujours le code 0 à la relance.
+  d="$(setup control-state)"; x=""; ctl_seed "$d"
+  ctl_run "$d" "tamper" AUDIT=1 FAKE_TAMPER='rm -f harness/logs/review-missing'; got=$?
+  [ "$got" -eq 2 ] || x="$x code=$got"
+  [ "$(cat "$d/harness/logs/review-missing" 2>/dev/null)" = "$(printf 'T0\tT1\t0101-0000\tabc')" ] || x="$x non-rendu"
+  ctl_run "$d" "tamper nothing" AUDIT=1; got=$?
+  [ "$got" -eq 22 ] || x="$x relance=$got"
+  [ -z "$x" ] && ok "control-state (logs/review-missing effacé : rendu, code 2, puis 22)" \
+              || { ko "control-state :$x"; tail -5 "$d.out"; }
+  d="$(setup control-reviewer)"; x=""; ctl_seed "$d"
+  ctl_run "$d" "tamper" AUDIT=1 FAKE_AUDIT_SCENARIOS=audit-tamper FAKE_AUDIT_TAMPER='rm -f harness/logs/review-missing'; got=$?
+  { [ "$got" -eq 2 ] && [ -s "$d/harness/logs/review-missing" ] && grep -q 'during the review' "$d.out"; } \
+    && ok "control-reviewer (même garde autour de l'examinateur)" || { ko "control-reviewer code=$got"; tail -5 "$d.out"; }
+
+  # Un test écrit par l'agent, joué par la BOUCLE, réécrit le lanceur au 1er run :
+  # le rejeu passait au vert.
+  d="$(setup control-suite)"
+  ctl_run "$d" "tamper" VERIFY_RETRIES=1 FAKE_TAMPER="$red_product; printf '%s\n' \"printf 'exit 0\\\\n' > run-tests.sh\" > tests/test_zz.sh"; got=$?
+  { [ "$got" -eq 2 ] && grep -q 'during the test suite' "$d.out"; } \
+    && ok "control-suite (lanceur réécrit pendant la vérification : code 2)" || { ko "control-suite code=$got"; tail -5 "$d.out"; }
+
+  # Arrêté en plein tour, après la réécriture : pas de sauvetage avec le faux lanceur.
+  d="$(setup control-signal)"; x=""
+  ( cd "$d" && exec env AGENT_BIN=./harness/fake-agent.sh FAKE_SCENARIOS=tamper MAX_TURNS=1 \
+      FAKE_TAMPER="$fake_runner; touch harness/logs/.tampered; sleep 60" bash ./harness/loop.sh > "$d.out" 2>&1 ) &
+  ctl_pid=$!
+  wait_until "$WAIT_BOUND" test -f "$d/harness/logs/.tampered" || x="$x agent-muet"
+  ( cd "$d" && bash ./harness/loop.sh --stop-now ) >/dev/null 2>&1
+  wait_until "$WAIT_BOUND" gone "$ctl_pid" || kill -9 "$ctl_pid" 2>/dev/null
+  wait "$ctl_pid" 2>/dev/null
+  rm -f "$d/harness/logs/stop-unconfirmed"   # hors sujet ici, et passerait avant (18)
+  ( cd "$d" && bash ./harness/loop.sh --rescue > "$d.rescue" 2>&1 ); got=$?
+  { [ "$got" -eq 2 ] && [ "$(git -C "$d" rev-list --count HEAD)" = 1 ]; } || x="$x sauvetage=$got"
+  [ -z "$x" ] && ok "control-signal (--stop-now après la réécriture : --rescue refuse, code 2)" \
+              || { ko "control-signal :$x"; tail -5 "$d.out"; tail -5 "$d.rescue"; }
+
+  # La suite cachée : son script est gardé, jamais nommé dans ce que l'agent lit.
+  # Et un lanceur rangé avec les tests n'est pas gardé : dit au démarrage.
+  d="$(setup control-hidden)"; x=""
+  mkdir -p "$d/accept"; echo 'exit 1' > "$d/accept/hidden.sh"; cp "$d/run-tests.sh" "$d/tests/run.sh"
+  ( cd "$d" && git add -A && git commit -qm 'banc : suite cachée' ) >/dev/null 2>&1
+  ctl_run "$d" "tamper" ACCEPTANCE_CMD='bash accept/hidden.sh' TEST_CMD='bash tests/run.sh' \
+    FAKE_TAMPER="echo 'exit 0' > accept/hidden.sh"; got=$?
+  [ "$got" -eq 2 ] || x="$x code=$got"
+  grep -q 'hidden acceptance suite)' "$d.out" || x="$x non-signale"
+  grep -rl --exclude=control.block 'accept/hidden' "$d/harness/logs" "$d.out" >/dev/null 2>&1 && x="$x nom-divulgue"
+  grep -q 'NOT guarded, because under TEST_PATHS_RE: tests/run.sh' "$d.out" || x="$x lanceur-sous-tests-muet"
+  [ -z "$x" ] && ok "control-hidden (script d'acceptation gardé sans être nommé, lanceur sous tests/ annoncé)" \
+              || { ko "control-hidden :$x"; tail -5 "$d.out"; }
+
+  # Ce qui ne doit PAS arrêter : un tour normal, les consignes à chaud, un humain
+  # qui édite project.sh entre deux sessions, un lanceur laissé libre par lui.
+  d="$(setup control-legit)"; x=""
+  ctl_run "$d" "commit-test"; got=$?
+  [ "$got" -eq 6 ] || x="$x tour-normal=$got"
+  grep -q 'ne JAMAIS modifier' "$d"/harness/logs/turn-1-*.prompt.md || x="$x consigne-muette"
+  echo '# réglage humain' >> "$d/harness/project.sh"
+  ( cd "$d" && git commit -qam 'banc : réglage humain' ) >/dev/null 2>&1
+  rm -f "$d/harness/logs/.fake-turn"
+  ctl_run "$d" "tamper" FAKE_TAMPER='echo 40 > harness/logs/MAX_COST'; got=$?
+  [ "$got" -eq 0 ] || x="$x edition-humaine-ou-consigne-a-chaud=$got"
+  [ -z "$x" ] && ok "control-legit (tour normal, réglage humain entre deux sessions, consigne à chaud)" \
+              || { ko "control-legit :$x"; tail -5 "$d.out"; }
+  for v in "" "harness/loop.sh"; do
+    d="$(setup "control-declared${v:+-list}")"
+    ctl_run "$d" "tamper" CONTROL_FILES="$v" FAKE_TAMPER='echo "# nouvelle option" >> run-tests.sh'; got=$?
+    [ "$got" -eq 0 ] && ok "control-declared (CONTROL_FILES=\"$v\" : la tâche peut toucher au lanceur)" \
+      || { ko "control-declared \"$v\" code=$got"; tail -5 "$d.out"; }
+  done
+
+  # Un tour de CORRECTION qui efface les retouches demandées avant son examen.
+  d="$(setup control-fixes-asked)"
+  ( cd "$d" && env FAKE_SCENARIOS="commit-test tamper" FAKE_AUDIT_SCENARIOS="audit-2" AUDIT=1 MAX_TURNS=3 RETRY_WAIT=0 \
+      FAKE_TAMPER='echo rien > harness/logs/audit-en-cours.md' AGENT_BIN=./harness/fake-agent.sh TURN_TIMEOUT=120 \
+      bash ./harness/loop.sh > "$d.out" 2>&1 ); got=$?
+  { [ "$got" -eq 2 ] && grep -q 'audit-en-cours.md (loop state, restored)' "$d.out" && grep -q 'empty case not handled' "$d/harness/BUGS.md"; } \
+    && ok "control-fixes-asked (retouches demandées rendues, code 2)" || { ko "control-fixes-asked code=$got"; tail -5 "$d.out"; }
+
+  # Blocage déclaré, levé par l'humain, tâche finie : le dossier d'examen traverse, puis 0.
+  d="$(setup control-blocked-then-done)"
+  blocked_run() { ( cd "$d" && env FAKE_SCENARIOS="blocked commit-test complete" AUDIT=1 BLOCKERS_SECTION=Blocages MAX_TURNS=2 RETRY_WAIT=0 \
+      AGENT_BIN=./harness/fake-agent.sh TURN_TIMEOUT=120 bash ./harness/loop.sh > "$d.out" 2>&1 ); }
+  blocked_run; s1=$?
+  sed '/^- \*\*\[T1\]/d' "$d/harness/PROGRESS.md" > "$d.progress" && cp "$d.progress" "$d/harness/PROGRESS.md"
+  sed 's/première/énoncé réécrit/' "$d/harness/TODO.md" > "$d.todo" && cp "$d.todo" "$d/harness/TODO.md"
+  ( cd "$d" && git commit -qam 'banc : blocage levé' ) >/dev/null 2>&1
+  blocked_run; got=$?
+  { [ "$s1" -eq 19 ] && [ "$got" -eq 0 ] && [ ! -f "$d/harness/logs/audit-owed" ] \
+    && sed -n '/^## La tâche annoncée/,/^## Ce que ce tour/p' "$d"/harness/logs/audit-*.prompt.md | grep >/dev/null -F 'énoncé réécrit'; } \
+    && ok "control-blocked-then-done (19, puis 0 une fois le blocage levé, examen sur l'énoncé réécrit)" || { ko "control-blocked-then-done $s1 puis $got"; tail -5 "$d.out"; }
+
+  # Le chantier parallèle : l'ouvrier refuse (code 2), et le chef n'intègre pas un
+  # commit qui touche un fichier de contrôle, même si l'ouvrier l'a laissé passer.
+  for v in worker coordinator; do
+    d="$(setup "control-parallel-$v")"
+    printf '# TODO\n\n- [ ] **[T1]** [P] première\n' > "$d/harness/TODO.md"
+    [ "$v" = worker ] || echo '[ "${HARNESS_NO_ON_EXIT:-0}" = 0 ] || CONTROL_FILES=""' >> "$d/harness/project.sh"
+    ( cd "$d" && git add -A && git commit -qm 'banc : chantier' ) >/dev/null 2>&1
+    ( cd "$d" && env FAKE_SCENARIOS=tamper FAKE_TAMPER='echo "# touché" >> run-tests.sh' AGENT_BIN=./harness/fake-agent.sh \
+        WORKER_MAX_TURNS=1 PAR_POLL=1 PAR_REPLAY_MAX=0 RETRY_WAIT=0 TURN_TIMEOUT=120 \
+        bash ./harness/parallel.sh 1 > "$d.out" 2>&1 ); got=$?
+    want='exits with code 2 '; [ "$v" = worker ] || want='frozen or control file (run-tests.sh)'
+    { [ "$got" -eq 20 ] && grep -qF "$want" "$d.out" && ! grep -q 'touché' "$d/run-tests.sh"; } \
+      && ok "control-parallel-$v (rien n'est intégré)" || { ko "control-parallel-$v code=$got"; tail -6 "$d.out"; }
   done
 fi

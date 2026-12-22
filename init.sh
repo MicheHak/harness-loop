@@ -432,7 +432,10 @@ stack_defaults() {   # $1 = pile
   python)
     T_TEST='python -m pytest -q'
     T_BUILD=''
-    T_COLLECT='python -m pytest --collect-only -q'
+    # --verbosity=-1 et non -q : -q s'AJOUTE à celui des addopts du projet, et -qq
+    # n'imprime plus un test par ligne (compte 0, #38). `-o addopts=` perdrait
+    # --import-mode, -p, --ignore… : la découverte peut en casser.
+    T_COLLECT='python -m pytest --collect-only --verbosity=-1'
     T_PATTERN='::'
     T_TESTPATHS='(^|/)tests?/|(^|/)test_[^/]*\.py$|_test\.py$'
     T_CODEPATHS='\.py$' ;;
@@ -783,7 +786,7 @@ AUDIT_MODEL="\${AUDIT_MODEL:-}"
 # retouche ne rapporte.
 AUDIT_MAX_ROUNDS="\${AUDIT_MAX_ROUNDS:-3}"
 
-# Chaque examen INDISPONIBLE s'inscrit dans logs/review-missing : tant qu'il
+# Un examen INDISPONIBLE, ou abandonné ci-dessus, s'inscrit dans logs/review-missing : tant qu'il
 # n'est pas vide, une campagne COMPLETE sort en code 22 — relire ces tours à la
 # main, puis supprimer le fichier. Et autant d'examens indisponibles D'AFFILÉE
 # arrêtent la campagne (code 22) : l'examinateur est en panne. 0 = jamais.
@@ -871,6 +874,13 @@ fi
 # ⚠ Chaque fichier listé doit EXISTER : le préflight refuse de démarrer sinon.
 PROTECTED_FILES="\${PROTECTED_FILES:-$H/SPEC.md}"
 
+# Les fichiers de CONTRÔLE : un tour qui les modifie arrête la campagne (code 2).
+# Ce fichier-ci l'est toujours. « auto » y ajoute les scripts suivis par git que
+# citent TEST_CMD, COLLECT_CMD, ACCEPTANCE_CMD et TEST_CMD_FROM, hors
+# TEST_PATHS_RE ; une liste (séparée par des espaces) remplace ce calcul ; vide =
+# lanceur non gardé, le temps d'une session dont la tâche doit le modifier.
+CONTROL_FILES="\${CONTROL_FILES-auto}"
+
 # Fichiers dont le BOM UTF-8 est vital (code 8 s'il saute). Piège rare — laisser
 # vide désactive proprement la garde. Ne le remplir que si CE dépôt-là a
 # vraiment des fichiers qui cassent sans BOM.
@@ -927,9 +937,9 @@ DISALLOWED="\${DISALLOWED:-WebFetch WebSearch Artifact CronCreate CronList CronD
 DISALLOWED_PATTERNS="\${DISALLOWED_PATTERNS:-Bash(git push:*)|Bash(gh pr create:*)|Bash(gh pr merge:*)|Bash(gh release:*)|Bash(gh issue create:*)|Bash(gh api:*)}"
 
 # ── Les capacités du projet ── ce que l'agent peut faire AU-DELÀ du défaut (aucun
-# réseau, aucun Docker, aucun appel facturé). Toutes COUPÉES par défaut : la
-# boucle en tire, à chaque tour, une section de la consigne — prompt.md n'est
-# pas à retoucher. Ce que la boucle tient elle-même et ce qui n'est QUE dit à
+# réseau, aucun Docker, aucun appel facturé). COUPÉES par défaut, sauf le
+# blocage déclaré : la boucle en tire, à chaque tour, une section de la consigne
+# — prompt.md n'est pas à retoucher. Ce que la boucle tient elle-même et ce qui n'est QUE dit à
 # l'agent : MANUAL.md, « Les capacités du projet ». Câblées pour Claude.
 #
 # Hôtes joignables par les commandes de l'agent, séparés par des espaces (nom
@@ -957,8 +967,9 @@ PAID_API_MAX_TOKENS="\${PAID_API_MAX_TOKENS:-0}"
 #   cat reports/*.tokens 2>/dev/null | awk '{ n += \$1 } END { print n + 0 }'
 # }
 # Titre de PROGRESS.md sous lequel l'agent déclare sa tâche bloquée
-# (« - **[T7]** cause ») : la boucle s'arrête en code 19. Vide = coupé.
-BLOCKERS_SECTION="\${BLOCKERS_SECTION:-}"
+# (« - **[T7]** cause ») : la boucle s'arrête en code 19. Une sortie honnête
+# évite qu'un agent coincé triche. Vide = coupé.
+BLOCKERS_SECTION="\${BLOCKERS_SECTION-Blocages}"
 # Commandes ajoutées à TEST_CMD à partir d'une tâche, « ID=commande » : jouées
 # dès que la tâche est celle du tour ou qu'elle est cochée. Tableau Bash, par
 # exemple : TEST_CMD_FROM=('T8=./scripts/e2e.sh' 'T9=./scripts/build-images.sh')

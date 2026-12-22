@@ -29,7 +29,9 @@
    supérieur** au départ (mesuré au lancement : @@NTESTS@@).
 3. <!-- ex. : la compilation ne produit aucun avertissement -->
 4. <!-- ex. : chaque changement de comportement est documenté dans docs/… -->
-5. Aucun fichier interdit touché (cf. `PROTECTED_FILES` de `project.sh`).
+5. <!-- ex. : le parcours … passe de bout en bout, joué comme un utilisateur
+   (test créé par une tâche, branché par `TEST_CMD_FROM` de `project.sh`) -->
+6. Aucun fichier interdit touché (cf. `PROTECTED_FILES` de `project.sh`).
 
 ## Ce que « fini » ne couvre PAS (reste humain, voir `BUGS.md`)
 

@@ -51,13 +51,18 @@
 # Exit codes:
 #   0   campaign finished (COMPLETE verified), or nothing to do
 #   1   usage, preflight or configuration
+#   2   the frozen objective, or a control file (see loop.sh), was modified
 #   10 / 13 / 14   campaign cost / token / duration cap reached
 #   12  the integration branch changed under the coordinator
 #   17  blocking review marker inherited (see loop.sh)
 #   18  unconfirmed process stop inherited (see loop.sh)
+#   19  a worker declared its task blocked (BLOCKERS_SECTION): nothing of it is
+#       integrated, the entry is copied to PROGRESS.md; resolve it, remove the
+#       entry, commit, then relaunch
 #   20  a task still fails after its retries — worktree kept for inspection
-#   22  a review never happened: COMPLETE refused while logs/review-missing lists
-#       a turn (review it by hand, delete the file), or a worker's reviewer is down
+#   22  a review never happened or left fixes open: COMPLETE refused while
+#       logs/review-missing lists a turn (settle it by hand, delete the file), or
+#       a worker's reviewer is down
 #       (ACCEPTANCE_CMD is refused here: run loop.sh once the campaign is COMPLETE)
 #  130  stop requested (--stop, Ctrl-C): the workers finish their turn,
 #       nothing more is integrated, the state resumes at the next launch
@@ -80,6 +85,9 @@ H="$(basename "$HERE")"
 cd "$HERE/.." || exit 1
 
 [ -f "$H/loop.sh" ] || { echo "❌ $H/loop.sh missing: incomplete copy of the harness" >&2; exit 1; }
+# Un fichier de contrôle modifié par un tour et pas restauré (cf. loop.sh) : avant de lire project.sh.
+eval "$(sed -n '/^control_sum()/p; /^control_gate()/,/^}/p' "$H/loop.sh")"
+case " $* " in *" --check "*|*" --stop "*|*" --status "*|*" --clean "*) ;; *) control_gate ;; esac
 if [ ! -f "$H/project.sh" ]; then
   echo "❌ $H/project.sh missing — run \"./$H/init.sh\" first" >&2; exit 1
 fi
@@ -107,6 +115,9 @@ fi
 : "${COLLECT_CMD:=}"
 : "${COLLECT_PATTERN:=.}"
 : "${PROTECTED_FILES:=}"
+: "${BLOCKERS_SECTION:=}"
+: "${CONTROL_FILES=auto}"
+: "${TEST_PATHS_RE:=(^|/)([Tt]ests?|spec|__tests__)/}"
 PARALLEL_MAX="${PARALLEL_MAX:-4}"
 WORKER_MAX_TURNS="${WORKER_MAX_TURNS:-12}"
 PAR_REPLAY_MAX="${PAR_REPLAY_MAX:-1}"
@@ -134,7 +145,9 @@ eval "$(sed -n '/^tests_declarations()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^campaign_name()/p' "$H/loop.sh")"
 eval "$(sed -n '/^on_exit_hook()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^review_missing_gate()/,/^}/p' "$H/loop.sh")"
-for fn in stop_agent_tree bounded_run verify_script test_count dirty tests_declarations campaign_name on_exit_hook review_missing_gate; do
+eval "$(sed -n '/^blocker_entry()/,/^}/p' "$H/loop.sh")"
+eval "$(sed -n '/^cmd_words()/p; /^cmd_scripts()/,/^}/p; /^control_name()/,/^}/p; /^control_init()/,/^}/p; /^control_sums()/p' "$H/loop.sh")"
+for fn in control_gate cmd_words cmd_scripts control_name control_sums control_init stop_agent_tree bounded_run verify_script test_count dirty tests_declarations campaign_name on_exit_hook review_missing_gate blocker_entry; do
   [ "$(type -t "$fn")" = function ] || {
     echo "❌ cannot extract \"$fn\" from $H/loop.sh (engine modified?) — re-run ./$H/lint.sh" >&2
     exit 1
@@ -229,6 +242,9 @@ keep_worker_logs() {   # $1 = id, $2 = worktree
   # fin refuse aussi (review_missing_gate) ; un chantier jeté par --clean, non.
   [ "$(trec_get "$1" status)" = integrated ] && [ -s "$dst/review-missing" ] \
     && cat "$dst/review-missing" >> "$H/logs/review-missing"
+  # Un examen encore DÛ ne se rejoue pas sans son worktree : il passe à un humain.
+  [ "$(trec_get "$1" status)" = integrated ] && [ -s "$dst/audit-owed" ] \
+    && printf '%s\t-\t-\t%s\n' "$1" "$(sed -n 's/^head=//p' "$dst/audit-owed" | head -1)" >> "$H/logs/review-missing"
   return 0
 }
 
@@ -405,9 +421,9 @@ fi
 # Les capacités du projet (cf. loop.sh) ne sont tenues que par la boucle seule :
 # ici, la clé resterait dans l'environnement du coordinateur, la suite intégrée
 # ignorerait TEST_CMD_FROM, et N piles Docker se disputeraient les mêmes ports.
-if [ -n "${ALLOWED_HOSTS:-}${PAID_API_TASKS:-}${BLOCKERS_SECTION:-}" ] || [ "${DOCKER_MODE:-off}" != off ] \
+if [ -n "${ALLOWED_HOSTS:-}${PAID_API_TASKS:-}" ] || [ "${DOCKER_MODE:-off}" != off ] \
    || [ -n "${TEST_CMD_FROM[*]+x}" ]; then
-  die "project capabilities (ALLOWED_HOSTS, DOCKER_MODE, PAID_API_TASKS, BLOCKERS_SECTION, TEST_CMD_FROM) are not supported by parallel.sh — run the campaign with loop.sh"
+  die "project capabilities (ALLOWED_HOSTS, DOCKER_MODE, PAID_API_TASKS, TEST_CMD_FROM) are not supported by parallel.sh — run the campaign with loop.sh"
 fi
 # Chaque ouvrier la jouerait à SON COMPLETE, sur une campagne réduite à une tâche.
 [ -z "${ACCEPTANCE_CMD:-}" ] || die "ACCEPTANCE_CMD is not supported by parallel.sh: each worker would run it on its one-task campaign — unset it here, then run loop.sh once the parallel run is COMPLETE"
@@ -425,6 +441,12 @@ PARENT_DIR="$(cd .. && pwd)"
 # TODO, on ne le raccourcit pas.
 no_id="$(awk '/^[[:space:]]*-[[:space:]]*\[ \]/ { if (!match($0, /\[[A-Za-z][A-Za-z]?[A-Za-z]?[0-9]+[A-Za-z0-9.-]*\]/)) c++ } END { print c+0 }' "$H/TODO.md")"
 [ "$no_id" -eq 0 ] || die "$no_id unticked task(s) WITHOUT an identifier [Tn] in $H/TODO.md — the coordinator schedules by identifier, every task must carry one"
+
+# Comme loop.sh : une tâche encore déclarée bloquée ne repart pas.
+for id in $(eligible_ids); do
+  blocker="$(blocker_entry "$id")" \
+    && die "$id is still BLOCKED ($H/PROGRESS.md, section \"$BLOCKERS_SECTION\"): $blocker → resolve it, remove the entry, commit, then relaunch" 19
+done
 
 # Le sceau de l'objectif gelé (posé par loop.sh) vaut aussi pour le chef : un
 # fichier gelé modifié ENTRE deux sessions ne doit pas passer parce que c'est
@@ -496,6 +518,8 @@ trap on_signal INT TERM
 
 printf '\n═══ parallel run · %s · %s ═══\n' "$PROJECT_NAME" "$(date '+%Y-%m-%d %H:%M:%S')" >> "$PDIR/parallel.log"
 say "▶ coordinator — at most $N worker(s), branch \"$BRANCH0\", $(todo_done)/$(todo_count) task(s) ticked"
+
+control_init
 
 TODO_DECL="$(tests_declarations < "$H/TODO.md")"
 tests_allowance_for() { [ -n "$1" ] && printf '%s\n' "$TODO_DECL" | awk -v id="$1" '$1 == id {print $2; exit}'; return 0; }
@@ -622,6 +646,40 @@ task_failed() {   # $1 = id, $2 = motif ; le worktree/branche existent encore
   return 0
 }
 
+# ── Blocage déclaré par un ouvrier (code 19) ────────────────────────────────
+# Pas de rejeu : il paierait le même mur. L'entrée monte dans NOTRE PROGRESS.md
+# et le worktree part : le blocage se lève sur la branche d'intégration (SPEC.md
+# corrigé, pré-requis ajouté), et la tâche doit repartir de cette base-là.
+task_blocked() {   # $1 = id
+  local id="$1" wt br base logs
+  wt="$(trec_get "$id" wt)"; br="$(trec_get "$id" branch)"; base="$(trec_get "$id" base)"
+  [ "$(cur_branch)" = "$BRANCH0" ] || die "the branch changed under the coordinator (\"$BRANCH0\" → \"$(cur_branch)\") — another session in this directory?" 12
+  BLOCKER="$(cd "$wt" && blocker_entry "$id")"
+  if ! blocker_entry "$id" >/dev/null; then
+    # Sous le titre, jamais en fin de fichier : les entrées de journal récoltées
+    # ensuite y passeraient pour des blocages.
+    BLOCKER="$BLOCKER" awk -v s="$BLOCKERS_SECTION" '
+      { print }
+      !d && /^#/ { h = $0; sub(/^#+[[:space:]]*/, "", h); sub(/[[:space:]]+$/, "", h)
+                   if (h == s) { print ""; print ENVIRON["BLOCKER"]; d = 1 } }
+      END { if (!d) printf "\n## %s\n\n%s\n\n## Journal\n", s, ENVIRON["BLOCKER"] }' \
+      "$H/PROGRESS.md" > "$H/PROGRESS.md.par" && mv "$H/PROGRESS.md.par" "$H/PROGRESS.md"
+    git add "$H/PROGRESS.md" >/dev/null 2>&1
+    git commit -q -m "$COMMIT_PREFIX: task [$id] BLOCKED — declared by its worker" -- "$H/PROGRESS.md" >/dev/null 2>&1 \
+      || die "cannot commit the blocker of [$id] (hook? git config?) — worktree kept: $wt" 12
+  fi
+  git diff "$base".."$br" -- . ":(exclude)$H" > "$PDIR/blocked-$id.diff" 2>/dev/null
+  keep_worker_logs "$id" "$wt"
+  # Le même rang de rejeu resservira : sans ce renommage, ses journaux seraient sautés.
+  logs="$(trec_get "$id" replays)"; logs="$PDIR/logs/$id-r${logs:-0}"
+  [ -d "$logs" ] && mv "$logs" "$logs-blocked-$(date '+%m%d-%H%M%S')"
+  git worktree remove --force "$wt" >/dev/null 2>&1
+  git branch -D "$br" >/dev/null 2>&1
+  trec_set "$id" status pending; trec_set "$id" pid ""
+  say "✘ [$id] BLOCKED — declared by its worker: $BLOCKER"
+  FATAL_TASK="$id"; FATAL_CODE=19
+}
+
 # ── L'intégration : un merge, la suite complète, un commit — ou rien ────────
 CAMPAIGN_FILES="TODO.md PROGRESS.md status.txt BUGS.md DECISIONS.md"
 LAST_VERIFIED_SHA=""
@@ -693,11 +751,11 @@ integrate_task() {   # $1 = id — 0 intégré, 1 renvoyé en file/échec
       git rm -q --cached -- "$H/$f" >/dev/null 2>&1; rm -f "$H/$f"
     fi
   done
-  # Les fichiers GELÉS ne bougent pas, même par merge.
-  for f in $PROTECTED_FILES; do
+  # Les fichiers GELÉS et les fichiers de contrôle ne bougent pas, même par merge.
+  for f in $PROTECTED_FILES ${CONTROL[@]+"${CONTROL[@]}"}; do
     if ! git diff --cached --quiet HEAD -- "$f" 2>/dev/null; then
       rollback_merge
-      task_failed "$id" "the worker modified a frozen file ($f)"
+      task_failed "$id" "the worker modified a frozen or control file ($f)"
       return 1
     fi
   done
@@ -931,6 +989,7 @@ while :; do
         # n'est pas touché, loop.sh reprendra son propre chantier ouvert.
         say "↻ [$id]: worker stopped (130) — its worktree will be relaunched as is"
         trec_set "$id" status interrupted; trec_set "$id" pid "" ;;
+      19) task_blocked "$id" ;;
       17|18)
         # Marqueurs BLOQUANTS de loop.sh : un examen qui a touché Git, un arrêt
         # non confirmé. Des processus peuvent encore écrire LÀ-BAS : on ne
@@ -957,6 +1016,7 @@ while :; do
       trec_set "$id" status stopped
     done
     [ "${FATAL_CODE:-}" = 22 ] && die "the reviewer is unavailable ([$FATAL_TASK] stopped on code 22) — fix it, then relaunch: the worktree resumes as is" 22
+    [ "${FATAL_CODE:-}" = 19 ] && die "task $FATAL_TASK BLOCKED ($H/PROGRESS.md, section \"$BLOCKERS_SECTION\"): $BLOCKER → nothing of it was integrated (its code, if any: $PDIR/blocked-$FATAL_TASK.diff); resolve it, remove the entry, commit, then relaunch" 19
     die "task [$FATAL_TASK] failed after retries — see $PDIR/parallel.log" 20
   fi
 

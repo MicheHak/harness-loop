@@ -4,6 +4,52 @@ All notable changes to the engine. Versions follow [semver](https://semver.org/)
 `VERSION` is bumped whenever the engine's behaviour changes, so a project that
 installed the harness months ago can tell which engine it runs.
 
+## 2.13.0 — exit 0 that holds: every turn reviewed, controls out of the agent's hands, an honest way out
+
+### Changed
+- **A turn committed on a red suite is now reviewed.** The next review only
+  covered the repair, under the next task's name. It now covers both turns and
+  every task ticked in between. The debt survives any stop
+  (`logs/audit-owed`) and waits for a green suite before it is replayed.
+- **A review abandoned with fixes still open no longer ends in exit 0.** At
+  `AUDIT_MAX_ROUNDS`, or when a session ends with fixes pending, the campaign
+  still moves on, but `COMPLETE` exits 22 until a human settles the line in
+  `logs/review-missing` (5th column `fixes-open`).
+- **The review judges the task really ticked**, not the one assigned.
+- An owed review whose commit left the branch is recorded in
+  `logs/review-missing` instead of being dropped.
+- **A turn can no longer rewrite what controls it (code 2).** An agent could
+  rewrite the test runner to `exit 0`, set `TEST_CMD=true` in `project.sh` for
+  the next session, or delete `logs/review-missing`, and the campaign exited 0.
+  `project.sh`, the scripts named in the test commands and the loop's state in
+  `logs/` are compared after every agent call, review and suite run. State is
+  restored; a modified file blocks every restart (`logs/control.block`) until
+  it is restored or a human accepts it. `parallel.sh` refuses to integrate a
+  branch that touches a control file. Editing `project.sh` while the loop runs
+  now stops it. This is detection, not isolation (`SECURITY.md`).
+- **Impossible tasks**: the agent's instruction said to move on to the next
+  task, which the loop never assigns. It now says to declare the task and stop,
+  and forbids special-casing, hardcoding or detecting the tests' inputs.
+- **Declared blockers are on in new projects** (`BLOCKERS_SECTION="Blocages"`
+  in the generated `project.sh`). Installed projects do not change.
+- `parallel.sh` accepts `BLOCKERS_SECTION`: a blocked worker is neither retried
+  nor integrated, its entry goes to the campaign's `PROGRESS.md`, exit 19.
+
+### Added
+- `CONTROL_FILES` (default `auto`): the test runners a turn may not modify. For
+  a task that must change the runner, start that session with `CONTROL_FILES=""`.
+- `TESTS-ZERO` (`turns.tsv`) / `tests_zero` (`events.jsonl`): a turn touched test
+  files and the count is still 0 (#38).
+- The templates and PORTAGE.md suggest end-to-end checks through `TEST_CMD_FROM`.
+
+### Fixed
+- The generated pytest `COLLECT_CMD` no longer depends on the project's
+  `addopts` (`--verbosity=-1`): with `addopts = "-q"` it counted 0 tests (#38).
+
+Installed projects: `prompt.md` and `project.sh` are not rewritten by an update.
+Copy the new rules, and replace `--collect-only -q` with
+`--collect-only --verbosity=-1`.
+
 ## 2.12.0 — reviews that must happen, a hidden acceptance suite, structured events, exit alerts, metrics and reviewer evals
 
 ### Changed

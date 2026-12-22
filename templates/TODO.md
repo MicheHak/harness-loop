@@ -12,6 +12,10 @@
 > petite** pour tenir en une vingtaine d'appels d'outils. Ce qui ne rentre pas
 > dans ce moule va dans `BUGS.md`, pas ici.
 >
+> Un comportement visible se prouve aussi **comme un utilisateur le vit** (de
+> bout en bout), pas seulement par des tests unitaires : une tâche crée ce test,
+> et `TEST_CMD_FROM` (`project.sh`) joue sa commande à partir d'elle.
+>
 > ⚠ Une tâche ne laisse **jamais la suite rouge** derrière elle : la preuve (le
 > test qui échoue) et le correctif qui la verdit tiennent dans la MÊME tâche.
 > Un tour qui commite une suite rouge est traité comme une régression — le tour

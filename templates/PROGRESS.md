@@ -8,4 +8,14 @@
 > message de commit. Au-delà de 15 entrées détaillées, résumer les plus
 > anciennes en une ligne chacune (le volume compte, pas le nombre de lignes).
 
+## Blocages
+
+<!-- Une tâche qui ne peut pas aboutir se déclare ici, et la boucle s'arrête :
+     - **[ID]** cause — ce qui manque
+     Actif si `BLOCKERS_SECTION` (project.sh) porte ce titre. L'humain retire
+     l'entrée une fois le blocage levé. Le journal reste DESSOUS : une entrée de
+     journal écrite ici passerait pour un blocage. -->
+
+## Journal
+
 <!-- Format : - **[T1]** description — tests : n/n verts — note éventuelle -->

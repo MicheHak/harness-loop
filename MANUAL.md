@@ -237,7 +237,7 @@ et le nombre de tests découverts) et `./harness/loop.sh`.
 
 | Réglage | Pourquoi il est délicat |
 |---|---|
-| `COLLECT_CMD` + `COLLECT_PATTERN` | ils comptent les tests, et le garde-fou anti-triche le plus important est « ce compte ne descend jamais ». Une ligne retenue par le motif doit valoir **exactement un test** : un motif trop large compte les lignes de build (compte gonflé, faux positifs à chaque tour sans rebuild), un motif trop étroit rend 0 et **désactive** le garde-fou. Vérifier le compte à la main ; la boucle prévient s'il tombe à 0. Quand lister proprement exige une compilation d'une minute, un `grep` sur les fichiers de test est un compteur suffisant : ce qu'on veut détecter, c'est une suppression. |
+| `COLLECT_CMD` + `COLLECT_PATTERN` | ils comptent les tests, et le garde-fou anti-triche le plus important est « ce compte ne descend jamais ». Une ligne retenue par le motif doit valoir **exactement un test** : un motif trop large compte les lignes de build (compte gonflé, faux positifs à chaque tour sans rebuild), un motif trop étroit rend 0 et **désactive** le garde-fou. Vérifier le compte à la main ; la boucle prévient s'il vaut 0 au démarrage, puis à **chaque** tour qui touche des fichiers de test sans le faire bouger de 0 (`TESTS-ZERO` dans `turns.tsv`). Quand lister proprement exige une compilation d'une minute, un `grep` sur les fichiers de test est un compteur suffisant : ce qu'on veut détecter, c'est une suppression. |
 | `DISALLOWED` | l'agent tourne en `--dangerously-skip-permissions` : le refus nominal est la **seule** barrière (une allowlist ne fait que pré-approuver, elle n'interdit rien). Cette liste dépend de la **machine** autant que du projet — les serveurs MCP branchés ici ne sont pas ceux d'ailleurs. La revoir avec `claude mcp list` à chaque portage. |
 | `TEST_PATHS_RE` | sert à trois choses : savoir quand recompter les tests, retrancher les chemins de test du signal `SANS-TEST`, et **refuser un sauvetage automatique quand un fichier de test a été supprimé**. Un motif qui ne correspond pas à l'arborescence réelle rend ce dernier garde-fou muet. |
 
@@ -298,6 +298,41 @@ PowerShell.
   retouchée aussi ; un changement voulu sur le même objectif : `rm logs/gel.sha`.
   Le code 2 nomme la restauration exacte (`git checkout <sha d'avant le tour>
   -- <fichier>`), valable que le tour ait commité la réécriture ou non.
+- **Ce qui contrôle l'agent ne bouge pas non plus** (code 2). Un tour pouvait
+  réécrire le script que lance `TEST_CMD` en `exit 0`, poser `TEST_CMD=true` dans
+  `project.sh` pour la session suivante, ou effacer `logs/review-missing` (hors
+  git, donc invisible à l'examinateur) : code 0 sur une suite rouge. Comparés au
+  retour de chaque appel — agent et examinateur — et après chaque suite jouée,
+  avant tout verdict, sauvetage ou commit de la boucle, commités ou non :
+  - `project.sh`, toujours ;
+  - les lanceurs, réglés par `CONTROL_FILES` dans `project.sh`. `auto` (défaut) :
+    les scripts suivis par git que citent `TEST_CMD`, `COLLECT_CMD`,
+    `ACCEPTANCE_CMD` et `TEST_CMD_FROM`, **hors `TEST_PATHS_RE`** — rien n'y
+    distingue un lanceur d'un test que la tâche doit écrire ; le préflight nomme
+    ceux qu'il laisse de côté. Une liste d'espaces remplace ce calcul ; vide, seul
+    `project.sh` est gardé. Un script d'`ACCEPTANCE_CMD` n'est jamais nommé dans
+    les journaux ;
+  - l'état de la boucle : `logs/gel.sha`, `tests.count`, `audit-owed`,
+    `review-missing`. Lui est **rendu** tel qu'il était avant l'arrêt.
+
+  La référence est celle du **début de session** : un humain règle `project.sh`
+  entre deux sessions, pas pendant — l'éditer sous une boucle qui tourne l'arrête.
+  Un fichier modifié laisse `logs/control.block`, et toute relance ou `--rescue` est
+  refusée (code 2) tant qu'il n'est pas rendu (`git checkout <sha> -- <fichier>`,
+  donné par le `❌`) ; le marqueur se lève alors seul. Changement voulu :
+  `rm harness/logs/control.block`. Un tour interrompu par un signal ou `--stop-now`
+  est comparé aussi. Une tâche qui DOIT toucher au lanceur se joue avec
+  `CONTROL_FILES="" MAX_TURNS=1 ./harness/loop.sh` : c'est un geste humain, au lancement.
+  Si le tour avait déjà commité, son examen est dû (`logs/audit-owed`).
+
+  Ce que ça n'arrête pas : c'est une détection, pas un bac à sable. Même
+  utilisateur, donc un processus laissé en arrière-plan, un `SIGKILL` ou une
+  coupure en plein tour, `.git`, les fichiers du moteur eux-mêmes (signalés dans
+  une copie, pas bloqués) ou le marqueur effacé passent. L'indirection aussi : ce
+  qu'un script source ou appelle, `package.json`, un `Makefile`, un manifeste de
+  build, un chemin relatif à un `cd` dans `TEST_CMD` — à lister dans
+  `CONTROL_FILES`. Les consignes à chaud (`logs/MAX_*`) restent libres, un humain
+  les écrit en direct.
 - **La branche ne change pas sous la boucle** (code 12) : celle du démarrage est
   comparée en tête de chaque tour et au retour de l'agent, avant toute
   vérification ou commit. Un seul `HEAD` par répertoire : une autre session qui
@@ -322,10 +357,13 @@ PowerShell.
     compte réduit, sans un mot — la même sortie pour une triche que pour une
     suppression voulue. Une baisse au démarrage arrête désormais en code 3, et
     s'accepte **explicitement** : `echo <nouveau compte> > harness/logs/tests.count`.
-  - **L'examen n'est pas perdu.** Un arrêt en code 3 sur un tour déjà commité
-    laisse `logs/audit-owed` ; la relance rejoue cet examen **avant** le premier
-    tour, et ses retouches éventuelles font de ce tour un tour de correction —
-    même sur une campagne déjà COMPLETE, qui repasse alors `IN_PROGRESS`.
+  - **L'examen n'est pas perdu.** Tout arrêt sur un tour déjà commité mais pas
+    encore examiné (codes 3, 6, 10, 11, signal…) laisse `logs/audit-owed` ; la
+    relance rejoue cet examen **avant** le premier tour, et ses retouches
+    éventuelles font de ce tour un tour de correction — même sur une campagne
+    déjà COMPLETE, qui repasse alors `IN_PROGRESS`. Suite encore rouge, arbre
+    sale ou tâche encore ouverte : l'examen attend, et celui du prochain tour
+    vert couvre le tout.
 - **…y compris à la reprise d'une session.** Un chantier ouvert (tour coupé)
   qui touche un fichier gelé, retire une case de `TODO.md` ou supprime un test
   n'est **jamais** sauvé par la boucle : elle refuse de démarrer, avec le code
@@ -500,8 +538,9 @@ fois · 10 plafond de coût · 11 suite rouge deux tours · 12 branche changée 
 la boucle · 13 plafond de jetons ou mesure demandée indisponible · 14 durée de
 session atteinte · 19 tâche déclarée bloquée (`BLOCKERS_SECTION`) · 21 clé
 d'API écrite dans le dépôt (`PAID_API_TASKS`) · 22 examens manquants
-(`REVIEW_UNAVAILABLE_MAX` indisponibles d'affilée, ou COMPLETE avec
-`logs/review-missing` non vide) · 23 COMPLETE vérifié mais suite d'acceptation
+(`REVIEW_UNAVAILABLE_MAX` indisponibles d'affilée, ou COMPLETE avec un examen
+jamais fait ou laissé avec des retouches — `logs/review-missing` non vide — ou
+encore dû) · 23 COMPLETE vérifié mais suite d'acceptation
 cachée rouge (`ACCEPTANCE_CMD`) · 130 signal reçu. Les codes 2, 3 et 4 valent aussi au **démarrage**,
 sur un chantier ouvert qui les concerne (le 2 aussi sur un objectif réécrit
 *entre* deux sessions). Un arrêt en code 7 ne tombe qu'**après** le sauvetage
@@ -626,6 +665,9 @@ passagère ne doit pas tuer une campagne de nuit. Mais elle ne disparaît plus :
 trois campagnes ont fini en code 0 sans un seul examen, avec « code 1 » pour
 toute explication (#28). Chaque examen indisponible ajoute une ligne à
 `logs/review-missing` (tâche, tour, session, commit), d'une session à l'autre.
+Un examen **abandonné** — plafond `AUDIT_MAX_ROUNDS`, ou session finie avec des
+retouches en attente — y ajoute aussi la sienne, marquée `fixes-open` : le
+rapport est dans `BUGS.md`, la campagne avance, mais elle ne finit pas en 0.
 Deux arrêts en code 22, au motif distinct :
 
 - `REVIEW_UNAVAILABLE_MAX` examens indisponibles d'affilée : l'examinateur est
@@ -634,11 +676,18 @@ Deux arrêts en code 22, au motif distinct :
   `BUGS.md` : réparer l'examinateur (la cause est dans le dernier
   `audit-*.log`), puis relancer ;
 - **COMPLETE avec `logs/review-missing` non vide** (`AUDIT=1`) : la suite est
-  vérifiée verte, mais des tours n'ont jamais été relus. Le message nomme les
-  tâches. Les relire à la main, puis supprimer le fichier : comme un blocage
+  vérifiée verte, mais des tours n'ont jamais été relus (« never happened »), ou
+  gardent des retouches demandées (« left fixes open »). Le message distingue les
+  deux et nomme les tâches. Les trancher à la main, puis supprimer le fichier : comme un blocage
   déclaré (`BLOCKERS_SECTION`), aucune relance ne sort en 0 avant. Une relance
   sur une campagne déjà COMPLETE ne lance aucun agent : elle revérifie, puis
   refuse ou conclut.
+
+**Ce que l'examen juge.** Un tour commité sur une suite **rouge** n'est pas
+examiné tout de suite : son dossier reste ouvert, et l'examen du tour qui répare
+couvre les deux, avec la ligne de chaque tâche cochée entre-temps. De même, un
+agent qui coche une autre tâche que celle assignée est jugé sur la tâche
+**réellement cochée**, et `loop.log` le dit.
 
 Le code 0 veut donc dire : tout est fait, vérifié, **et** examiné quand
 l'examen est actif. `AUDIT=0` coupe les deux gardes avec l'examen.
@@ -670,7 +719,8 @@ lancement plutôt que dans `project.sh`.
 Par défaut, l'agent n'a pas de réseau au-delà de ce que laisse `DISALLOWED`, pas
 de Docker, et aucune commande qui facture (`templates/prompt.md` le dit). Un
 projet peut lui en accorder davantage dans `project.sh`. Chaque réglage est
-**coupé par défaut** : un projet qui n'en déclare aucun reçoit la consigne
+**coupé par défaut** (sauf `BLOCKERS_SECTION`, que le `project.sh` généré par
+`init.sh` active) : un projet qui n'en déclare aucun reçoit la consigne
 d'avant, octet pour octet. Dès qu'un réglage est actif, la boucle injecte à
 chaque tour, juste après `prompt.md`, une section « Capacités de ce projet »
 tirée des réglages — `prompt.md` est un fichier de campagne, on ne le retouche
@@ -685,7 +735,7 @@ pas pour ça.
 | `PAID_API_TASKS` | vide (coupé) | Identifiants des tâches (`T10 T11`) qui reçoivent `ANTHROPIC_API_KEY`, sous le nom `HARNESS_ANTHROPIC_API_KEY`. Hors d'elles, ni l'agent, ni l'examinateur, ni la suite de tests ne voient la clé. |
 | `PAID_API_SCRIPTS` | vide | Les seules commandes qui peuvent facturer pendant ces tâches ; la consigne les nomme. |
 | `PAID_API_MAX_TOKENS` | `0` (aucun) | Plafond cumulé de tokens facturés sur la campagne, mesuré par la fonction `project_paid_api_tokens` de `project.sh` (obligatoire avec un plafond). Atteint ⇒ code 13. |
-| `BLOCKERS_SECTION` | vide (coupé) | Titre de `PROGRESS.md` sous lequel l'agent déclare sa tâche bloquée. La boucle s'arrête (code 19). |
+| `BLOCKERS_SECTION` | `Blocages` dans le `project.sh` généré ; vide (coupé) s'il n'y figure pas | Titre de `PROGRESS.md` sous lequel l'agent déclare sa tâche bloquée. La boucle s'arrête (code 19). |
 | `TEST_CMD_FROM` | `()` | Tableau Bash de `'ID=commande'` : la commande s'ajoute à `TEST_CMD` (par `&&`) à partir du tour de la tâche `ID`. |
 
 ### Ce que la boucle tient elle-même
@@ -819,9 +869,9 @@ commandes n'ont **aucun** réseau, proxy local compris. Le seul interrupteur,
 ouvre tous les hôtes d'un coup, et que son shell honore alors le proxy dépend
 de l'environnement que Codex lui transmet (`shell_environment_policy`) — non
 vérifié. Docker sous ce bac à sable n'est pas documenté. Codex en **examinateur** n'est pas concerné : en lecture seule, il ne
-reçoit jamais la clé. `parallel.sh` refuse tous ces réglages : la clé resterait
-dans l'environnement du coordinateur, la suite intégrée ignorerait
-`TEST_CMD_FROM`, et N piles Docker se disputeraient les mêmes ports.
+reçoit jamais la clé. `parallel.sh` refuse tous ces réglages sauf
+`BLOCKERS_SECTION` : la clé resterait dans l'environnement du coordinateur, la
+suite intégrée ignorerait `TEST_CMD_FROM`, et N piles Docker se disputeraient les mêmes ports.
 
 ## Le chantier parallèle — plusieurs tâches de front (`parallel.sh`)
 
@@ -859,6 +909,11 @@ ouvrier 2 : worktree ../projet-par-t4, branche par/t4, loop.sh NORMAL ─┤─�
   la base à jour, le diff du premier essai en indice
   (`harness/logs/replay.diff`). Un rejeu (`PAR_REPLAY_MAX=1`) ; ensuite code
   20, chantier conservé pour inspection.
+- **Blocage déclaré** (code 19) : un ouvrier bloqué n'est pas rejoué et rien de
+  lui n'est intégré. Le chef copie son entrée dans le `PROGRESS.md` de la
+  campagne, laisse les autres ouvriers finir leur tour et s'arrête. On lève le
+  blocage sur la branche d'intégration, on retire l'entrée, on commite, on
+  relance : la tâche repart de la base à jour, les autres de leur worktree.
 - **Arrêt et reprise** : `--stop` (ou Ctrl-C) laisse chaque ouvrier finir son
   tour, n'intègre rien de plus, sort en 130 ; l'état (un fichier par tâche
   dans `logs/parallel/tasks/`) fait tout reprendre au prochain lancement — un
@@ -875,6 +930,10 @@ ouvrier 2 : worktree ../projet-par-t4, branche par/t4, loop.sh NORMAL ─┤─�
   ses lignes rejoignent `turns.tsv`, `audit.tsv` et `events.jsonl` du chef : le monitor voit
   les tours, le coût, les jetons et les examens de la campagne. La fin du chef
   affiche le total (`ℹ campaign total: …`).
+- **Fichiers de contrôle** (cf. `CONTROL_FILES`) : l'ouvrier qui les modifie sort
+  en code 2 et sa tâche est refaite, puis échoue (code 20) ; le chef refuse aussi
+  d'intégrer une branche qui les touche. Il ne compare pas son propre dossier
+  après la suite d'intégration.
 - **Examens manquants** (code 22) : un ouvrier dont l'examinateur tombe
   (`REVIEW_UNAVAILABLE_MAX`) arrête le chef, son worktree repart tel quel à la
   relance ; un ouvrier COMPLETE dont un tour n'a pas été examiné s'intègre, ses
@@ -1089,7 +1148,9 @@ prix. Un écart sur trois tâches ne prouve rien.
 | `monitor-server.py`, `monitor-server-test.py` | serveur HTTP local à port libre et son test | personne |
 | `regression-tests.sh` | cas d'exploitation exécutés par `selftest.sh` | personne |
 | `logs/review-integrity.block`, `logs/stop-unconfirmed` | marqueurs BLOQUANTS (codes 17 et 18) : à lever à la main après inspection, ou par `--confirm-stopped` | la boucle |
-| `logs/review-missing` | une ligne par examen indisponible (tâche, tour, session, commit) ; non vide, COMPLETE sort en code 22 — à supprimer après relecture humaine | la boucle |
+| `logs/control.block` | un tour a modifié un fichier de contrôle (code 2) : l'empreinte d'avant ; levé seul une fois le fichier rendu, à supprimer pour accepter le changement | la boucle |
+| `logs/audit-owed` | l'examen encore dû d'un tour commité ; rejoué par la boucle, rien à faire à la main | la boucle |
+| `logs/review-missing` | une ligne par examen indisponible, ou abandonné avec des retouches (tâche, tour, session, commit, puis `fixes-open` dans le second cas) ; non vide, COMPLETE sort en code 22 — à supprimer après relecture humaine | la boucle |
 | `SPEC.md` | l'objectif GELÉ | personne (empreinte vérifiée) |
 | `TODO.md` | les tâches, ordonnées | l'agent (coche, ajoute — ne supprime jamais) |
 | `PROGRESS.md`, `DECISIONS.md`, `BUGS.md` | journal, décisions, défauts + restes humains | l'agent |
@@ -1105,7 +1166,7 @@ prix. Un écart sur trois tâches ne prouve rien.
 
 ### Le journal structuré — `logs/events.jsonl`
 
-`turns.tsv` reste le format du monitor (et de `parallel.sh`) : neuf formes de
+`turns.tsv` reste le format du monitor (et de `parallel.sh`) : dix formes de
 ligne, des paires `clé=valeur` dans du texte libre. `events.jsonl` dit la même
 chose pour tout autre outil : un objet JSON par ligne, qui s'accumule d'une
 session à l'autre, écrit en bash sans python. Une écriture ratée ne fait jamais
@@ -1130,6 +1191,7 @@ publié).
 | `review` | chaque examen conclu (un ou deux appels) | `round`, `max_rounds`, `fixes`, `verdict` (`clean`, `fixes`, `unavailable`), `reviewers`, `cost_usd`, `duration_s` ; ses jetons sont ceux de ses `review_call` |
 | `quota` | attente de quota | `wait_s`, `waits`, `max_waits` |
 | `tests_drop` | baisse de tests déclarée (`[tests:-N]`) | `tests_before`, `tests_after` |
+| `tests_zero` | tour qui touche des fichiers de test alors que le compte reste 0 | `pattern` |
 | `no_test` | tour commité sans nouveau test | `tests`, `commit` |
 | `stop` | `--stop` avant vérification | `rc` (130), `reason`, `sha` |
 | `session_end` | toute sortie de session, préflight raté compris | `exit_code`, `phase`, `reason`, `cost_usd`, `tokens`, `unpriced_calls`, `unmeasured_calls`, `reviews`, `reviews_unavailable` |
