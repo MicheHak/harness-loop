@@ -198,6 +198,13 @@ Claude Code dans `.claude/commands/` — un dossier que la plupart des dépôts
 n'ont pas, et sans lequel aucune des neuf commandes n'existe. Il n'écrase rien
 sans `--force`.
 
+Une application Android (un `src/main/AndroidManifest.xml` dans un module) est un
+projet `gradle` auquel sont proposées ses propres tâches, `testDebugUnitTest` et
+`assembleDebug`. ⚠ `testDebugUnitTest` ne joue pas les tests des modules JVM purs
+du même dépôt : leur ajouter `:<module>:test --rerun`. Pour Gradle et Go, la
+commande proposée force le rejeu des tests (`cleanTest`, `--rerun`, `-count=1`) :
+sans cela, un résultat en cache rend un vert où rien n'a été exécuté.
+
 Il cherche aussi, **dans les sous-dossiers et à toute profondeur**, les
 signatures d'autres piles (`apps/api/package.json`, `apps/mobile/pubspec.yaml`…)
 et écrit son avertissement dans le `project.sh` généré **et** dans sa sortie

@@ -18,6 +18,7 @@
 #   ./harness/init.sh --commands-only
 #   known stacks: dotnet node python go rust maven gradle make
 #                 flutter dart php other
+#   (an Android app is a gradle project: its own tasks are proposed)
 #
 # `--commands-only` regenerates `.claude/commands/` from the templates — the
 # missing ones AND the ones that already exist — without touching a single
@@ -395,8 +396,20 @@ detect_stack() {
 }
 [ -n "$STACK" ] || STACK="$(detect_stack)"
 
+# Une application Android est un projet gradle dont un module porte un manifeste.
+# Une VARIANTE de gradle et non une pile : ses modules restent ainsi des racines
+# sœurs, et l'`android/app` d'une application Flutter reste écarté comme gradle.
+# `-co` : suivis ET pas encore suivis, sans les copies ignorées de build/.
+is_android() {   # $1 = dossier du projet gradle
+  git ls-files -co --exclude-standard -- "$1/*src/main/AndroidManifest.xml" 2>/dev/null | grep >/dev/null .
+}
+
 # ── Réglages par pile ──
-# TEST_CMD    : code 0 = tout vert. C'est ce qui vérifie CHAQUE tour.
+# TEST_CMD    : code 0 = tout vert. C'est ce qui vérifie CHAQUE tour. Elle doit
+#               REJOUER les tests : Gradle (`UP-TO-DATE`) et Go (`(cached)`)
+#               rendent 0 sans rien exécuter quand rien n'a changé depuis le
+#               passage de l'agent — un vert « vérifié par la boucle » sans un
+#               seul test joué (mesuré : 9 tours sur 9). Ne pas « simplifier ».
 # COLLECT_CMD : LISTE les tests sans les jouer ; une ligne retenue = un test.
 #               C'est le garde-fou anti-triche (« le compte ne baisse jamais »).
 #               Quand lister proprement exige un build d'une minute, un grep sur
@@ -412,7 +425,7 @@ detect_stack() {
 # Fonction et non `case` en ligne : la détection polyglotte ci-dessous a besoin
 # des mêmes valeurs pour une SECONDE pile, sans écraser celles de la première
 # (elle l'appelle dans un sous-shell).
-stack_defaults() {   # $1 = pile
+stack_defaults() {   # $1 = pile, $2 = son dossier (défaut : la racine)
   NEED_FILL=0
   case "$1" in
   dotnet)
@@ -440,7 +453,7 @@ stack_defaults() {   # $1 = pile
     T_TESTPATHS='(^|/)tests?/|(^|/)test_[^/]*\.py$|_test\.py$'
     T_CODEPATHS='\.py$' ;;
   go)
-    T_TEST='go test ./...'
+    T_TEST='go test -count=1 ./...'
     T_BUILD='go build ./...'
     T_COLLECT="git grep -hoE '^func (Test|Benchmark|Example)[A-Za-z0-9_]*' -- '*_test.go'"
     T_PATTERN='^func '
@@ -456,14 +469,20 @@ stack_defaults() {   # $1 = pile
   maven)
     T_TEST='mvn -q test'
     T_BUILD='mvn -q -DskipTests compile'
-    T_COLLECT="git grep -ho '@Test' -- 'src/test/*.java'"
+    T_COLLECT="git grep -ho '@Test' -- '*src/test/*.java'"
     T_PATTERN='@Test'
     T_TESTPATHS='(^|/)src/test/'
     T_CODEPATHS='\.(java|kt)$' ;;
   gradle)
-    T_TEST='./gradlew test'
+    # `cleanTest` et non `--rerun` : cette option n'existe que depuis Gradle 7.6.
+    T_TEST='./gradlew cleanTest test --no-build-cache'
     T_BUILD='./gradlew assemble'
-    T_COLLECT="git grep -ho '@Test' -- 'src/test/*.java' 'src/test/*.kt'"
+    # `cleanTest` ne nettoie pas la tâche d'Android, d'où `--rerun` ici.
+    if is_android "${2:-.}"; then
+      T_TEST='./gradlew testDebugUnitTest --rerun'
+      T_BUILD='./gradlew assembleDebug'
+    fi
+    T_COLLECT="git grep -ho '@Test' -- '*src/test/*.java' '*src/test/*.kt'"
     T_PATTERN='@Test'
     T_TESTPATHS='(^|/)src/test/'
     T_CODEPATHS='\.(java|kt)$' ;;
@@ -606,7 +625,7 @@ S2="$(printf '%s' "$SECOND" | head -1 | cut -d' ' -f2)"
 # `<collect 2>` doit chercher DANS le sous-dossier — d'où le `cd` en sous-shell,
 # qui ne déplace pas le shell de la boucle (et `git grep` lancé d'un
 # sous-dossier limite d'office sa recherche à ce sous-arbre).
-sec_test()    { stack_defaults "$2"; printf '( cd %s && %s )' "$1" "$T_TEST"; }
+sec_test()    { stack_defaults "$2" "$1"; printf '( cd %s && %s )' "$1" "$T_TEST"; }
 sec_collect() { stack_defaults "$2"
                 [ -n "$T_COLLECT" ] || return 0
                 printf '( cd %s && %s )' "$1" "$T_COLLECT"; }
@@ -823,6 +842,9 @@ STOP_APP="\${STOP_APP:-true}"
 # Le shell qui l'exécute ATTESTE sa fin par un trap EXIT : n'y remplacez pas
 # ce trap pour finir par \`exit\` ni employer \`exec\` : la fin ne serait plus
 # attestée, et la suite lue rouge.
+# Elle doit REJOUER les tests à chaque appel : un outil qui répond « à jour »
+# depuis son cache rend 0 sans rien exécuter. Les options qui l'y forcent
+# (\`-count=1\`, \`cleanTest … --no-build-cache\`, \`--rerun\`) ne sont pas du bruit.
 TEST_CMD="\${TEST_CMD:-${T_TEST:+\$STOP_APP; $T_TEST}}"
 
 # Suite d'acceptation CACHÉE, jouée par la boucle au seul COMPLETE, une fois
