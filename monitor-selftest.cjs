@@ -89,6 +89,8 @@ chk('runtime : format clé=valeur', RT.state === 'running' && RT.provider === 'c
 chk('runtime : heartbeat frais = actif', T.runtimeHealth(RT, '995', true, 1000, 20).active === true, T.runtimeHealth(RT, '995', true, 1000, 20));
 chk('runtime : verrou orphelin = interrompu', T.runtimeHealth(RT, '900', true, 1000, 20).interrupted === true, T.runtimeHealth(RT, '900', true, 1000, 20));
 chk('runtime : état terminal gagne sur le verrou', T.runtimeHealth({state:'failed'}, '999', true, 1000, 20).active === false, null);
+chk('runtime : une limite atteinte est terminale', T.runtimeHealth({state:'limit'}, '999', true, 1000, 20).active === false, null);
+chk('runtime : une limite n\'est pas rendue comme un échec', /R\.state === 'limit'\)\{ cls='stall'/.test(html), null);
 chk('runtime : ancien moteur garde le repli verrou', T.runtimeHealth({}, '', true, 1000, 20).active === true, null);
 chk('header : badge et logos présents', /id="provider-pill"/.test(html)
     && /assets\/claude\.svg/.test(html) && /assets\/chatgpt\.svg/.test(html), null);
@@ -158,6 +160,8 @@ const AUD2 = T.auditsByTask(T.parseTurns([
   '2026-08-02 10:00:00\tT1\tAUDIT\ttask=B08 examen=1/3 retouches=4 verdict=retouches',
   '2026-08-03 09:00:00\tT1\tAUDIT\ttask=B08 examen=1/3 retouches=1 verdict=retouches',
 ].join('\n')));
+const AUDG = T.auditsByTask(T.parseTurns('2026-08-02 10:00:00\tT1\tAUDIT\ttask=B08+B09 examen=1/3 retouches=0 verdict=clean'));
+chk('examen groupé : compté pour chaque tâche', AUDG.B08 && AUDG.B09 && AUDG.B09.verdict === 'clean' && !AUDG['B08+B09'], AUDG);
 chk('examen : une reprise de session écrase, elle ne cumule pas',
     AUD2.B08.rounds === 1 && AUD2.B08.hist.join('→') === '1', AUD2.B08);
 // …et la grille le porte dans l'INTENSITÉ du vert : un ticket repris n'est pas

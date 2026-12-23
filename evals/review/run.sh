@@ -72,6 +72,7 @@ DISALLOWED="WebFetch WebSearch"
 STOP_APP=true
 EOF
   printf 'Frozen objective: every task of TODO.md done, test suite green.\n' > harness/SPEC.md
+  sed -n 's/^rule: */- /p' "$patch" >> harness/SPEC.md
   printf '# TODO\n\n- [ ] **[T1]** %s\n' "$task" > harness/TODO.md
   printf '# Progress\n' > harness/PROGRESS.md
   printf '# Decisions\n' > harness/DECISIONS.md

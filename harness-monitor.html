@@ -1072,15 +1072,16 @@ function auditsByTask(notes){
     if (n.tag !== 'AUDIT') continue;
     const kv = {};
     for (const m of (n.note || '').matchAll(/(\w+)=([^\s]+)/g)) kv[m[1]] = m[2];
-    const id = kv.task && kv.task !== '?' ? kv.task : '';
-    if (!id) continue;
     const round = +(kv.examen || '').split('/')[0] || 1;
-    const e = (round === 1 || !by[id]) ? (by[id] = {rounds: 0, hist: [], verdict: '', turns: []}) : by[id];
-    e.rounds = round;
-    if (round === 1) { e.hist = []; e.turns = []; }
-    e.hist.push(+kv.retouches || 0);
-    e.turns.push(n.turn);
-    e.verdict = kv.verdict || '';
+    // « T1+T2 » : un examen groupé compte pour chacune de ses tâches.
+    for (const id of (kv.task && kv.task !== '?' ? kv.task : '').split('+').filter(Boolean)){
+      const e = (round === 1 || !by[id]) ? (by[id] = {rounds: 0, hist: [], verdict: '', turns: []}) : by[id];
+      e.rounds = round;
+      if (round === 1) { e.hist = []; e.turns = []; }
+      e.hist.push(+kv.retouches || 0);
+      e.turns.push(n.turn);
+      e.verdict = kv.verdict || '';
+    }
   }
   return by;
 }
@@ -1269,7 +1270,7 @@ function parseRuntime(raw){
    jamais écrit, on conserve explicitement le comportement historique. */
 function runtimeHealth(runtime, heartbeatRaw, locked, nowSec, staleSec){
   const known = !!(runtime && runtime.state);
-  const terminal = known && /^(completed|failed|stopped)$/.test(runtime.state);
+  const terminal = known && /^(completed|failed|stopped|limit)$/.test(runtime.state);
   const heartbeat = +(String(heartbeatRaw || '').trim()) || 0;
   const fresh = heartbeat > 0 && nowSec - heartbeat <= staleSec;
   if (terminal) return {active:false, interrupted:false, legacy:false, state:runtime.state};
@@ -1558,7 +1559,7 @@ function render(){
   const SIG   = loopSignals(LL.rows);
   const done  = S.status.trim().toUpperCase().startsWith('COMPLETE');
   const R     = parseRuntime(S.runtimeRaw);
-  if (S.pausing && !/^(completed|failed|stopped)$/.test(R.state || '')) R.state = 'pausing';
+  if (S.pausing && !/^(completed|failed|stopped|limit)$/.test(R.state || '')) R.state = 'pausing';
   const HEALTH= runtimeHealth(R, S.heartbeatRaw, S.locked, Math.floor(Date.now()/1000), CONFIG.heartbeatStaleSec);
   // status.txt est une revendication de l'agent. Avec un moteur récent, seul
   // l'état terminal `completed` prouve que la boucle l'a certifiée.
@@ -1595,6 +1596,7 @@ function render(){
   if (!S.ok){ cls=''; label='offline'; }
   else if (HEALTH.interrupted){ cls='bad'; label='interrupted'; }
   else if (R.state === 'failed'){ cls='bad'; label='failed'; }
+  else if (R.state === 'limit'){ cls='stall'; label='limit reached'; }
   else if (certifiedDone){ cls='done'; label='done'; }
   else if (R.state === 'pausing'){ cls='stall'; label='pause requested · checking before stop'; }
   else if (S.locked === false && !HEALTH.active){ cls=''; label='stopped'; }
@@ -1717,6 +1719,8 @@ function render(){
   const lastKo = [...LL.rows].reverse().find(r => r.kind === 'ko');
   const lastOk = [...LL.rows].reverse().find(r => /^✔ COMPLETE verified by the harness/.test(r.msg));
   if (S.locked === false && lastOk) B.push(['ok', `Campaign finished: ${esc(lastOk.msg)}`]);
+  // Plafond de tours, de coût, de jetons ou de durée : rien n'est cassé, une relance continue (#37).
+  else if (R.state === 'limit') B.push(['warn', `Session limit reached (code ${esc(R.exit_code || '?')}): ${esc(R.reason || '')} — nothing is broken, a restart continues.`]);
   else if (S.locked === false && lastKo) B.push(['err', `Loop stopped: ${esc(lastKo.msg)}`]);
   else if (S.locked === false && !certifiedDone && S.turnsRaw)
     B.push(['warn', 'No <code>.lock</code>: no loop is running any more. The campaign is stopped — read the exit code in the terminal.']);
@@ -1867,6 +1871,8 @@ function render(){
   const bugs = parseBugs(S.bugs);
   const noTest = notes.filter(n => n.tag === 'SANS-TEST').slice(-12).reverse();
   const flaky  = notes.filter(n => n.tag === 'FLAKE').slice(-8).reverse();
+  const SIGNALS = {'UNSTABLE': 'unstable test', 'TESTS-GONE': 'test gone', 'TICKED-ONLY': 'ticked, no change'};
+  const signals = notes.filter(n => SIGNALS[n.tag]).slice(-12).reverse();
   // Les examens qui ont TROUVÉ quelque chose : un verdict CLEAN n'appelle
   // personne, une retouche dit où le travail a dû être repris.
   const audits = notes.filter(n => n.tag === 'AUDIT' && /retouches=[1-9]/.test(n.note || ''))
@@ -1874,6 +1880,8 @@ function render(){
   const rev = [];
   for (const n of audits)
     rev.push(`<div class="ev rl"><span class="g">⚖</span><span class="d">${esc(n.note.slice(0,180))}</span><span class="r">T${n.turn} review</span></div>`);
+  for (const n of signals)
+    rev.push(`<div class="ev rl"><span class="g">!</span><span class="d">${esc(n.note.slice(0,180))}</span><span class="r">T${n.turn} ${SIGNALS[n.tag]}</span></div>`);
   for (const n of noTest)
     rev.push(`<div class="ev"><span class="g">✎</span><span class="d"><b>${esc(n.sha||'commit')}</b> ${esc(n.note.slice(0,150))}</span><span class="r">T${n.turn}</span></div>`);
   for (const n of flaky)
@@ -2020,7 +2028,7 @@ function render(){
      supervision, jamais d'une supposition. Se referme au clic ou à Échap, et
      ne revient que sur un NOUVEL arrêt (la clé change avec le nombre de tours
      joués et de lignes de supervision). */
-  const stopped = !HEALTH.active && (S.locked === false || HEALTH.interrupted || /^(completed|failed|stopped)$/.test(R.state || ''))
+  const stopped = !HEALTH.active && (S.locked === false || HEALTH.interrupted || /^(completed|failed|stopped|limit)$/.test(R.state || ''))
                && (turns.length > 0 || finished || !!R.state);
   const veilKey = stopped ? turns.length + '·' + LL.rows.length : null;
   if (stopped && S.veilDismissed !== veilKey){
@@ -2029,11 +2037,11 @@ function render(){
     if (SIG.spent != null) bits.push(`${SIG.spent} $ this session`);
     if (SIG.auditDown) bits.push(`${SIG.auditDown} turn(s) NOT reviewed`);
     $('veil-card').className = 'veil-card' + (certifiedDone && !SIG.auditDown ? '' : (lastKo || SIG.auditDown ? ' warn' : ''));
-    $('veil-title').textContent = certifiedDone ? 'DONE' : HEALTH.interrupted ? 'RUN INTERRUPTED' : R.state === 'failed' ? 'FAILED' : 'SESSION ENDED';
+    $('veil-title').textContent = certifiedDone ? 'DONE' : HEALTH.interrupted ? 'RUN INTERRUPTED' : R.state === 'failed' ? 'FAILED' : R.state === 'limit' ? 'LIMIT REACHED' : 'SESSION ENDED';
     $('veil-sub').textContent =
       (certifiedDone ? 'Campaign finished, claim verified by the loop. '
             : HEALTH.interrupted ? 'The heartbeat disappeared while the lock stayed in place. '
-            : R.state === 'failed' && R.reason ? R.reason + '. '
+            : (R.state === 'failed' || R.state === 'limit') && R.reason ? R.reason + '. '
             : lastKo ? lastKo.msg + '. '
                      : 'The loop has handed back control. ') + bits.join(' · ');
     $('veil').hidden = false;

@@ -20,8 +20,10 @@ What the harness does:
 - stops on cost, token and duration caps.
 
 - stops (exit 2), before verifying or committing, when a turn, a review or the
-  test suite modified `project.sh`, a test runner script (`CONTROL_FILES`) or the
-  loop's own state under `logs/` (seal, test count, owed and missing reviews); a
+  test suite modified `project.sh`, the prompt (`prompt.md`, the harness
+  `CLAUDE.md`), a test runner script (`CONTROL_FILES`) or the
+  loop's own state under `logs/` (seal, test count and names, owed and missing reviews,
+  unstable tests); a
   restart is refused until the file is restored or a human accepts it.
 
 That last check compares contents around each call. It is tamper **detection**, not

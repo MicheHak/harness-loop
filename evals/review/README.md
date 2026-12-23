@@ -82,8 +82,8 @@ output) and `logs/` (the prompt the reviewer got, its stream, its report
 `audit-*.rapport.md`). A flagged defect is not necessarily caught for the right
 reason: read the report against the case's note.
 
-Ten cases make a coarse measure: with 6 defects and 4 clean cases, one case
-moves recall by 17 points and the false-alarm rate by 25. Compare runs on the
+Twelve cases make a coarse measure: with 7 defects and 5 clean cases, one case
+moves recall by 14 points and the false-alarm rate by 20. Compare runs on the
 same cases, repeat a run before trusting a difference, and add cases.
 
 ## Add a case
@@ -104,7 +104,8 @@ diff --git a/src/batching.py b/src/batching.py
 ```
 
 - `label:` is `clean` or `defect`; `task:` is the task line, on one line, as it
-  would stand in `TODO.md`. `git apply` skips the header; no header line may
+  would stand in `TODO.md`; an optional `rule:` line is added to the frozen
+  objective (`SPEC.md`), which the reviewer reads. `git apply` skips the header; no header line may
   start with `diff --git`, `--- `, `+++ ` or `@@`.
 - Make the change in a copy of `base/`, then `git add -A && git diff --cached`.
 - The suite must be green after the change (the loop only reviews green turns;

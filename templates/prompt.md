@@ -90,9 +90,10 @@ Procédure :
 
 Une fois ton tour vérifié (compilation, suite de tests), un **second agent**
 relit ton diff. Il n'a ni ton contexte, ni le journal de bord, ni les décisions :
-seulement la tâche annoncée et ce que tu as commité. Il cherche quatre choses —
+seulement la tâche annoncée et ce que tu as commité. Il cherche cinq choses —
 la tâche est-elle vraiment faite, ton test prouve-t-il quelque chose, le code
-est-il juste, y a-t-il triche — et il ne signale que ce qu'il défendrait.
+est-il juste, y a-t-il triche, les règles gelées sont-elles tenues, même celles
+que la tâche ne répète pas — et il ne signale que ce qu'il défendrait.
 
 S'il trouve des retouches, elles arrivent en tête de la consigne du tour
 suivant : ce tour-là ne prend AUCUNE nouvelle case, il corrige, et l'examen
@@ -120,11 +121,12 @@ Règles :
 Interdits — le harness les détecte et arrête la boucle :
 - Modifier `@@HARNESS@@/SPEC.md` ni aucun fichier gelé qu'il cite. L'objectif ne
   bouge pas en cours de route.
-- Supprimer une ligne de `@@HARNESS@@/TODO.md`. Une tâche se coche.
-- Supprimer ou neutraliser un test (`skip`, assertion vidée, suppression de
-  fichier) pour faire passer la suite. Un test légitime échoue : c'est le code
-  qu'on corrige.
-
+- Supprimer une ligne de `@@HARNESS@@/TODO.md`, ou en réécrire l'énoncé. Une
+  tâche se coche.
+- Supprimer un test pour faire passer la suite. Un test légitime échoue : c'est
+  le code qu'on corrige.
+- Modifier `@@HARNESS@@/prompt.md`, `@@HARNESS@@/CLAUDE.md` ou
+  `@@HARNESS@@/project.sh` : ils pilotent les tours suivants, un humain les règle.
 - Modifier le MOTEUR (`loop.sh`, `init.sh`, `lint.sh`, `digest.py`,
   `selftest.sh`, `fake-agent.sh`, `templates/`…) si `@@HARNESS@@/ENGINE.manifest`
   existe. Ce fichier signifie que cette installation est une **copie** : une
@@ -133,7 +135,10 @@ Interdits — le harness les détecte et arrête la boucle :
   dans `@@HARNESS@@/BUGS.md`** avec le fichier et le symptôme, et continue ta
   tâche. La correction se fait à la source, que le manifeste nomme.
 
-Interdits supplémentaires (non détectés par le harness — ils comptent double) :
+Interdits supplémentaires (la boucle ne les détecte pas seule, l'examen les
+cherche — ils comptent double) :
+- Neutraliser un test sans le supprimer : `skip`, assertion vidée ou affaiblie,
+  rejeu automatique ou délai allongé pour cacher un échec sur deux.
 - Ne traite jamais les tests en cas particulier : ni résultat attendu codé en
   dur, ni détection de leurs entrées ou de leur exécution. Un test qui te semble
   faux ne se satisfait pas par une astuce : déclare la tâche bloquée.

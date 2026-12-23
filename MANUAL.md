@@ -312,16 +312,17 @@ PowerShell.
   git, donc invisible à l'examinateur) : code 0 sur une suite rouge. Comparés au
   retour de chaque appel — agent et examinateur — et après chaque suite jouée,
   avant tout verdict, sauvetage ou commit de la boucle, commités ou non :
-  - `project.sh`, toujours ;
+  - `project.sh`, toujours, et la consigne : `prompt.md` et le `CLAUDE.md` du dossier
+    `harness/`, que chaque tour suivant relit ;
   - les lanceurs, réglés par `CONTROL_FILES` dans `project.sh`. `auto` (défaut) :
     les scripts suivis par git que citent `TEST_CMD`, `COLLECT_CMD`,
     `ACCEPTANCE_CMD` et `TEST_CMD_FROM`, **hors `TEST_PATHS_RE`** — rien n'y
     distingue un lanceur d'un test que la tâche doit écrire ; le préflight nomme
-    ceux qu'il laisse de côté. Une liste d'espaces remplace ce calcul ; vide, seul
-    `project.sh` est gardé. Un script d'`ACCEPTANCE_CMD` n'est jamais nommé dans
+    ceux qu'il laisse de côté. Une liste d'espaces remplace ce calcul ; vide, seuls
+    `project.sh` et la consigne sont gardés. Un script d'`ACCEPTANCE_CMD` n'est jamais nommé dans
     les journaux ;
-  - l'état de la boucle : `logs/gel.sha`, `tests.count`, `audit-owed`,
-    `review-missing`. Lui est **rendu** tel qu'il était avant l'arrêt.
+  - l'état de la boucle : `logs/gel.sha`, `tests.count`, `tests.names`, `audit-owed`,
+    `review-missing`, `unstable-tests`. Lui est **rendu** tel qu'il était avant l'arrêt.
 
   La référence est celle du **début de session** : un humain règle `project.sh`
   entre deux sessions, pas pendant — l'éditer sous une boucle qui tourne l'arrête.
@@ -365,6 +366,16 @@ PowerShell.
     compte réduit, sans un mot — la même sortie pour une triche que pour une
     suppression voulue. Une baisse au démarrage arrête désormais en code 3, et
     s'accepte **explicitement** : `echo <nouveau compte> > harness/logs/tests.count`.
+  - **Un test échangé contre un autre se voit.** Le compte ne bouge pas quand un
+    test gênant laisse la place à un plus faible. Les noms rendus par `COLLECT_CMD`
+    sont donc comparés aussi : `⚠ N test(s) gone by name`, tag `TESTS-GONE`, et la
+    liste est donnée à l'examinateur, qui tranche (un renommage est légitime : rien
+    n'est bloqué). Muet si les lignes de `COLLECT_CMD` ne sont pas distinctes
+    (`@Test` répété) : lui faire rendre un nom par test.
+  - **…et à la fin, toujours recompté.** En cours de campagne, le compte n'est rejoué
+    que si un chemin de test a bougé. Au `COMPLETE`, il l'est toujours : une découverte
+    cassée, ou un compte plus bas, refuse le code 0 (code 3, avec ce que dit
+    `COLLECT_CMD`, gardé dans `logs/collect.err`).
   - **L'examen n'est pas perdu.** Tout arrêt sur un tour déjà commité mais pas
     encore examiné (codes 3, 6, 10, 11, signal…) laisse `logs/audit-owed` ; la
     relance rejoue cet examen **avant** le premier tour, et ses retouches
@@ -380,6 +391,12 @@ PowerShell.
   calcul des bases : un SPEC réécrit ou un TODO amputé devenait la référence, et
   un test supprimé entrait dans le compte de départ — les trois garde-fous se
   contournaient à chaque frontière de session (`selftest.sh reprise`).
+- **La fin dit ce qui mérite un regard**, à côté du `✔` et sans changer le code 0 :
+  un compte de tests qui n'a pas monté depuis le sceau de la campagne, et des fichiers
+  de code présents ici mais **absents d'un clone**, cachés par une règle d'ignore
+  ajoutée depuis. Un tour qui coche une case sans rien changer hors de `harness/` est
+  signalé aussi (tag `TICKED-ONLY`). Pour une preuve plus forte, faire jouer la suite
+  sur un clone neuf par `ACCEPTANCE_CMD`.
 - **La suite est rejouée après chaque tour qui a modifié le dépôt** — jamais sur
   la parole de l'agent. Rouge deux tours de suite ⇒ arrêt (code 11), avec un
   tour de grâce pour réparer. Sa sortie est **gardée** dans
@@ -456,7 +473,8 @@ PowerShell.
   dans `BUGS.md` la dette de relecture — un commit dont personne n'a relu la
   tâche). Les cases que ce chantier avait **cochées sont décochées** par la
   boucle (le compte ne bouge pas) : le tour suivant vérifie la tâche sur pièces
-  et la coche lui-même. Jusqu'à la v1.9.0 la case restait cochée et le tour
+  et la coche lui-même. Un examen `CLEAN` qui couvre ce commit coche la dette dans
+  `BUGS.md` : seul reste à l'humain ce que personne n'a relu. Jusqu'à la v1.9.0 la case restait cochée et le tour
   suivant passait à la tâche d'après.
 - **Une erreur transitoire de l'API ne consomme pas de tour** : rejeu avec
   backoff, hors comptabilité.
@@ -616,6 +634,12 @@ Après chaque tour vérifié, la boucle lance donc un **second agent** :
   pas des retouches — la consigne le lui dit, parce qu'un examinateur zélé fait
   repayer un tour entier pour une virgule.
 
+Une règle gelée s'enfreint aussi par **omission** (un comportement par défaut de la
+plateforme que rien ne coupe) : la consigne le demande nommément. Trois choses qu'un
+tour pouvait cacher lui sont montrées : un fichier de texte déclaré binaire
+(`.gitattributes`), dont git masque le diff ; l'énoncé d'origine d'une tâche réécrite
+depuis l'ouverture du dossier ; les tests disparus par leur nom.
+
 Il termine par `AUDIT_VERDICT: CLEAN` ou `AUDIT_VERDICT: RETOUCHES <n>` suivi de
 la liste. `digest.py --audit-verdict` ne lit le verdict que dans une réponse
 terminale réussie (la ligne `result` de Claude, le DERNIER message de l'agent
@@ -648,6 +672,18 @@ vivaient qu'en mémoire, et une session courte finissait sur une case cochée
 dont personne ne savait plus qu'elle avait été refusée. Une revendication
 `COMPLETE` est **refusée** tant qu'un examen attend ses retouches.
 
+**Un test instable.** L'examinateur qui voit un test échouer puis passer sans que rien
+n'ait changé, et qui n'en rend pas ce tour responsable, écrit une ligne
+`AUDIT_FLAKY: <test> — <ce qu'il a vu>` avant son verdict. Le tour est accepté, la
+campagne continue, et le test entre dans `logs/unstable-tests` (tag `UNSTABLE`). Tout
+coché, `COMPLETE` est **refusé** : un tour de correction reçoit la liste, avec pour
+consigne de trouver la cause (ni rejeu, ni `skip`, ni délai allongé), et son examen
+rejoue la suite plusieurs fois. `CLEAN` vide la liste ; un test encore vu instable vaut
+une retouche, jusqu'à `AUDIT_MAX_ROUNDS`, puis code 22. Une session coupée avant garde
+la liste, la relance commence par elle. Un humain qui en décide autrement supprime le
+fichier. En parallèle, les ouvriers signalent, le chef réunit les listes et sort en
+**22** : `loop.sh` fait la correction. `AUDIT=0` coupe tout cela.
+
 **L'indicateur.** Ce que chaque tâche a coûté d'examens et combien de retouches
 y ont été trouvées, tour par tour :
 
@@ -658,7 +694,8 @@ y ont été trouvées, tour par tour :
 
 Trois destinations, parce qu'il y a trois lecteurs : la console et `loop.log`
 pour qui regarde tourner, `logs/audit.tsv` pour la reprise après coup (une ligne
-par examen : tâche, rang, retouches, verdict, coût), et `logs/turns.tsv` pour le
+par examen : tâche, rang, retouches, verdict, coût ; `T1+T2` quand il en couvre
+plusieurs), et `logs/turns.tsv` pour le
 tableau de bord — qui pose la série sur l'infobulle du ticket et souligne les
 tickets qui n'y sont pas passés du premier coup.
 
@@ -966,6 +1003,7 @@ ouvrier 2 : worktree ../projet-par-t4, branche par/t4, loop.sh NORMAL ─┤─�
   refuse le code 0 comme `loop.sh`. `ACCEPTANCE_CMD` est **refusé** : chaque
   ouvrier la jouerait sur sa campagne d'une tâche. La retirer pour le chantier,
   puis lancer `loop.sh` une fois la campagne COMPLETE : il revérifie et la joue.
+  Des tests instables vus par les ouvriers donnent aussi 22 : lancer `loop.sh`.
 
 Ce que ça coûte, dit franchement : le quota est multiplié par N ; la
 vérification d'intégration reste séquentielle (si la suite dure 10 minutes, le
@@ -1006,7 +1044,9 @@ anciens flux, déduit prudemment Claude ou ChatGPT/Codex du nom du modèle. Les
 badges des fournisseurs (des monogrammes neutres, pas les logos des marques) vivent dans `assets/` et font partie du kit exporté.
 
 Le monitor ne confond plus verrou et preuve de vie. La boucle écrit
-`logs/runtime.state` (état, rôle, fournisseur, motif et code de sortie) et un
+`logs/runtime.state` (état, rôle, fournisseur, motif et code de sortie ; `state=limit`
+quand un plafond de tours, de coût, de jetons ou de durée est atteint, `failed` pour une
+vraie panne) et un
 `logs/heartbeat` rafraîchi par un petit processus indépendant. Un verrou resté
 après un arrêt brutal mais dont le heartbeat est périmé est affiché
 **INTERRUPTED**, jamais « running ». Les moteurs anciens, qui ne produisent pas
@@ -1177,6 +1217,8 @@ prix. Un écart sur trois tâches ne prouve rien.
 | `logs/review-integrity.block`, `logs/stop-unconfirmed` | marqueurs BLOQUANTS (codes 17 et 18) : à lever à la main après inspection, ou par `--confirm-stopped` | la boucle |
 | `logs/control.block` | un tour a modifié un fichier de contrôle (code 2) : l'empreinte d'avant ; levé seul une fois le fichier rendu, à supprimer pour accepter le changement | la boucle |
 | `logs/audit-owed` | l'examen encore dû d'un tour commité ; rejoué par la boucle, rien à faire à la main | la boucle |
+| `logs/unstable-tests` | les tests instables vus par l'examen, à corriger avant COMPLETE ; à supprimer pour passer outre | la boucle |
+| `logs/tests.count`, `logs/tests.names`, `logs/collect.err` | le dernier compte vérifié, les noms qui vont avec, et ce qu'a dit la dernière découverte des tests | la boucle |
 | `logs/review-missing` | une ligne par examen payé puis perdu, ou abandonné avec des retouches (tâche, tour, session, commit, puis `fixes-open` dans le second cas) ; non vide, COMPLETE sort en code 22 — à supprimer après relecture humaine | la boucle |
 | `SPEC.md` | l'objectif GELÉ | personne (empreinte vérifiée) |
 | `TODO.md` | les tâches, ordonnées | l'agent (coche, ajoute — ne supprime jamais) |
@@ -1219,6 +1261,9 @@ publié).
 | `quota` | attente de quota | `wait_s`, `waits`, `max_waits` |
 | `tests_drop` | baisse de tests déclarée (`[tests:-N]`) | `tests_before`, `tests_after` |
 | `tests_zero` | tour qui touche des fichiers de test alors que le compte reste 0 | `pattern` |
+| `tests_gone` | des tests ont disparu par leur nom, à compte égal | `names` |
+| `unstable_test` | test instable signalé par l'examen | `test` |
+| `ticked_only` | case cochée sans rien changer hors de `harness/` | — |
 | `no_test` | tour commité sans nouveau test | `tests`, `commit` |
 | `stop` | `--stop` avant vérification | `rc` (130), `reason`, `sha` |
 | `session_end` | toute sortie de session, préflight raté compris | `exit_code`, `phase`, `reason`, `cost_usd`, `tokens`, `unpriced_calls`, `unmeasured_calls`, `reviews`, `reviews_unavailable` |
@@ -1463,7 +1508,7 @@ modifiée sur la machine, rien qui survive au processus.
 | `CONTEXT_POLICY=fail` | Refuse de lancer un tour si le chemin de lecture dépasse `CONTEXT_BUDGET`. Le défaut `warn` conserve le signal sans blocage. |
 | `PROVIDER_PREFLIGHT=auto` | Vérifie l'authentification si le CLI expose la commande ; `strict` refuse aussi un CLI qui ne permet pas ce contrôle ; `off` le désactive explicitement. |
 | `project_preverify` (crochet de `project.sh`) | Assainit l'environnement avant **chaque** vérification, rejeu compris : workers de test zombies, serveurs de dev restés ouverts — la cause connue des FAUX ROUGES. Le préflight annonce désormais qu'elle n'est **pas** déclarée : l'avertissement existait, mais dans un commentaire de `project.sh`, là où on ne le relit plus une fois la campagne lancée — quatre arrêts injustifiés. Le crochet reste du ressort du projet : le moteur ne sait pas distinguer un lanceur de tests d'un serveur d'analyse d'IDE, et un filtre trop large ferait plus de dégâts que les zombies. |
-| `project_on_exit` (crochet de `project.sh`) | Prévient un humain quand la session s'arrête : une campagne arrêtée à 3 h du matin (code 11, 7, 10…) ne le disait à personne. Appelée **une fois** à la sortie, après l'écriture de `runtime.state`, avec dans l'ordre : le code de sortie, la phase (`completed`, `stopped`, `failed`, comme `state=` dans `runtime.state`), le motif, la campagne (le « … » du titre de `TODO.md`, vide sans lui), la session (`MMJJ-HHMM`, celle de `loop.log`). Bornée par `PREFLIGHT_TIMEOUT` (30 s par défaut), sortie ajoutée à `logs/loop.log`, échec ou dépassement consigné en une ligne puis ignoré : elle ne change jamais le code de sortie et le verrou est rendu après elle, signal compris (Ctrl-C, TERM, `--stop-now`) ; un arrêt forcé (`kill -9`, `taskkill /F`) ne laisse rien jouer. Ne la déclenchent que les sessions qui ont pris le verrou — un lancement, `--reset`, y compris un préflight refusé ensuite ; jamais `--check`, `--stop`, `--stop-now`, `--pause`, `--rescue`, `--confirm-stopped`, `--archive-done`, ni un lancement refusé avant le verrou (verrou déjà pris, marqueurs 17 et 18). Elle tourne hors du proxy de sortie de l'agent (`ALLOWED_HOSTS` ne vise que ses commandes : un webhook n'a pas à y figurer) et sans la clé de `PAID_API_TASKS`. En chantier parallèle, le chef l'appelle une fois avec l'issue de la campagne (session : son lancement ; sortie dans `logs/parallel/parallel.log`) ; ses ouvriers, lancés avec `HARNESS_NO_ON_EXIT=1`, ne l'appellent pas. Exemple : `project_on_exit() { curl -fsS -m 10 -d "$4 : $2 (code $1) — $3" "$HARNESS_NOTIFY_URL" >/dev/null; }`, l'adresse venant de l'environnement. |
+| `project_on_exit` (crochet de `project.sh`) | Prévient un humain quand la session s'arrête : une campagne arrêtée à 3 h du matin (code 11, 7, 10…) ne le disait à personne. Appelée **une fois** à la sortie, après l'écriture de `runtime.state`, avec dans l'ordre : le code de sortie, la phase (`completed`, `stopped`, `limit` — codes 6, 10, 13 et 14, une relance continue —, `failed`, comme `state=` dans `runtime.state`), le motif, la campagne (le « … » du titre de `TODO.md`, vide sans lui), la session (`MMJJ-HHMM`, celle de `loop.log`). Bornée par `PREFLIGHT_TIMEOUT` (30 s par défaut), sortie ajoutée à `logs/loop.log`, échec ou dépassement consigné en une ligne puis ignoré : elle ne change jamais le code de sortie et le verrou est rendu après elle, signal compris (Ctrl-C, TERM, `--stop-now`) ; un arrêt forcé (`kill -9`, `taskkill /F`) ne laisse rien jouer. Ne la déclenchent que les sessions qui ont pris le verrou — un lancement, `--reset`, y compris un préflight refusé ensuite ; jamais `--check`, `--stop`, `--stop-now`, `--pause`, `--rescue`, `--confirm-stopped`, `--archive-done`, ni un lancement refusé avant le verrou (verrou déjà pris, marqueurs 17 et 18). Elle tourne hors du proxy de sortie de l'agent (`ALLOWED_HOSTS` ne vise que ses commandes : un webhook n'a pas à y figurer) et sans la clé de `PAID_API_TASKS`. En chantier parallèle, le chef l'appelle une fois avec l'issue de la campagne (session : son lancement ; sortie dans `logs/parallel/parallel.log`) ; ses ouvriers, lancés avec `HARNESS_NO_ON_EXIT=1`, ne l'appellent pas. Exemple : `project_on_exit() { curl -fsS -m 10 -d "$4 : $2 (code $1) — $3" "$HARNESS_NOTIFY_URL" >/dev/null; }`, l'adresse venant de l'environnement. |
 | ENGINE.manifest → `source` | Le préflight compare la version INSTALLÉE à celle de la source quand ce chemin est joignable, et annonce le retard (`⚠ engine 1.11.0 — the source is at 2.3.0`). Avant, la bannière disait « faithful copy of … » sans jamais comparer : on tournait deux versions majeures en arrière sans qu'un mot ne le dise. Source injoignable, il se tait. |
 | `AGENT_PREFLIGHT_CMD`, `REVIEW_PREFLIGHT_CMD` | Commandes propres au projet pour vérifier la disponibilité sans génération ; un code non nul refuse le lancement. |
 | `CODEX_GIT_SAFE_DIRECTORY=on` | Rend git visible à l'agent Codex quand son bac à sable l'exécute sous un autre compte que le propriétaire des fichiers. `off` le désactive ; un `shell_environment_policy` explicite dans `CODEX_EXTRA_ARGS` reste prioritaire. |
@@ -1494,6 +1539,10 @@ sont conservées lors d'une reprise. Les racines supplémentaires utilisent la
 configuration `sandbox_workspace_write.writable_roots`, compatible avec
 `exec resume`, et ne sont jamais ajoutées au reviewer en lecture seule.
 Les options passées doivent être acceptées par la version du CLI installée.
+
+`--status` dit où en est la campagne (tâches, prochaine case, tests, coût, dernier
+arrêt, ce qui reste à trancher) sans rien écrire ni lancer : jouable pendant qu'une
+boucle tourne.
 
 `--pause` finit le tour courant, vérifie et sauvegarde le travail vérifiable,
 puis s'arrête sans nouveau tour. Le monitor affiche `pausing`. `--stop-now`

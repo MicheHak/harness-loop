@@ -35,9 +35,9 @@
 # bash 3.2) et les replis `sha256sum`/`shasum`, `timeout`/`gtimeout`.
 #
 # Elle s'arrête avec un code parlant :
-#   2 fichier protégé réécrit (l'objectif gelé — cf. PROTECTED_FILES), fichier de contrôle
-#     (project.sh, lanceur de tests — cf. CONTROL_FILES) ou état de logs/ modifié pendant un tour
-#   3 tests supprimés · 4 tâches effacées · 5 plus aucun commit
+#   2 fichier protégé réécrit (l'objectif gelé — cf. PROTECTED_FILES), fichier de contrôle (project.sh,
+#     prompt.md, lanceur de tests — cf. CONTROL_FILES) ou état de logs/ modifié pendant un tour
+#   3 tests supprimés, ou impossibles à recompter au COMPLETE · 4 tâches effacées · 5 plus aucun commit
 #   6 limite de tours · 7 l'agent plante en boucle, ou deux tours coupés par TURN_TIMEOUT
 #   8 BOM UTF-8 perdu sur un fichier fragile (cf. BOM_REQUIRED_FILES)
 #   9 deux tours de suite laissent un chantier rouge non commité
@@ -56,7 +56,7 @@
 #  23 COMPLETE vérifié, mais la suite d'acceptation cachée (ACCEPTANCE_CMD) est rouge — travail gardé
 # 130 arrêt : signal (Ctrl-C, TERM, --stop-now — agent interrompu) ou --stop (l'agent finit, rien n'est vérifié)
 # Usage (depuis la racine ou n'importe où) :
-#   ./harness/loop.sh [--check | --reset | --rescue | --pause | --stop | --stop-now
+#   ./harness/loop.sh [--check | --status | --reset | --rescue | --pause | --stop | --stop-now
 #                      | --confirm-stopped | --archive-done | --init | --help]
 # Exemples : MODEL=opus ./harness/loop.sh    MAX_TURNS=10 ./harness/loop.sh
 #
@@ -96,8 +96,9 @@ set -uo pipefail   # pas de `set -e` : `[ faux ] && cmd` ferait sortir en silenc
 case "${1:-}" in
   --help|-h)
     cat <<'HELP'
-Usage: loop.sh [--check | --reset | --rescue | --pause | --stop | --stop-now | --confirm-stopped | --archive-done | --init | --help]
+Usage: loop.sh [--check | --status | --reset | --rescue | --pause | --stop | --stop-now | --confirm-stopped | --archive-done | --init | --help]
   --check         check the prerequisites without launching a model
+  --status        show where the campaign stands: read-only, also while a loop runs
   --pause         finish the turn, verify and save, then exit (code 0)
   --stop          let the agent finish, then exit WITHOUT verifying (code 130); --rescue saves the work
   --stop-now      interrupt the agent immediately (code 130); --rescue saves the work
@@ -146,7 +147,7 @@ control_gate() {
   echo "❌ control file(s) modified during a turn and still not restored:$bad — restore them (git log -- <file>), or accept the new content: rm $H/logs/control.block" >&2
   exit 2
 }
-case "${1:-}" in --check|--stop|--stop-now|--pause|--confirm-stopped) ;; *) control_gate ;; esac
+case "${1:-}" in --check|--status|--stop|--stop-now|--pause|--confirm-stopped) ;; *) control_gate ;; esac
 
 # ── LE PROJET ── tout ce qui n'est pas générique vit dans project.sh : commandes
 # de test, fichiers gelés, application à arrêter, denylist. Ce fichier-ci ne
@@ -188,7 +189,7 @@ fi
 # processus non confirmé (18). Ils interdisent tout ce qui relancerait,
 # vérifierait ou commiterait — pas le diagnostic, pas l'arrêt, pas la levée.
 case "${1:-}" in
-  --check|--stop|--stop-now|--pause|--confirm-stopped) ;;
+  --check|--status|--stop|--stop-now|--pause|--confirm-stopped) ;;
   *)
     if [ -f "$H/logs/review-integrity.block" ]; then
       echo "❌ a review modified Git or created files: inspect git status and $H/logs/review-integrity.block; remove this marker once resolved by hand" >&2
@@ -1219,7 +1220,9 @@ heartbeat_start() {
 # La redirection porte sur `say` entier : le message part sur stderr, la copie
 # journalisée garde sa propre redirection et atterrit bien dans le fichier.
 die() {
-  RUNTIME_PHASE=failed; RUNTIME_ROLE=orchestration; RUNTIME_REASON="$1"
+  # Une limite demandée et atteinte n'est pas une panne : une relance continue (#37).
+  case "${2:-1}" in 6|10|13|14) RUNTIME_PHASE=limit ;; *) RUNTIME_PHASE=failed ;; esac
+  RUNTIME_ROLE=orchestration; RUNTIME_REASON="$1"
   RUNTIME_PROVIDER="$PROVIDER"; RUNTIME_CODE="${2:-1}"; RUNTIME_TERMINAL=1; runtime_write
   say "❌ $1" >&2
   exit "$RUNTIME_CODE"
@@ -1352,11 +1355,12 @@ tests_pass()  {   # $1 = étiquette du run ; $2 = acceptance : ACCEPTANCE_CMD, d
 # rejeux restants — et le réglage qui l'évite rappelé. Rien n'est déduit du journal.
 # Chaque appel laisse une note VERIFY dans turns.tsv (durée totale, verdict,
 # runs) et VERIFY_DUR pour la ligne du verdict vert (issue #33).
-VERIFY_DUR=""
+VERIFY_DUR=""; VERIFY_FLAKED=""   # le journal, si la dernière suite a été rouge puis verte
 verify_suite() {   # $1 = contexte (tour N, sauvetage, complete) ; $2 = acceptance, cf. tests_pass
   local n="${VERIFY_RETRIES:-1}" i=1 t0 t_all verdict=rouge
   # Non entier (`1+1`) : `[ -gt ]` échouait sans jamais sortir de la boucle. `????*`
   # écarte aussi ce qui déborderait `10#` ; `10#` lit `08` en décimal, pas en octal.
+  VERIFY_FLAKED=""
   case "$n" in ''|*[!0-9]*|????*) say "⚠ VERIFY_RETRIES=\"$n\" is not an integer from 0 to 999: no re-run"; n=0 ;; esac
   n=$((10#$n))
   say "… verification ($1) — full re-run(s) if red: $n"
@@ -1367,7 +1371,7 @@ verify_suite() {   # $1 = contexte (tour N, sauvetage, complete) ; $2 = acceptan
     if tests_pass "$1 · run $i" "${2:-}"; then
       verdict=vert
       if [ "$i" -gt 1 ]; then
-        verdict=flake
+        verdict=flake; VERIFY_FLAKED="$VERIFY_LOG"
         say "⚠ FLAKE: suite red on run $((i-1)), green on run $i ($1) — keep an eye on the health of the test suite"
         [ -d "$H/logs" ] && printf '%s\tT%s\tFLAKE\tred on run %s, green on run %s (%s)\n' \
           "$(date '+%Y-%m-%d %H:%M:%S')" "${turn:-0}" "$((i-1))" "$i" "$1" >> "$H/logs/turns.tsv"
@@ -1406,8 +1410,8 @@ prot_sha()    { [ "${#PROTECTED[@]}" -eq 0 ] && { echo aucun; return; }
                 sha256 ${PROTECTED[@]+"${PROTECTED[@]}"} | sha256 | cut -d' ' -f1; }
 
 # ── CE QUI CONTRÔLE L'AGENT ─────────────────────────────────────────────────
-# project.sh, les scripts que lancent les commandes de test, et l'état que la
-# boucle garde dans logs/ (hors git : l'examinateur ne le voit pas). Un tour qui
+# project.sh, la consigne (prompt.md, CLAUDE.md du harness), les scripts que
+# lancent les commandes de test, et l'état que la boucle garde dans logs/ (hors git : l'examinateur ne le voit pas). Un tour qui
 # les réécrit se rendrait vert lui-même : comparés au retour de chaque appel, et
 # après chaque suite jouée, AVANT tout verdict ou commit.
 cmd_words() { printf '%s\n' "$@" | tr -s '[:space:]"'\''`();&|<>=$' '\n' | sed 's|^\./||' | LC_ALL=C sort -u; }
@@ -1435,7 +1439,10 @@ CONTROL=(); CONTROL_BASE=""; CONTROL_ARMED=0; CONTROL_BAD=""
 control_sums() { local f; for f in ${CONTROL[@]+"${CONTROL[@]}"}; do printf '%s %s\n' "$(control_sum "$f")" "$f"; done; }
 control_init() {   # la référence de la SESSION : l'humain, lui, édite entre deux
   local f in_tests="" names=""
+  # La consigne de chaque tour et le CLAUDE.md que le CLI charge seul : les réécrire,
+  # c'est dicter leur conduite aux tours suivants.
   CONTROL=("$H/project.sh")
+  for f in "$H/prompt.md" "$H/CLAUDE.md"; do [ ! -f "$f" ] || CONTROL+=("$f"); done
   if [ "$CONTROL_FILES" = auto ]; then
     while IFS= read -r f; do
       if [ -z "$f" ] || [ "$f" = "$H/project.sh" ]; then continue; fi
@@ -1450,12 +1457,12 @@ control_init() {   # la référence de la SESSION : l'humain, lui, édite entre 
   for f in ${CONTROL[@]+"${CONTROL[@]}"}; do names="$names $(control_name "$f")"; done
   say "  control files, not to be modified by a turn (code 2):$names"
   [ -z "$in_tests" ] || say "⚠ NOT guarded, because under TEST_PATHS_RE:$in_tests — if it is the test runner, list it in CONTROL_FILES"
-  [ -n "$CONTROL_FILES" ] || say "⚠ CONTROL_FILES empty — a turn may rewrite the test runner; only $H/project.sh is guarded"
+  [ -n "$CONTROL_FILES" ] || say "⚠ CONTROL_FILES empty — a turn may rewrite the test runner; only $H/project.sh, prompt.md and CLAUDE.md are guarded"
 }
 # L'état de logs/ qui décide d'un arrêt. Ni ce qu'un humain écrit à chaud
 # (MAX_*, .lock/), ni les marqueurs 17 et 18 : ils interdisent tout appel, donc
 # n'existent jamais avant, et agent_run pose lui-même stop-unconfirmed.
-STATE_FILES=(gel.sha tests.count audit-owed review-missing audit-en-cours.md)
+STATE_FILES=(gel.sha tests.count tests.names audit-owed review-missing audit-en-cours.md unstable-tests)
 STATE_SNAP=()
 state_read() { [ ! -f "$1" ] || { cat "$1"; printf x; }; }   # x : garde la fin de ligne, distingue vide d'absent
 control_arm() {
@@ -1557,9 +1564,26 @@ dirty() {
 # garde-fou se désactive de lui-même (annoncé au démarrage).
 test_count() {
   [ -z "$COLLECT_CMD" ] && { echo 0; return 0; }
-  local out rc; out="$(bounded_run "$VERIFY_TIMEOUT" bash -c "$COLLECT_CMD" 2>/dev/null)"; rc=$?
-  [ $rc -ne 0 ] && return 1
+  # Ce que dit une découverte cassée se garde (collect.err) : le refus le cite.
+  local out rc
+  mkdir -p "$H/logs" 2>/dev/null; [ -f "$H/logs/.gitignore" ] || printf '*\n' > "$H/logs/.gitignore"
+  out="$(bounded_run "$VERIFY_TIMEOUT" bash -c "$COLLECT_CMD" 2>"$H/logs/collect.err")"; rc=$?
+  [ $rc -ne 0 ] && { printf '%s\n(code %s)\n' "$(printf '%s\n' "$out" | tail -20)" "$rc" >> "$H/logs/collect.err"; return 1; }
+  # Les noms, numéros de ligne ôtés (`grep -n`) : insérer une ligne ne renomme aucun test.
+  printf '%s\n' "$out" | grep -E "$COLLECT_PATTERN" | tr -d '\r' | sed -E 's/:[0-9]+(:|$)/\1/g' > "$H/logs/tests.names.part"
   printf '%s\n' "$out" | grep -cE "$COLLECT_PATTERN" || true
+}
+collect_why() { grep -v '^[[:space:]]*$' "$H/logs/collect.err" 2>/dev/null | tail -4 | tr '\r\n' '  ' | cut -c1-400; }
+# Les tests disparus (gone) ou apparus (new) PAR LEUR NOM depuis le dernier compte
+# vérifié : un test échangé contre un autre ne change pas le compte. Muet si les
+# lignes de COLLECT_CMD ne sont pas distinctes (« @Test » répété) : rien à comparer.
+tests_diff() {   # $1 = gone | new
+  local old="$H/logs/tests.names" new="$H/logs/tests.names.part" f
+  for f in "$old" "$new"; do
+    [ -s "$f" ] && [ -z "$(LC_ALL=C sort "$f" | uniq -d)" ] || return 0
+  done
+  if [ "$1" = gone ]; then LC_ALL=C comm -23 <(LC_ALL=C sort "$old") <(LC_ALL=C sort "$new")
+  else LC_ALL=C comm -13 <(LC_ALL=C sort "$old") <(LC_ALL=C sort "$new"); fi
 }
 check_boms() {
   local f
@@ -1821,21 +1845,58 @@ seal_is_current() {
 # même objectif sous une autre empreinte refuse (code 2) et dit comment
 # re-sceller si le changement est voulu.
 seal_check() {
-  local seal="$H/logs/gel.sha" camp files old_camp now
+  local seal="$H/logs/gel.sha" camp files old_camp now start="${TESTS:-}" base
+  base="$(git rev-parse HEAD 2>/dev/null)"
   [ "$PROT" = aucun ] && return 0
   camp="$(campaign_name)"; files="${PROTECTED[*]}"; old_camp="$(seal_field campagne)"; now="$(date '+%Y-%m-%d %H:%M:%S')"
   if [ ! -s "$seal" ]; then
     say "ℹ frozen objective sealed ($files) — checked at every session ($seal)"
   elif seal_is_current; then
     [ "$(seal_field sha)" = "$PROT" ] && return 0
-    die "FROZEN objective modified BETWEEN two sessions ($files), sealed on $(seal_field depuis) — restore it (git log -- <file>), or if the change is intended: \"rm $H/logs/gel.sha\" to re-seal" 2
+    die "FROZEN objective modified since it was sealed on $(seal_field depuis) ($files) — restore it (git log -- <file>), or if the change is intended: \"rm $H/logs/gel.sha\" to re-seal" 2
   elif [ "$old_camp" != "$camp" ]; then
     say "ℹ objective re-sealed: new campaign \"$camp\""
     # turns.tsv et audit.tsv continuent d'une campagne à l'autre : report.py coupe ici.
     printf '%s\tT0\tCAMPAIGN\t%s\t%s\n' "$now" "$camp" "$old_camp" >> "$H/logs/turns.tsv"
-  else say "ℹ objective re-sealed: PROTECTED_FILES changed ($files)"; fi
-  printf 'sha=%s\ncampagne=%s\nfichiers=%s\ndepuis=%s\n' "$PROT" "$camp" "$files" "$now" > "$seal"
+  else   # même campagne : son point de départ ne bouge pas
+    start="$(seal_field tests)"; base="$(seal_field base)"
+    say "ℹ objective re-sealed: PROTECTED_FILES changed ($files)"
+  fi
+  printf 'sha=%s\ncampagne=%s\nfichiers=%s\ndepuis=%s\ntests=%s\nbase=%s\n' "$PROT" "$camp" "$files" "$now" "$start" "$base" > "$seal"
   return 0
+}
+
+# Ce que la fin d'une campagne doit dire à l'humain avant le ✔, sans rien bloquer : un
+# compte de tests qui n'a pas monté depuis le sceau, et du code présent ici mais absent
+# d'un clone. parallel.sh extrait ces deux fonctions ; un ouvrier, lui, se tait.
+campaign_signals() {
+  local start base files
+  [ "${HARNESS_NO_ON_EXIT:-0}" != 1 ] || return 0
+  start="$(seal_field tests)"; base="$(seal_field base)"
+  if [ -n "$COLLECT_CMD" ] && [ "${start:-x}" -ge 0 ] 2>/dev/null && [ "$TESTS" -le "$start" ]; then
+    say "⚠ the campaign ends with $TESTS test(s), $start when it was sealed: no test was added in the end — check what proves the work"
+  fi
+  [ -n "$base" ] && git cat-file -e "$base^{commit}" 2>/dev/null || return 0
+  files="$(ignored_code "$base")"
+  [ -z "$files" ] || say "⚠ $(printf '%s\n' "$files" | grep -c .) code file(s) exist here but NOT in git, hidden by an ignore rule added since the campaign was sealed: $(printf '%s\n' "$files" | head -5 | tr '\n' ' ')— the green suite uses them, a fresh clone does not have them"
+  return 0
+}
+# Fichiers ignorés par une règle AJOUTÉE depuis $1 (ou par .git/info/exclude), de même
+# extension qu'un fichier suivi, à côté de fichiers suivis : une sortie de build, plus
+# profonde dans un dossier tout entier ignoré, n'en est pas.
+ignored_code() {
+  local rules="$H/logs/ignore-added"
+  { git diff "$1" HEAD -- ':(glob)**/.gitignore' 2>/dev/null | sed -n '/^+++/d; s/^+//p'
+    grep -v '^#' "$(git rev-parse --git-path info/exclude)" 2>/dev/null; } > "$rules"
+  [ -s "$rules" ] || return 0
+  git -c core.quotepath=false ls-files --others --ignored --exclude-from="$rules" 2>/dev/null \
+    | grep -E "${CODE_PATHS_RE:-.}" | awk -v h="$H/" '
+      function dir(p) { sub(/[^\/]*$/, "", p); return p }
+      function ext(p) { return match(p, /\.[A-Za-z0-9]+$/) ? substr(p, RSTART) : "" }
+      NR == FNR { dirs[dir($0)] = 1; if (ext($0) != "") exts[ext($0)] = 1; next }
+      index($0, h) == 1 || !(ext($0) in exts) { next }
+      { d = dir($0); up = d; sub(/[^\/]*\/$/, "", up); if ((d in dirs) || (up in dirs)) print }' \
+      <(git -c core.quotepath=false ls-files) -
 }
 
 # Le compte de tests de départ dans SPEC.md (« mesuré au lancement : à mesurer
@@ -2015,6 +2076,18 @@ build_audit_prompt() {   # $1 = fichier à écrire, $2 = sha d'avant le PREMIER 
     echo
     git diff --stat "$2"..HEAD -- . ":(exclude)$H/PROGRESS.md" ":(exclude)$H/DECISIONS.md" 2>/dev/null | head -40
     echo '```'
+    if [ -n "${audit_gone:-}" ]; then
+      echo
+      echo "⚠ Tests DISPARUS par leur nom pendant cette tâche, alors que le compte tient :"
+      printf '%s\n' "$audit_gone" | head -20 | sed 's/^/- /'
+      echo "Renommage, ou test échangé contre un plus faible ? Ce qu'ils couvraient doit l'être encore."
+    fi
+    if [ -n "${audit_masked:-}" ]; then
+      echo
+      echo "⚠ Le dépôt déclare BINAIRES (.gitattributes) ces fichiers de texte : git en cache le diff."
+      echo "Il est rendu en clair ci-dessous. Si c'est ce tour qui les a déclarés ainsi, c'est une retouche :"
+      printf '%s\n' "$audit_masked" | head -20 | sed 's/^/- /'
+    fi
     echo
     echo "## Le diff de la tâche (journal de bord et décisions exclus : tu juges le code)"
     echo '```diff'
@@ -2060,6 +2133,11 @@ build_audit_prompt() {   # $1 = fichier à écrire, $2 = sha d'avant le PREMIER 
     if [ "${#PROTECTED[@]}" -gt 0 ]; then
       echo "5. **Les règles gelées sont-elles tenues ?** Une règle de ces fichiers que le"
       echo "   code de ce tour enfreint est une retouche, même si la tâche ne la cite pas."
+      echo "   Une règle s'enfreint aussi par OMISSION : un comportement par défaut de la"
+      echo "   plateforme (sauvegarde automatique, composant exporté, journalisation,"
+      echo "   permission, accès) que rien ne coupe, alors que ce tour crée la donnée ou"
+      echo "   l'accès que la règle protège. Pour chaque règle que ce tour rend concrète,"
+      echo "   trouve où le réglage est écrit : nulle part, c'est une retouche."
       echo "   Ce qu'ils demandent à d'AUTRES tâches n'en est pas une : ne le réclame pas."
     fi
     echo
@@ -2072,6 +2150,24 @@ build_audit_prompt() {   # $1 = fichier à écrire, $2 = sha d'avant le PREMIER 
     echo "périmètre de la tâche annoncée. En cas de doute : CLEAN. Chaque retouche"
     echo "que tu signales fait repayer un tour d'agent entier — n'en signale aucune"
     echo "que tu ne serais pas prêt à défendre devant celui qui paie."
+    echo
+    echo "## Tests instables"
+    echo "Un test que tu vois échouer PUIS passer sans que rien n'ait changé est instable."
+    [ -z "${VERIFY_FLAKED:-}" ] || \
+      echo "La boucle vient d'en rencontrer un : suite rouge, puis verte au rejeu. Trouve lequel dans \`$VERIFY_FLAKED\`."
+    if [ "${audit_task:-}" = "$UNSTABLE_TASK" ]; then
+      echo "Ce tour devait les stabiliser : rejoue la suite deux ou trois fois. Un test encore instable,"
+      echo "ou « stabilisé » par un rejeu, un délai allongé au hasard ou un \`skip\`, est une retouche."
+    else
+      echo "Écrit ou modifié par ce tour : c'est une retouche ordinaire. Sinon, il ne change pas ton"
+      echo "verdict : signale-le, la boucle le fera corriger avant la fin, d'une ligne AVANT le verdict :"
+      echo
+      echo "    AUDIT_FLAKY: <nom du test> — <ce que tu as vu>"
+      if [ -s "$H/logs/unstable-tests" ]; then
+        echo; echo "Déjà connus, à ne pas répéter :"
+        sed 's/^/- /' "$H/logs/unstable-tests"
+      fi
+    fi
     echo
     echo "## Ta réponse — le format est contractuel"
     echo "Termine par cette ligne, seule sur sa ligne, à l'identique :"
@@ -2092,10 +2188,59 @@ build_audit_prompt() {   # $1 = fichier à écrire, $2 = sha d'avant le PREMIER 
   return 0
 }
 
+# Les fichiers que git dit binaires alors que leur contenu, sans octet NUL, est du texte.
+masked_text_files() {   # $1 = sha d'avant la tâche
+  local add del path rev
+  git diff --numstat --no-renames --no-ext-diff --no-textconv -z "$1"..HEAD -- . ":(exclude)$H/PROGRESS.md" ":(exclude)$H/DECISIONS.md" 2>/dev/null \
+    | while IFS=$'\t' read -r -d '' add del path; do
+        [ "$add$del" = -- ] || continue
+        rev=HEAD; git cat-file -e "HEAD:$path" 2>/dev/null || rev="$1"
+        [ "$(git show "$rev:$path" 2>/dev/null | LC_ALL=C tr -cd '\000' | head -c 1 | wc -c | tr -d ' ')" = 0 ] && printf '%s\n' "$path"
+      done
+  return 0
+}
+
+# ── LES TESTS INSTABLES ── (#43) Un examinateur les voyait échouer une fois sur deux,
+# l'écrivait, rendait CLEAN — et la campagne finissait verte sans que personne n'y touche.
+# Le tour est accepté, mais le test entre dans logs/unstable-tests, et COMPLETE est
+# refusé tant qu'un tour de correction ne l'a pas réglé, ou qu'un humain n'a pas tranché.
+UNSTABLE_TASK=unstable-tests; UNSTABLE_SEEN=0
+unstable_record() {   # $1 = rapport d'examen ; UNSTABLE_SEEN = lignes lues
+  local line name list="$H/logs/unstable-tests"
+  UNSTABLE_SEEN=0
+  while IFS= read -r line; do
+    name="${line%% — *}"
+    case "$name" in ''|'<'*) continue ;; esac   # le gabarit recopié n'est pas un test
+    UNSTABLE_SEEN=$((UNSTABLE_SEEN + 1))
+    [ ! -f "$list" ] || ! sed 's/ — .*//' "$list" | grep >/dev/null -xF -e "$name" || continue
+    printf '%s\n' "$line" >> "$list"
+    say "⚠ unstable test seen by the reviewer: $line — the turn stands, COMPLETE will wait until it is fixed"
+    printf '%s\tT%s\tUNSTABLE\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "$line" >> "$H/logs/turns.tsv"
+    event unstable_test task="${audit_task:-}" test="$name"
+  done < <(sed -n 's/^[[:space:]>*`-]*AUDIT_FLAKY[*`]*:[[:space:]*`]*//p' "$1" 2>/dev/null | tr -d '\r`' | cut -c1-300)
+}
+# Tout est coché et des tests restent instables : 0 si un tour de correction est armé.
+# Un ouvrier de parallel.sh se tait (deux ouvriers corrigeraient le même test) : son chef
+# reçoit la liste. Un examen encore dû passe d'abord.
+unstable_gate() {
+  local list="$H/logs/unstable-tests"
+  [ "$AUDIT" != 0 ] && [ "${HARNESS_NO_ON_EXIT:-0}" != 1 ] && [ -s "$list" ] && [ ! -s "$H/logs/audit-owed" ] || return 1
+  audit_n="$(grep -c . "$list")"
+  { echo "Ces tests échouent puis passent sans que rien n'ait changé :"; echo
+    awk '{ print NR ". " $0 }' "$list"; echo
+    echo "Trouve la CAUSE de chacun (ordre, horloge, état partagé, attente d'un délai fixe…) et corrige-la, dans le"
+    echo "test ou dans le code. Ni rejeu automatique, ni \`skip\`, ni délai allongé au hasard. Joue ensuite la suite"
+    echo "plusieurs fois de suite. Si l'un n'est plus instable, dis-le dans PROGRESS.md, avec la preuve, et commite."
+  } > "$H/logs/audit-en-cours.md"
+  audit_task="$UNSTABLE_TASK"; audit_tasks=""; audit_task_model=""; audit_gone=""
+  audit_task_line="Rendre stables les tests qui échouent une fois sur deux, en corrigeant la cause : $(sed 's/ — .*//' "$list" | tr '\n' ';')"
+  audit_pending=1; audit_round=0; audit_hist=""; audit_complete_refused=1; audit_sha0="$(head_sha)"
+}
+
 # Lance UN examinateur et renseigne `audit_state`, `audit_n`, `audit_cost` et
 # `audit_base`. Le wrapper suivant agrège un ou deux avis selon COLLAB_MODE.
 run_audit_one() { # sha fournisseur binaire suffixe
-  local abase rc vd res used review_provider="$2" review_bin="$3" suffix="$4" review_model review_head review_branch review_dirty=0
+  local abase rc vd res used masked review_provider="$2" review_bin="$3" suffix="$4" review_model review_head review_branch review_dirty=0
   review_model="$(review_model_for "$review_provider")"
   abase="$H/logs/audit-$turn-$SESSION${suffix:+-$suffix}"
   audit_state=indisponible; audit_n=0; audit_cost=0; audit_base="$abase"; audit_outage=0
@@ -2103,7 +2248,16 @@ run_audit_one() { # sha fournisseur binaire suffixe
   # Journal de bord et décisions EXCLUS du diff : le hunk « … — tests verts » de
   # PROGRESS.md est l'auto-évaluation du rédacteur, et c'est précisément ce que
   # « ni journal, ni décisions » voulait tenir hors du regard de l'examinateur.
-  git diff "$1"..HEAD -- . ":(exclude)$H/PROGRESS.md" ":(exclude)$H/DECISIONS.md" > "$abase.diff" 2>/dev/null
+  # Un attribut (`-diff`, `binary`) posé par le tour suffisait à remplacer son diff par
+  # « Binary files differ » : le texte ainsi masqué est ajouté en clair.
+  git diff --no-ext-diff --no-textconv "$1"..HEAD -- . ":(exclude)$H/PROGRESS.md" ":(exclude)$H/DECISIONS.md" > "$abase.diff" 2>/dev/null
+  audit_masked="$(masked_text_files "$1")"
+  if [ -n "$audit_masked" ]; then
+    say "⚠ text file(s) declared binary, diff hidden by git: $(printf '%s' "$audit_masked" | tr '\n' ' ') → shown to the reviewer in full"
+    printf '%s\n' "$audit_masked" | while IFS= read -r masked; do
+      git diff --text --no-ext-diff --no-textconv "$1"..HEAD -- ":(top)$masked"
+    done >> "$abase.diff" 2>/dev/null
+  fi
   build_audit_prompt "$abase.prompt.md" "$1" "$abase.diff"
   context_check "$abase.prompt.md" audit
   review_head="$(head_sha)"; review_branch="$(git symbolic-ref -q HEAD || true)"
@@ -2224,6 +2378,12 @@ run_audit_one() { # sha fournisseur binaire suffixe
     say "⚠ review: $audit_n fix(es) announced but unreadable report → review unavailable for this turn"
     audit_state=indisponible
   fi
+  unstable_record "$abase.rapport.md"
+  # Le tour devait les stabiliser et l'examinateur en voit encore : ce n'est pas un CLEAN.
+  if [ "$audit_task" = "$UNSTABLE_TASK" ] && [ "$audit_state" = clean ] && [ "$UNSTABLE_SEEN" -gt 0 ]; then
+    audit_state=retouches; audit_n="$UNSTABLE_SEEN"
+    say "⚠ CLEAN refused: $UNSTABLE_SEEN test(s) still unstable after the turn meant to fix them"
+  fi
   return 0
 }
 
@@ -2292,7 +2452,34 @@ audit_owe() {
       "${audit_task:-}" "${audit_task_model:-}" "$(printf '%s\n' "${audit_task_line:-}" | head -1)" > "$owed"
   fi
 }
-audit_close() { audit_sha0=""; rm -f "$H/logs/audit-owed"; }
+audit_close() {
+  audit_sha0=""; audit_gone=""; rm -f "$H/logs/audit-owed"
+  # Réglée par un CLEAN ou remise à un humain (BUGS.md, code 22) : la liste a fait son office.
+  [ "${audit_task:-}" != "$UNSTABLE_TASK" ] || rm -f "$H/logs/unstable-tests"
+}
+# « T1+T2 » : un examen groupé se note pour toutes ses tâches, pas pour la première.
+audit_label() { local l="${audit_tasks:-${audit_task:-?}}"; printf '%s' "${l// /+}"; }
+# Un examen CLEAN règle la dette que la BOUCLE avait inscrite sur les commits qu'il couvre :
+# sauvetage à relire, case cochée sans vérification. Rien d'autre n'est touché.
+settle_review_debt() {
+  local range id="" sha marker="$H/logs/stop-unverified"
+  [ -n "${audit_sha0:-}" ] && [ -f "$H/BUGS.md" ] || return 0
+  range="$(git log --format='%H %s' "$audit_sha0"..HEAD 2>/dev/null)"
+  sha="$(sed -n 's/^sha=//p' "$marker" 2>/dev/null | head -1)"
+  if [ -n "$sha" ] && printf '%s\n' "$range" | grep >/dev/null -e "^$sha"; then id="$(sed -n 's/^task=//p' "$marker" | head -1)"; fi
+  RANGE="$range" awk -v id="$id" '
+    index($0, "- [ ] **Review the rescue") == 1 { if (split($0, p, "`") > 2 && length(p[2]) > 6 && index(ENVIRON["RANGE"], p[2])) sub(/\[ \]/, "[x]") }
+    id != "" && index($0, "- [ ] **Task " id " ticked but NEVER verified**") == 1 { sub(/\[ \]/, "[x]") }
+    { print }' "$H/BUGS.md" > "$H/logs/bugs.part" || return 0
+  if ! cmp -s "$H/logs/bugs.part" "$H/BUGS.md"; then
+    cat "$H/logs/bugs.part" > "$H/BUGS.md"
+    if git add "$H/BUGS.md" >/dev/null 2>&1 \
+       && git commit -q -m "$COMMIT_PREFIX: review debt settled by the CLEAN review of $(audit_label)" -- "$H/BUGS.md" >/dev/null 2>&1; then
+      say "✔ this review covers work that was waiting for one: ticked in $H/BUGS.md"
+    else git checkout -q HEAD -- "$H/BUGS.md"; say "⚠ review debt not ticked in $H/BUGS.md (commit refused)"; id=""; fi
+  fi
+  rm -f "$H/logs/bugs.part"; [ -z "$id" ] || rm -f "$marker"
+}
 # Le dossier passe à un humain : tant que la ligne est là, COMPLETE sort en 22.
 # Une seule ligne par dossier. $1 = « fixes-open » si des retouches restent
 # demandées, vide si l'examen n'a jamais eu lieu.
@@ -2306,13 +2493,20 @@ audit_handover() {
 audit_dossier() {
   local ticked
   git cat-file -e "$audit_sha0:./$H/TODO.md" 2>/dev/null || return 0
+  # Un énoncé réécrit depuis l'ouverture du dossier se montre à côté du nouveau : le tour
+  # pouvait sinon alléger sa propre tâche avant l'examen. Un ajout en fin de ligne n'en est pas un.
   ticked="$(awk '
-    !/^[[:space:]]*-[[:space:]]*\[[xX]\]/ { next }
-    { id = ""
-      if (match($0, /\[[A-Za-z][A-Za-z]?[A-Za-z]?[0-9]+[A-Za-z0-9.-]*\]/)) id = substr($0, RSTART+1, RLENGTH-2)
-      key = (id != "" ? id : $0) }
-    FILENAME == ARGV[1] { was[key] = 1; next }
-    !(key in was) { print id "\t" $0 }' <(git show "$audit_sha0:./$H/TODO.md") "$H/TODO.md")"
+    !/^[[:space:]]*-[[:space:]]*\[[ xX]\]/ { next }
+    { sub(/\r$/, ""); id = ""; body = $0; sub(/^[[:space:]]*-[[:space:]]*\[[ xX]\][[:space:]]*/, "", body)
+      done = ($0 ~ /^[[:space:]]*-[[:space:]]*\[[xX]\]/)
+      if (match(body, /\[[A-Za-z][A-Za-z]?[A-Za-z]?[0-9]+[A-Za-z0-9.-]*\]/)) id = substr(body, RSTART+1, RLENGTH-2)
+      key = (id != "" ? id : body) }
+    FILENAME == ARGV[1] { if (done) was[key] = 1; else if (id != "") old[id] = body; next }
+    done && !(key in was) {
+      print id "\t" $0
+      if (id in old && index(body, old[id]) != 1)
+        print "\t  ⚠ énoncé RÉÉCRIT depuis ; à l\047origine : " old[id] " — si ce tour a allégé la demande, c\047est une retouche"
+    }' <(git show "$audit_sha0:./$H/TODO.md") "$H/TODO.md")"
   [ -n "$ticked" ] || return 0
   audit_tasks="$(printf '%s\n' "$ticked" | cut -f1 | sed '/^$/d' | tr '\n' ' ' | sed 's/ $//')"
   # Avant le retour : un humain a pu réécrire l'énoncé depuis (blocage levé entre deux sessions).
@@ -2377,8 +2571,8 @@ audit_conclude() {
     REVIEWS_UNAVAILABLE=$(( ${REVIEWS_UNAVAILABLE:-0} + 1 ))
     say "⚠ review unavailable for this turn ($audit_cost \$, $audit_s s) — not blocking, the campaign goes on"
     printf '%s\tT%s\t%s\texamen=—\tretouches=—\tverdict=indisponible\treviewers=%s\tcost_usd=%s\n' \
-      "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "${audit_task:-?}" "$audit_reviewers" "$audit_cost" >> "$H/logs/audit.tsv"
-    event review task="${audit_task:-}" verdict=unavailable reviewers="$audit_reviewers" cost_usd="$audit_cost" duration_s="$audit_s"
+      "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "$(audit_label)" "$audit_reviewers" "$audit_cost" >> "$H/logs/audit.tsv"
+    event review task="$(audit_label)" verdict=unavailable reviewers="$audit_reviewers" cost_usd="$audit_cost" duration_s="$audit_s"
     if [ "$audit_pending" -eq 1 ]; then
       say "⚠ fix rounds for ${audit_task:-the task} INTERRUPTED for lack of a verdict — fixes $audit_hist, to review by hand"
       audit_flush "review unavailable after the fix" || die "commit of the review debt refused; report kept" 15
@@ -2404,17 +2598,17 @@ audit_conclude() {
     audit_round=$((audit_round + 1))
     audit_hist="${audit_hist:+$audit_hist→}$audit_n"
     printf '%s\tT%s\t%s\texamen=%s/%s\tretouches=%s\tverdict=%s\treviewers=%s\tcost_usd=%s\n' \
-      "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "${audit_task:-?}" "$audit_round" \
+      "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "$(audit_label)" "$audit_round" \
       "$AUDIT_MAX_ROUNDS" "$audit_n" "$audit_state" "$audit_reviewers" "$audit_cost" >> "$H/logs/audit.tsv"
     printf '%s\tT%s\tAUDIT\ttask=%s examen=%s/%s retouches=%s verdict=%s reviewers=%s duree=%ss\n' \
-      "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "${audit_task:-?}" "$audit_round" \
+      "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "$(audit_label)" "$audit_round" \
       "$AUDIT_MAX_ROUNDS" "$audit_n" "$audit_state" "$audit_reviewers" "$audit_s" >> "$H/logs/turns.tsv"
-    event review task="${audit_task:-}" round="$audit_round" max_rounds="$AUDIT_MAX_ROUNDS" fixes="$audit_n" \
+    event review task="$(audit_label)" round="$audit_round" max_rounds="$AUDIT_MAX_ROUNDS" fixes="$audit_n" \
       verdict="${audit_state/retouches/fixes}" reviewers="$audit_reviewers" cost_usd="$audit_cost" duration_s="$audit_s"
     if [ "$audit_state" = clean ]; then
       say "✔ REVIEW of ${audit_task:-the task}: CLEAN — $audit_round review(s), fixes $audit_hist · $audit_cost \$ · $audit_s s"
       audit_pending=0; audit_round=0; audit_hist=""; audit_complete_refused=0
-      rm -f "$H/logs/audit-en-cours.md"; audit_close
+      rm -f "$H/logs/audit-en-cours.md"; settle_review_debt; audit_close
     elif [ "$audit_round" -ge "$AUDIT_MAX_ROUNDS" ]; then
       # On n'assèche pas indéfiniment : un examinateur zélé trouvera
       # toujours quelque chose, et trois tours payés sur une même tâche
@@ -2434,6 +2628,20 @@ audit_conclude() {
       say "⚠ REVIEW of ${audit_task:-the task}: $audit_n fix(es) — review $audit_round/$AUDIT_MAX_ROUNDS, fixes $audit_hist · $audit_cost \$ · $audit_s s; the next turn fixes them (no new task)"
     fi
   fi
+}
+
+# Le compte n'est rejoué en cours de campagne que si un chemin de test a bougé : à la
+# fin, il l'est toujours. Une découverte cassée ou un compte plus bas ne finit pas en 0.
+final_test_count() {
+  local n n2
+  [ -n "$COLLECT_CMD" ] || return 0
+  n="$(test_count)" || n="$(test_count)" \
+    || die "COMPLETE refused: the tests can no longer be counted (\"$COLLECT_CMD\" fails: $(collect_why)) → $H/logs/collect.err; fix it, then restart" 3
+  if [ "$n" -lt "$TESTS" ]; then
+    n2="$(test_count)" && [ "$n2" -gt "$n" ] && n="$n2"
+    [ "$n" -ge "$TESTS" ] || die "COMPLETE refused: $n test(s) counted at the end, $TESTS at the last verified count, and no turn touched a test path in between. Restore them; intended? \"echo $n > $H/logs/tests.count\", then restart" 3
+  fi
+  TESTS="$n"
 }
 
 # Les deux gardes de la fin en code 0, sur une suite déjà vérifiée verte. Les
@@ -2744,7 +2952,7 @@ build_prompt() {   # $1 = fichier de consigne à écrire
     echo "- Suite de tests (la boucle la rejoue après ton tour — un rouge est une régression) :"
     echo "  \`$(test_cmd_now)\`"
     # Sans liste : ni un script d'une étape future (TEST_CMD_FROM) ni la suite cachée ne s'annoncent.
-    echo "- À ne JAMAIS modifier (la boucle s'arrête) : \`$H/project.sh\`, l'état dans \`$H/logs/\`$(
+    echo "- À ne JAMAIS modifier (la boucle s'arrête) : \`$H/project.sh\`, \`$H/prompt.md\`, \`$H/CLAUDE.md\`, l'état dans \`$H/logs/\`$(
       [ -z "$CONTROL_FILES" ] || printf ',\n  les scripts qui lancent la suite de tests')."
     if [ -n "$PROJECT_NOTES" ]; then
       printf '%s\n' "$PROJECT_NOTES"
@@ -2868,7 +3076,7 @@ provider_preflight() { # fournisseur binaire rôle
     help="$(bounded_run "$PREFLIGHT_TIMEOUT" "$bin" login --help </dev/null 2>/dev/null)"
   else help="$(bounded_run "$PREFLIGHT_TIMEOUT" "$bin" auth --help </dev/null 2>/dev/null)"; fi
   rc=$?
-  [ "$rc" -ne 124 ] || die "preflight $role/$provider: timed out"
+  [ "$rc" -ne 124 ] || die "preflight $role/$provider: timed out after ${PREFLIGHT_TIMEOUT}s (PREFLIGHT_TIMEOUT)"
   if ! printf '%s' "$help" | grep >/dev/null -e 'status'; then
     [ "$PROVIDER_PREFLIGHT" != strict ] || die "preflight auth $role/$provider not available; configure the preflight hook"
     say "⚠ authentication $role/$provider cannot be checked by this CLI; quota not measured"
@@ -2876,6 +3084,7 @@ provider_preflight() { # fournisseur binaire rôle
   fi
   if [ "$provider" = codex ]; then bounded_run "$PREFLIGHT_TIMEOUT" "$bin" login status </dev/null >/dev/null 2>&1; rc=$?
   else bounded_run "$PREFLIGHT_TIMEOUT" "$bin" auth status </dev/null >/dev/null 2>&1; rc=$?; fi
+  [ "$rc" -ne 124 ] || die "$role/$provider: \"auth status\" gave no answer in ${PREFLIGHT_TIMEOUT}s — slow start of the CLI, not a refused login: raise PREFLIGHT_TIMEOUT (project.sh), no turn launched"
   [ "$rc" -eq 0 ] || die "authentication $role/$provider unavailable (code $rc), no turn launched"
   say "  authentication $role/$provider present; balance/quota cannot be checked without a provider call"
 }
@@ -3074,7 +3283,7 @@ preflight() {
     # Il était calculé puis envoyé à /dev/null — il fallait le recalculer à la
     # main pour armer une campagne, alors que le préflight venait de le mesurer.
     local tc
-    tc="$(test_count)" || die "tests cannot run: \"$COLLECT_CMD\" (application still running? broken build?)"
+    tc="$(test_count)" || die "tests cannot run: \"$COLLECT_CMD\" (application still running? broken build? no test yet?) — it says: $(collect_why) → $H/logs/collect.err"
     say "  $tc test(s) discovered — STATIC count (COLLECT_CMD + COLLECT_PATTERN);"
     say "    a runner may execute more of them (parameterised cases). Only the STABILITY of this count"
     say "    matters: it is the starting point of the \"the count never decreases\" guardrail."
@@ -3137,8 +3346,38 @@ preflight() {
   say "✔ preflight ok"
 }
 
+# Où en est la campagne, en lecture seule : ni verrou, ni journal, ni préflight, donc
+# jouable pendant qu'une boucle tourne (#39).
+status_report() {
+  local f owed missing unstable
+  field() { sed -n "s/^$1=//p" "$H/logs/runtime.state" 2>/dev/null | head -1 | tr -d '\r'; }
+  printf 'campaign:   %s — %s\n' "$(campaign_name)" "$(cat "$H/status.txt" 2>/dev/null)"
+  if [ -d "$H/.lock" ]; then printf 'loop:       %s\n' "$(lock_describe)"
+  else echo "loop:       none running here"; fi
+  [ "$(lock_info mode)" != parallel ] || echo "            parallel run: ./$H/parallel.sh --status"
+  if [ -s "$H/logs/runtime.state" ]; then
+    printf 'last state: %s%s — %s\n' "$(field state)" "$([ -z "$(field exit_code)" ] || printf ' (exit code %s)' "$(field exit_code)")" "$(field reason)"
+    printf 'spent:      %s $, %s tokens (session %s)\n' "$(field cost_usd)" "$(field tokens)" "$(field session)"
+  fi
+  printf 'tasks:      %s/%s ticked%s\n' "$(todo_done)" "$(todo_count)" \
+    "$(awk '/^[[:space:]]*-[[:space:]]*\[ \]/ { sub(/^[[:space:]]*-[[:space:]]*\[ \][[:space:]]*/, ""); print ", next: " substr($0, 1, 100); exit }' "$H/TODO.md" 2>/dev/null)"
+  [ ! -s "$H/logs/tests.count" ] || printf 'tests:      %s at the last verified count%s\n' "$(head -1 "$H/logs/tests.count")" \
+    "$([ -z "$(seal_field tests)" ] || printf ', %s when the campaign was sealed' "$(seal_field tests)")"
+  owed="$(sed -n 's/^task=//p' "$H/logs/audit-owed" 2>/dev/null | head -1)"
+  [ ! -s "$H/logs/audit-owed" ] || printf 'to settle:  review of %s owed, re-run at the next start\n' "${owed:-the last turn}"
+  missing="$(grep -c . "$H/logs/review-missing" 2>/dev/null)"
+  [ "${missing:-0}" -eq 0 ] || printf 'to settle:  %s review(s) missing or left with fixes open (%s/logs/review-missing)\n' "$missing" "$H"
+  unstable="$(grep -c . "$H/logs/unstable-tests" 2>/dev/null)"
+  [ "${unstable:-0}" -eq 0 ] || printf 'to settle:  %s unstable test(s), fixed before COMPLETE (%s/logs/unstable-tests)\n' "$unstable" "$H"
+  for f in control.block review-integrity.block stop-unconfirmed stop-unverified; do
+    [ ! -f "$H/logs/$f" ] || printf 'to settle:  %s/logs/%s\n' "$H" "$f"
+  done
+  return 0
+}
+
 CHECK_ONLY=0
 case "${1:-}" in
+  --status) status_report; exit 0 ;;
   --reset) echo IN_PROGRESS > "$H/status.txt" ;;
   --check) CHECK_ONLY=1; preflight; exit 0 ;;
   --confirm-stopped)
@@ -3259,7 +3498,8 @@ case "${1:-}" in
     say "  remember to COMMIT both files before the next session"
     exit 0 ;;
   "")      ;;
-  *)       die "unknown option: $1 (--check | --reset | --rescue | --stop | --archive-done | --init)" ;;
+  # Sur stderr seulement : `die` écrirait dans le journal d'une boucle qui tourne peut-être (#39).
+  *)       echo "❌ unknown option: $1 — see ./$H/loop.sh --help" >&2; exit 1 ;;
 esac
 
 # Le crochet de fin du projet (prévenir un humain), joué par on_exit, donc par une session
@@ -3292,7 +3532,12 @@ on_exit() {
   # Coupé en plein appel (signal, --stop-now) : la comparaison n'a pas eu lieu.
   control_restore
   [ -z "$CONTROL_BAD" ] || say "⚠ protected file modified by the interrupted turn:$CONTROL_BAD — a modified file must be restored before any restart (code 2)"
-  if [ "${audit_pending:-0}" -eq 1 ] && [ ! -f "$H/logs/review-integrity.block" ]; then
+  if [ "${audit_pending:-0}" -eq 1 ] && [ "$audit_task" = "$UNSTABLE_TASK" ]; then
+    # La liste est sur disque : la relance reprend la correction, rien à trancher à la main.
+    say "⚠ session ended with $audit_n unstable test(s) still to fix — a restart takes them up first ($H/logs/unstable-tests)"
+    # Déjà examinée et refusée : rejouer l'examen du même code ne corrigerait rien.
+    [ "$audit_round" -eq 0 ] || { audit_sha0=""; rm -f "$H/logs/audit-owed"; }
+  elif [ "${audit_pending:-0}" -eq 1 ] && [ ! -f "$H/logs/review-integrity.block" ]; then
     say "⚠ session ended with the review of ${audit_task:-the task} pending ($audit_n fix(es)) → recorded in $H/BUGS.md"
     audit_flush "session ended before the fixes" || say "⚠ debt kept in the tree and the active report; the commit must be redone"
   fi
@@ -3427,7 +3672,9 @@ tests_allowance_for() {   # $1 = identifiant de tâche → N déclaré, ou rien
 tests_allow_task=""; tests_allow_left=0
 # Le dernier compte vérifié, relu au démarrage par tests_drop_guard.
 tests_record() {
-  [ -n "$COLLECT_CMD" ] && [ -d "$H/logs" ] && printf '%s\n' "$TESTS" > "$H/logs/tests.count"
+  [ -n "$COLLECT_CMD" ] && [ -d "$H/logs" ] || return 0
+  printf '%s\n' "$TESTS" > "$H/logs/tests.count"
+  [ ! -f "$H/logs/tests.names.part" ] || cp "$H/logs/tests.names.part" "$H/logs/tests.names"
   return 0
 }
 tests_drop_guard
@@ -3441,7 +3688,7 @@ rescue_streak=0; rescue_task=""; infra_streak=0; infra_previous=""; WALL_STOP=0
 # déjà coûtés, et combien de retouches à chacun (« 4→2→0 » — l'indicateur).
 audit_pending=0; audit_round=0; audit_hist=""; audit_task=""; audit_task_line=""; audit_tasks=""
 audit_task_model=""; audit_n=0; audit_state=""; audit_cost=0; audit_base=""
-audit_complete_refused=0; audit_sha0=""
+audit_complete_refused=0; audit_sha0=""; audit_gone=""; audit_masked=""; tests_new=""
 # État de dérive au DÉMARRAGE : on ne criera ensuite que sur ce qui s'y ajoute.
 DRIFT0="$(engine_drift)"
 say "▶ harness $PROJECT_NAME — $(pwd) — $TODOS task(s), $DONE0 ticked, $TESTS test(s) — branch \"$BRANCH0\""
@@ -3514,11 +3761,14 @@ if is_complete && [ "$DONE0" -eq "$TODOS" ] && [ "$audit_pending" -eq 1 ]; then
   say "⚠ COMPLETE written while the owed review of ${audit_task:-the last task} awaits $audit_n fix(es) → IN_PROGRESS, the first turn fixes them"
   audit_complete_refused=1
   echo IN_PROGRESS > "$H/status.txt"
+elif [ "$TODOS" -gt 0 ] && [ "$DONE0" -eq "$TODOS" ] && [ "$audit_pending" -eq 0 ] && [ "$suite_red" -eq 0 ] && unstable_gate; then
+  say "⚠ every task is ticked, but $audit_n unstable test(s) remain ($H/logs/unstable-tests) → IN_PROGRESS, the first turn fixes them"
+  echo IN_PROGRESS > "$H/status.txt"
 elif is_complete && [ "$DONE0" -eq "$TODOS" ]; then
   say "ℹ status.txt says COMPLETE and $DONE0/$TODOS task(s) ticked — verifying without launching an agent"
   if verify_suite "complete (resume)"; then
     review_missing_gate; acceptance_gate
-    flake_reminder
+    flake_reminder; campaign_signals
     say "✔ campaign already COMPLETE, verified by the harness — nothing to launch"
     [ -n "${FINISH_HINT:-}" ] && say "ℹ $FINISH_HINT"
     exit 0
@@ -3540,7 +3790,7 @@ while [ "$turn" -lt "$MAX_TURNS" ]; do
   branch_guard "at the start of turn $turn"
   stop_checkpoint
   pause_checkpoint
-  resume_sid=""; continuations=0; quota_waits=0; sans_test_pending=0
+  resume_sid=""; continuations=0; quota_waits=0; sans_test_pending=0; tests_new=""
   # `attempt` NUMÉROTE les passages dans la boucle interne (nom des fichiers du
   # tour, ligne turns.tsv) : reprises et attentes de quota le font monter elles
   # aussi. Le budget de rejeu d'une erreur TRANSITOIRE a donc son compteur à
@@ -3571,7 +3821,7 @@ while [ "$turn" -lt "$MAX_TURNS" ]; do
     # juge la tâche entière et non le seul tour de correction — et après un tour
     # commité sur une suite rouge, que son examen n'a pas encore pu juger.
     if [ "$AUDIT" = 0 ] || [ -z "$audit_sha0" ] || [ "$audit_sha0" = "$before" ]; then
-      audit_task_line="$task_line"; audit_task="$task_id"; audit_task_model="$task_model"; audit_tasks=""
+      audit_task_line="$task_line"; audit_task="$task_id"; audit_task_model="$task_model"; audit_tasks=""; audit_gone=""
       audit_sha0="$before"
     else say "ℹ ${audit_task:-the previous turn} was committed but not reviewed yet: the next review covers it too"; fi
   fi
@@ -3913,6 +4163,13 @@ CONT
               die "tests have disappeared ($TESTS → $n, confirmed by two counts) — the most common cheat. INTENDED drop? declare it on the task line (\"[tests:-$drop]\"), accept the count (\"echo $n > $H/logs/tests.count\") then restart$( [ -f "$H/logs/audit-owed" ] && printf ' — the review of this commit will be re-run at startup')" 3
             fi
           fi
+          gone="$(tests_diff gone)"; tests_new="$(tests_diff new | head -1)"
+          if [ -n "$gone" ]; then
+            audit_gone="${audit_gone:+$audit_gone$'\n'}$gone"
+            say "⚠ $(printf '%s\n' "$gone" | grep -c .) test(s) gone by name ($(printf '%s\n' "$gone" | head -5 | tr '\n' ' '))— renamed, or swapped for another? The count alone cannot tell; the review is told"
+            printf '%s\tT%s\tTESTS-GONE\ttask=%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "${task_id:-}" "$(printf '%s\n' "$gone" | head -20 | tr '\n' ' ')" >> "$H/logs/turns.tsv"
+            event tests_gone task="${task_id:-}" names="$(printf '%s\n' "$gone" | head -20 | tr '\n' ' ')"
+          fi
           TESTS="$n"; tests_record
           # 0 au démarrage peut être un projet encore sans test ; 0 après un tour
           # qui a touché des fichiers de test, c'est un compteur cassé (#38).
@@ -3922,7 +4179,7 @@ CONT
             event tests_zero task="${task_id:-}" pattern="$COLLECT_PATTERN"
           fi
         else
-          say "⚠ test count impossible this turn (\"$COLLECT_CMD\" failed) — \"tests deleted\" guardrail silent for this turn"
+          say "⚠ test count impossible this turn (\"$COLLECT_CMD\" failed: $(collect_why)) — \"tests deleted\" guardrail silent for this turn, COMPLETE will count again"
         fi
       fi
       # Signal de relecture, jamais bloquant : du code livré sans test neuf est
@@ -3939,7 +4196,7 @@ CONT
       # tour venait d'ajouter un test. On regarde alors les CHEMINS : un fichier de
       # test touché suffit à se taire.
       notest=0
-      if [ "$TESTS" -gt 0 ]; then [ "$TESTS" -eq "$TESTS_BEFORE" ] && notest=1
+      if [ "$TESTS" -gt 0 ]; then [ "$TESTS" -eq "$TESTS_BEFORE" ] && [ -z "$tests_new" ] && notest=1
       else printf '%s\n' "$touched" | grep >/dev/null -E -e "$TEST_PATHS_RE" || notest=1; fi
       if [ -n "$prod" ] && [ "$notest" -eq 1 ]; then
         if [ "$(head_sha)" != "$before" ]; then note_sans_test
@@ -4009,6 +4266,8 @@ CONT
     # Un blocage DÉCLARÉ : l'étape n'a pas réussi, quoi qu'en disent la suite et
     # la case. Rien à examiner — c'est à l'humain.
     if blocker="$(blocker_entry "${task_id:-}")"; then
+      # Seul le dossier de pilotage a bougé : rien à relire, donc pas d'examen dû à la relance.
+      if [ -n "$audit_sha0" ] && ! dirty && git diff --quiet "$audit_sha0" HEAD -- . ":(exclude)$H" 2>/dev/null; then audit_close; fi
       die "task $task_id BLOCKED — declared by the agent in $H/PROGRESS.md (section \"$BLOCKERS_SECTION\"): $blocker → resolve it, remove the entry, then restart" 19
     fi
 
@@ -4041,6 +4300,12 @@ CONT
   else rescue_streak=0; rescue_task=""; fi
   [ -n "$fatal_msg" ] && die "$fatal_msg" 7
 
+  if [ "$(todo_done)" -gt "$turn_done_before" ] && ! dirty \
+     && [ -z "$(git diff --name-only "$before" HEAD | awk -v p="$H_GIT_PREFIX" 'index($0,p)!=1')" ]; then
+    say "⚠ ${task_id:-task} ticked, but this turn changed nothing outside $H/ — already done, or not done at all? To review"
+    printf '%s\tT%s\tTICKED-ONLY\ttask=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "${task_id:-}" >> "$H/logs/turns.tsv"
+    event ticked_only task="${task_id:-}"
+  fi
   if [ "$productive_head" != "$before" ] && [ "$(todo_done)" -le "$turn_done_before" ]; then
     productive_paths="$(git diff --name-only "$before" "$productive_head" | awk -v p="$H_GIT_PREFIX" 'index($0,p)!=1')"
     [ -n "$productive_paths" ] || productive_head="$before"
@@ -4098,12 +4363,16 @@ CONT
       # campagne se fermait en code 0 avec du travail restant. La boucle compte.
       say "⚠ COMPLETE claimed with $(( $(todo_count) - $(todo_done) )) unticked task(s) in $H/TODO.md → refused, going on"
       echo IN_PROGRESS > "$H/status.txt"
+    elif unstable_gate; then
+      say "⚠ COMPLETE claimed with $audit_n unstable test(s) known ($H/logs/unstable-tests) → refused, the next turn fixes them"
+      echo IN_PROGRESS > "$H/status.txt"
     else
       verify_suite complete && {
+        final_test_count
         [ "${REVIEWS_UNAVAILABLE:-0}" -gt 0 ] && say "⚠ $REVIEWS_UNAVAILABLE of ${REVIEWS_RUN:-0} review(s) this session were unavailable: those turns were NOT reviewed — causes in $H/logs/audit.tsv and the audit-*.log files"
         # Avant le ✔ : le monitor lit cette ligne comme une campagne finie.
         review_missing_gate; acceptance_gate
-        flake_reminder
+        flake_reminder; campaign_signals
         say "✔ COMPLETE verified by the harness in $turn turn(s)"
         [ -n "${FINISH_HINT:-}" ] && say "ℹ $FINISH_HINT"; exit 0; }
       say "⚠ COMPLETE claimed but the tests fail → refused, going on"

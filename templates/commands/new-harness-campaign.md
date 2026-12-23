@@ -33,6 +33,7 @@ Les gabarits vierges sont dans `@@HARNESS@@/templates/` — partir de là plutô
 - `PROTECTED_FILES` : `@@HARNESS@@/SPEC.md` + le nouveau document de référence gelé (le préflight exige que chaque fichier protégé EXISTE — retirer l'ancien s'il n'a plus de rôle).
 - `PROJECT_NOTES` : les contraintes que l'agent doit connaître à chaque tour, si elles ont changé.
 - `prompt.md` : remplacer les références au document de l'ancienne campagne par le nouveau. Ne change rien à la procédure elle-même.
+- `@@HARNESS@@/CLAUDE.md` : le nom de la campagne et « Ce que cette campagne doit savoir ». Il est chargé à chaque tour, et aucun tour n'a le droit d'y toucher : périmé, il le reste jusqu'à la fin.
 - **`loop.sh` ne se touche pas** : il ne connaît aucun projet. Si un besoin semble l'exiger, c'est presque toujours un réglage manquant dans `project.sh` — et toute modification du moteur se valide par `./@@HARNESS@@/selftest.sh`.
 
 ## 5. Rendu

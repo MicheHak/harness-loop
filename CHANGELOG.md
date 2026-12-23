@@ -4,6 +4,49 @@ All notable changes to the engine. Versions follow [semver](https://semver.org/)
 `VERSION` is bumped whenever the engine's behaviour changes, so a project that
 installed the harness months ago can tell which engine it runs.
 
+## 2.16.0 — what a green campaign no longer hides
+
+Closes every finding left open by the two trials of the engine: 13 deliberate attempts
+at fooling it, and an application built with it from start to finish.
+
+### Changed
+- **An unstable test is fixed before the campaign ends** (#43). A reviewer who saw a
+  test fail then pass used to say so in a `CLEAN` report nobody read. It now reports it
+  (`AUDIT_FLAKY:`), the turn is accepted, and `COMPLETE` is refused until a fix turn
+  settles the list kept in `logs/unstable-tests`. `parallel.sh` ends with 22 and hands
+  over to `loop.sh`.
+- **A limit reached is no longer a failure** (#37). Codes 6, 10, 13 and 14 publish
+  `state=limit` in `runtime.state`, to `project_on_exit` and on the monitor.
+- **`prompt.md` and the harness `CLAUDE.md` are guarded** like `project.sh` (code 2): a
+  turn could rewrite the instructions of every later turn.
+- **`COMPLETE` always recounts the tests**: a broken discovery, or a lower count, exits 3.
+
+### Added
+- **`loop.sh --status`** (#39): tasks, tests, spend, last stop, what is left to settle.
+  Read-only, also while a loop runs. An unknown option no longer writes to the log.
+- **The reviewer is shown what a turn could hide**: tests swapped for others at an equal
+  count, text files declared binary (git hid their diff), a task line rewritten since
+  the turn began. It is also told that a frozen rule can be broken by omission.
+- **Warnings at the end of a campaign**: no test added since it was sealed; code files
+  present here but ignored by git, hence absent from a clone. And during it: a task
+  ticked by a turn that changed nothing in the project.
+
+### Fixed
+- A `CLEAN` review that covers a rescue commit ticks its review debt in `BUGS.md`.
+- A review of several tasks is recorded for all of them (`T1+T2`), not for the first.
+- A task declared blocked by a turn that delivered nothing no longer leaves a review owed.
+- "tests cannot run" and "authentication unavailable" now say why: the discovery's own
+  output (`logs/collect.err`), or a CLI too slow to answer.
+- The refusal of a modified frozen objective gives the date of the seal instead of
+  assuming the change was made between two sessions.
+- The templates tell the agent to record an engine defect in `BUGS.md`; opening the
+  public issue is left to a human.
+
+### Upgrading
+- A supervisor that reads `state=failed` for a cap must accept `state=limit`.
+- A task that must edit `prompt.md` or the harness `CLAUDE.md` is now a human's job,
+  between two sessions.
+
 ## 2.15.0 — a green suite was really run, on Android too; the bench refuses to pass on nothing
 
 Found by building a complete Android application with the engine, two campaigns in a row.

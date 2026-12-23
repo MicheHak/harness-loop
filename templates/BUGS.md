@@ -13,11 +13,11 @@
 > La boucle ajoute elle-même une ligne ici quand elle commite un **sauvetage**
 > (travail d'un tour coupé, tests verts mais tâche non relue).
 >
-> ⚠ **Un défaut DU MOTEUR ne se range pas ici — ou pas seulement.** Ce fichier
-> est la file de CE projet. Si ce qui cloche vient du harness lui-même (la
-> boucle, le préflight, le banc, `init.sh`, une commande, un message trompeur),
-> c'est la **règle 4** qui s'applique : ouvrir une **issue GitHub sur
-> MicheHak/harness-loop**, tout de suite. Ce dépôt est public : l'issue décrit le
+> ⚠ **Un défaut DU MOTEUR ne s'arrête pas ici.** Si ce qui cloche vient du
+> harness lui-même (la boucle, le préflight, le banc, `init.sh`, une commande, un
+> message trompeur), l'agent l'écrit ici, préfixé « moteur : », et l'**humain** en
+> ouvre une **issue GitHub sur MicheHak/harness-loop** (règle 4) : l'agent, lui, ne
+> publie rien. Ce dépôt est public : l'issue décrit le
 > défaut du moteur, jamais ce projet (ni nom, ni code, ni donnée). Le corriger ici serait perdu au prochain
 > portage (règle 3), et le taire condamne le projet suivant à le redécouvrir.
 > Dire ce qui était attendu, ce qui s'est produit, et comment le reproduire.
