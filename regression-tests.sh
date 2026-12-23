@@ -1,5 +1,12 @@
 #!/usr/bin/env bash
 # Sourcé par selftest.sh : utilise ses dépôts jetables et son faux agent.
+# Sans son setup(), chaque « cd "$d" » reste sur place et les commits du banc
+# atterrissent dans le dépôt APPELANT (vécu : 4 commits parasites chez un hôte).
+if ! declare -F setup >/dev/null 2>&1; then
+  echo "❌ regression-tests.sh ne se lance pas seul : ses cas commiteraient dans le dépôt courant." >&2
+  echo "   Lancer : $(dirname "${BASH_SOURCE[0]}")/selftest.sh <filtre>" >&2
+  return 64 2>/dev/null || exit 64
+fi
 if [ "$FILTER" = "" ] || case "robustesse-audit" in *"$FILTER"*) true ;; *) false ;; esac; then
   echo "── Régressions de l'audit : verdicts, dette, budgets, intégrité, délais ──"
   if python3 -c 'import json' >/dev/null 2>&1; then test_python=python3; else test_python=python; fi

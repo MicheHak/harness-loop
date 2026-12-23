@@ -2139,6 +2139,35 @@ if [ "$FILTER" = "" ] || case "report" in *"$FILTER"*) true ;; *) false ;; esac;
   fi
 fi
 
+# ── Le banc lui-même ── un filtre inconnu rendait un vert qui n'avait rien joué,
+# et regression-tests.sh lancé seul commitait dans le dépôt de l'appelant.
+if [ "$FILTER" = "" ] || case "garde-banc" in *"$FILTER"*) true ;; *) false ;; esac; then
+  echo "── Le banc lui-même : filtre inconnu, fichier de cas lancé seul ──"
+  # Le banc rejoué ici ne récurse pas : son filtre ne correspond à rien.
+  out="$(KEEP=0 bash "$HERE/selftest.sh" zzz-inconnu 2>&1)"; got=$?; x=""
+  [ "$got" -ne 0 ] || x="$x code=0"
+  case "$out" in *"comme documenté"*) x="$x faux-vert" ;; esac
+  case "$out" in *"Aucun cas joué pour « zzz-inconnu »"*) ;; *) x="$x message" ;; esac
+  # Un nom par source : section du banc, cas « expect », section de regression-tests.sh.
+  for name in reprise rescue-vert agent-instruction; do
+    case "$out" in *" $name "*) ;; *) x="$x $name-non-listé" ;; esac
+  done
+  [ -z "$x" ] && ok "garde-banc-filtre-inconnu (code $got, rien n'est déclaré conforme, filtres listés)" \
+              || { ko "garde-banc-filtre-inconnu :$x"; printf '%s\n' "$out" | tail -4 | sed 's/^/      /'; }
+
+  # FILTER et ROOT bornent les dégâts au jetable le jour où la garde disparaît ;
+  # le fichier non suivi est le travail en cours qu'un « git add -A » embarquerait.
+  d="$(setup "garde-banc-lance-seul")"; x=""
+  before="$(git -C "$d" rev-parse HEAD 2>/dev/null)"; mkdir -p "$d.root" && echo wip > "$d/wip.txt"
+  ( cd "$d" && FILTER=agent-instruction ROOT="$d.root" bash "$HERE/regression-tests.sh" > "$d.out" 2>&1 ); got=$?
+  [ "$got" -eq 64 ] || x="$x code=$got"
+  grep -q 'selftest.sh <filtre>' "$d.out" || x="$x message"
+  { [ -n "$before" ] && [ "$(git -C "$d" rev-parse HEAD)" = "$before" ]; } || x="$x commit"
+  [ "$(git -C "$d" status --porcelain --ignored)$(ls -A "$d.root")" = "?? wip.txt" ] || x="$x fichiers"
+  [ -z "$x" ] && ok "garde-banc-lance-seul (regression-tests.sh refuse, ni commit ni fichier)" \
+              || { ko "garde-banc-lance-seul :$x"; tail -4 "$d.out" 2>/dev/null | sed 's/^/      /'; }
+fi
+
 # ── Les DEUX RÈGLES ABSOLUES ──────────────────────────────────────────────
 # `lint.sh` les fait respecter. Encore faut-il qu'il SACHE échouer : un linter
 # toujours vert est pire que pas de linter, il donne une garantie fausse. On lui
@@ -2666,6 +2695,13 @@ echo
 if [ "$FAIL" -gt 0 ]; then
   printf 'Cas en échec :%b\n' "$FAILED_CASES"
   echo "Rejouer un cas seul en gardant le dépôt :  KEEP=1 ./harness/selftest.sh <motif>"
+  exit 1
+fi
+# Rien de joué n'est jamais un vert, même quand la section existe mais que son outil manque.
+if [ "$PASS" -eq 0 ]; then
+  echo "Aucun cas joué pour « $FILTER » : rien n'a été vérifié (filtre inconnu, ou outil absent signalé par « · » plus haut)."
+  echo "Filtres connus (un morceau suffit) : $(sed -n -e 's/^if \[ "$FILTER" = "" \] || case "\([^"]*\)" in .*/\1/p' \
+    -e 's/.*expect  *"\([^"$]*\)".*/\1/p' "$HERE/selftest.sh" "$HERE/regression-tests.sh" 2>/dev/null | tr '\n' ' ')"
   exit 1
 fi
 echo "Le moteur se comporte comme documenté."
