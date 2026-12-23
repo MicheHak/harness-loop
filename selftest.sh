@@ -866,6 +866,23 @@ if [ "$FILTER" = "" ] || case "flake" in *"$FILTER"*) true ;; *) false ;; esac; 
   [ -z "$x" ] && ok "rejeu-cout-annonce (politique annoncée, durée, rejeux restants, rappel VERIFY_RETRIES=0)" \
               || ko "rejeu-cout-annonce :$x"
 
+  # Le flake se rappelle à la fin, une ligne, sans compter pour un flake de plus. Relance :
+  # celui d'une campagne passée (avant la ligne CAMPAIGN) ne compte pas ; sans flake, rien.
+  x=""; reminder='⚠ 1 flake(s) in this campaign'
+  [ "$(grep -c "$reminder" "$d.out")" = 1 ] || x="$x rappel-absent-a-la-fin"
+  monitor_sees "$d/harness/logs/loop.log" 'S.flakes === 1' || x="$x rappel-compte-comme-flake"
+  notes="$d/harness/logs/turns.tsv"
+  { printf '2026-01-01 00:00:00\tT1\tFLAKE\told\n2026-01-01 00:00:01\tT0\tCAMPAIGN\tb\ta\n'; cat "$notes"; } > "$d.notes" && mv "$d.notes" "$notes"
+  MT=1 run_loop "$d" "commit-test"; got=$?
+  [ "$got" -eq 0 ] && grep -q 'campaign already COMPLETE' "$d.out" || x="$x relance-code-$got"
+  [ "$(grep -c "$reminder" "$d.out")" = 1 ] || x="$x rappel-absent-a-la-relance"
+  printf '2099-01-01 00:00:00\tT0\tCAMPAIGN\tc\tb\n' >> "$notes"
+  MT=1 run_loop "$d" "commit-test"; got=$?
+  [ "$got" -eq 0 ] && grep -q 'campaign already COMPLETE' "$d.out" || x="$x campagne-suivante-code-$got"
+  grep -q 'flake(s) in this campaign' "$d.out" && x="$x rappel-sans-flake"
+  [ -z "$x" ] && ok "flake-rappele-a-la-fin (les deux fins, campagne en cours seulement)" \
+              || { ko "flake-rappele-a-la-fin :$x"; tail -6 "$d.out" 2>/dev/null | sed 's/^/      /'; }
+
   # VERIFY_RETRIES=0 restaure l'ancien comportement : le flake compte rouge.
   d="$(setup "verif-flake-off")"
   printf '#!/usr/bin/env bash\nif [ -f ../verif-flake-off.marqueur ]; then exit 0; fi\ntouch ../verif-flake-off.marqueur\nexit 1\n' > "$d/flaky.sh"
@@ -1671,6 +1688,45 @@ if [ "$FILTER" = "" ] || case "demarrage" in *"$FILTER"*) true ;; *) false ;; es
   [ -z "$pub_ko" ] && ok "init-pubspec-departage-flutter-et-dart" \
                    || ko "init-pubspec-departage-flutter-et-dart :$pub_ko"
 
+  # Un vert rendu depuis un cache n'a rien exécuté : la commande proposée doit
+  # FORCER le rejeu. Et la collecte doit compter les tests de CHAQUE module — un
+  # motif ancré à la racine en compte 0, et l'anti-triche est inerte. Elle est
+  # donc jouée pour de vrai, sur un test à la racine et un dans un module.
+  # `android` est une variante détectée de gradle : le manifeste seul la décide.
+  mod_ko=""
+  for variante in go maven gradle android; do
+    sd="$ROOT/modules-$variante"; mkdir -p "$sd/harness" "$sd/src/test" "$sd/app/src/test" "$sd/app/src/main"
+    case "$variante" in
+      go)      sig=go.mod;       want='go test -count=1 ./...|true; go build ./...' ;;
+      maven)   sig=pom.xml;      want='mvn -q test|true; mvn -q -DskipTests compile' ;;
+      gradle)  sig=build.gradle; want='./gradlew cleanTest test --no-build-cache|true; ./gradlew assemble' ;;
+      android) sig=build.gradle; want='./gradlew testDebugUnitTest --rerun|true; ./gradlew assembleDebug'
+               : > "$sd/app/src/main/AndroidManifest.xml" ;;
+    esac
+    : > "$sd/$sig"; : > "$sd/app/$sig"
+    if [ "$variante" = go ]; then
+      printf 'func TestA(t *testing.T) {}\n' | tee "$sd/a_test.go" > "$sd/app/b_test.go"
+    else
+      printf '@Test\n' | tee "$sd/src/test/A.java" > "$sd/app/src/test/B.java"
+    fi
+    ( cd "$sd" && git init -q . && cp -r "$HERE/templates" harness/ && cp "$HERE/init.sh" harness/ \
+        && bash harness/init.sh >"$sd.out" 2>&1 && git add -A >/dev/null 2>&1 )
+    got="$(cd "$sd" && STOP_APP=true bash -c '. harness/project.sh; printf "%s|%s" "$TEST_CMD" "$BUILD_CMD"' 2>/dev/null)"
+    [ "$got" = "true; $want" ] || mod_ko="$mod_ko $variante(« $got »)"
+    n="$(cd "$sd" && bash -c '. harness/project.sh; eval "$COLLECT_CMD" | grep -cE -e "$COLLECT_PATTERN"' 2>/dev/null)"
+    [ "$n" = 2 ] || mod_ko="$mod_ko $variante(compte=$n)"
+    grep -q 'SECONDARY' "$sd.out" && mod_ko="$mod_ko $variante(module pris pour une seconde pile)"
+  done
+  # La même application Android en pile SECONDAIRE garde ses propres tâches.
+  sd="$ROOT/modules-secondaire"; mkdir -p "$sd/harness" "$sd/mobile"
+  cp -r "$ROOT/modules-android/app" "$ROOT/modules-android/build.gradle" "$sd/mobile/"
+  printf '{"name":"racine"}\n' > "$sd/package.json"
+  ( cd "$sd" && git init -q . && git add -A >/dev/null 2>&1 && cp -r "$HERE/templates" harness/ \
+      && cp "$HERE/init.sh" harness/ && bash harness/init.sh >"$sd.out" 2>&1 )
+  grep -qF '( cd mobile && ./gradlew testDebugUnitTest --rerun )' "$sd.out" || mod_ko="$mod_ko android-secondaire"
+  [ -z "$mod_ko" ] && ok "init-rejoue-et-compte-chaque-module (go, maven, gradle, android)" \
+                   || ko "init-rejoue-et-compte-chaque-module :$mod_ko"
+
   # Le dépôt polyglotte : init.sh doit VOIR la seconde pile dans un sous-dossier
   # (à toute profondeur — un dépôt multi-piles range ses applications sous apps/) et
   # l'écrire dans le project.sh généré ET dans sa sortie.
@@ -1702,6 +1758,7 @@ if [ "$FILTER" = "" ] || case "demarrage" in *"$FILTER"*) true ;; *) false ;; es
   printf 'name: appli\ndependencies:\n  flutter:\n    sdk: flutter\n' > "$sd/pubspec.yaml"
   printf "void main() { test('a', () {}); testWidgets('b', (t) async {}); }\n" > "$sd/test/x_test.dart"
   printf 'android { compileSdk 34 }\n' > "$sd/android/app/build.gradle"
+  mkdir -p "$sd/android/app/src/main"; : > "$sd/android/app/src/main/AndroidManifest.xml"
   printf '{"name":"functions","scripts":{"test":"mocha"}}\n' > "$sd/functions/package.json"
   printf "it('repond 200', () => {});\nit('refuse un jeton', () => {});\n" > "$sd/functions/test/api.test.ts"
   ( cd "$sd" && git init -q . && git config user.email b@h.l && git config user.name B \
@@ -2097,6 +2154,35 @@ if [ "$FILTER" = "" ] || case "report" in *"$FILTER"*) true ;; *) false ;; esac;
   else
     ko "report"; printf '%s\n' "$out"
   fi
+fi
+
+# ── Le banc lui-même ── un filtre inconnu rendait un vert qui n'avait rien joué,
+# et regression-tests.sh lancé seul commitait dans le dépôt de l'appelant.
+if [ "$FILTER" = "" ] || case "garde-banc" in *"$FILTER"*) true ;; *) false ;; esac; then
+  echo "── Le banc lui-même : filtre inconnu, fichier de cas lancé seul ──"
+  # Le banc rejoué ici ne récurse pas : son filtre ne correspond à rien.
+  out="$(KEEP=0 bash "$HERE/selftest.sh" zzz-inconnu 2>&1)"; got=$?; x=""
+  [ "$got" -ne 0 ] || x="$x code=0"
+  case "$out" in *"comme documenté"*) x="$x faux-vert" ;; esac
+  case "$out" in *"Aucun cas joué pour « zzz-inconnu »"*) ;; *) x="$x message" ;; esac
+  # Un nom par source : section du banc, cas « expect », section de regression-tests.sh.
+  for name in reprise rescue-vert agent-instruction; do
+    case "$out" in *" $name "*) ;; *) x="$x $name-non-listé" ;; esac
+  done
+  [ -z "$x" ] && ok "garde-banc-filtre-inconnu (code $got, rien n'est déclaré conforme, filtres listés)" \
+              || { ko "garde-banc-filtre-inconnu :$x"; printf '%s\n' "$out" | tail -4 | sed 's/^/      /'; }
+
+  # FILTER et ROOT bornent les dégâts au jetable le jour où la garde disparaît ;
+  # le fichier non suivi est le travail en cours qu'un « git add -A » embarquerait.
+  d="$(setup "garde-banc-lance-seul")"; x=""
+  before="$(git -C "$d" rev-parse HEAD 2>/dev/null)"; mkdir -p "$d.root" && echo wip > "$d/wip.txt"
+  ( cd "$d" && FILTER=agent-instruction ROOT="$d.root" bash "$HERE/regression-tests.sh" > "$d.out" 2>&1 ); got=$?
+  [ "$got" -eq 64 ] || x="$x code=$got"
+  grep -q 'selftest.sh <filtre>' "$d.out" || x="$x message"
+  { [ -n "$before" ] && [ "$(git -C "$d" rev-parse HEAD)" = "$before" ]; } || x="$x commit"
+  [ "$(git -C "$d" status --porcelain --ignored)$(ls -A "$d.root")" = "?? wip.txt" ] || x="$x fichiers"
+  [ -z "$x" ] && ok "garde-banc-lance-seul (regression-tests.sh refuse, ni commit ni fichier)" \
+              || { ko "garde-banc-lance-seul :$x"; tail -4 "$d.out" 2>/dev/null | sed 's/^/      /'; }
 fi
 
 # ── Les DEUX RÈGLES ABSOLUES ──────────────────────────────────────────────
@@ -2626,6 +2712,13 @@ echo
 if [ "$FAIL" -gt 0 ]; then
   printf 'Cas en échec :%b\n' "$FAILED_CASES"
   echo "Rejouer un cas seul en gardant le dépôt :  KEEP=1 ./harness/selftest.sh <motif>"
+  exit 1
+fi
+# Rien de joué n'est jamais un vert, même quand la section existe mais que son outil manque.
+if [ "$PASS" -eq 0 ]; then
+  echo "Aucun cas joué pour « $FILTER » : rien n'a été vérifié (filtre inconnu, ou outil absent signalé par « · » plus haut)."
+  echo "Filtres connus (un morceau suffit) : $(sed -n -e 's/^if \[ "$FILTER" = "" \] || case "\([^"]*\)" in .*/\1/p' \
+    -e 's/.*expect  *"\([^"$]*\)".*/\1/p' "$HERE/selftest.sh" "$HERE/regression-tests.sh" 2>/dev/null | tr '\n' ' ')"
   exit 1
 fi
 echo "Le moteur se comporte comme documenté."

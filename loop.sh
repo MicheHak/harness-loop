@@ -1391,6 +1391,14 @@ verify_suite() {   # $1 = contexte (tour N, sauvetage, complete) ; $2 = acceptan
   say "   test suite output (run $i red in $t0 s, no re-run left): $VERIFY_LOG"
   return 1
 }
+# Un flake dit une fois, des tours plus tôt, s'oublie : la fin le rappelle. Compté dans
+# turns.tsv, donc sessions précédentes comprises. Jamais « ⚠ FLAKE: » : le monitor compte ces lignes.
+flake_reminder() {
+  local n
+  n="$(awk -F '\t' '$3 == "CAMPAIGN" {n = 0} $3 == "FLAKE" {n++} END {print n + 0}' "$H/logs/turns.tsv" 2>/dev/null)"
+  [ "${n:-0}" -gt 0 ] || return 0
+  say "⚠ $n flake(s) in this campaign (suite red, then green on the re-run): this green may not hold on the next run — see the FLAKE lines of $H/logs/turns.tsv"
+}
 head_sha()    { git rev-parse HEAD 2>/dev/null || echo none; }
 # Sans liste, `sha256` lirait stdin et la boucle se figerait : on rend une
 # empreinte constante, le garde-fou se désactive de lui-même.
@@ -3510,6 +3518,7 @@ elif is_complete && [ "$DONE0" -eq "$TODOS" ]; then
   say "ℹ status.txt says COMPLETE and $DONE0/$TODOS task(s) ticked — verifying without launching an agent"
   if verify_suite "complete (resume)"; then
     review_missing_gate; acceptance_gate
+    flake_reminder
     say "✔ campaign already COMPLETE, verified by the harness — nothing to launch"
     [ -n "${FINISH_HINT:-}" ] && say "ℹ $FINISH_HINT"
     exit 0
@@ -4094,6 +4103,7 @@ CONT
         [ "${REVIEWS_UNAVAILABLE:-0}" -gt 0 ] && say "⚠ $REVIEWS_UNAVAILABLE of ${REVIEWS_RUN:-0} review(s) this session were unavailable: those turns were NOT reviewed — causes in $H/logs/audit.tsv and the audit-*.log files"
         # Avant le ✔ : le monitor lit cette ligne comme une campagne finie.
         review_missing_gate; acceptance_gate
+        flake_reminder
         say "✔ COMPLETE verified by the harness in $turn turn(s)"
         [ -n "${FINISH_HINT:-}" ] && say "ℹ $FINISH_HINT"; exit 0; }
       say "⚠ COMPLETE claimed but the tests fail → refused, going on"

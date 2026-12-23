@@ -145,9 +145,10 @@ eval "$(sed -n '/^tests_declarations()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^campaign_name()/p; /^seal_field()/p; /^seal_is_current()/,/^}/p; /^seal_check()/,/^}/p; /^prot_sha()/,/; }$/p' "$H/loop.sh")"
 eval "$(sed -n '/^on_exit_hook()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^review_missing_gate()/,/^}/p' "$H/loop.sh")"
+eval "$(sed -n '/^flake_reminder()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^blocker_entry()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^cmd_words()/p; /^cmd_scripts()/,/^}/p; /^control_name()/,/^}/p; /^control_init()/,/^}/p; /^control_sums()/p' "$H/loop.sh")"
-for fn in control_gate cmd_words cmd_scripts control_name control_sums control_init stop_agent_tree bounded_run verify_script test_count dirty tests_declarations campaign_name seal_field seal_is_current seal_check prot_sha on_exit_hook review_missing_gate blocker_entry; do
+for fn in control_gate cmd_words cmd_scripts control_name control_sums control_init stop_agent_tree bounded_run verify_script test_count dirty tests_declarations campaign_name seal_field seal_is_current seal_check prot_sha on_exit_hook review_missing_gate flake_reminder blocker_entry; do
   [ "$(type -t "$fn")" = function ] || {
     echo "❌ cannot extract \"$fn\" from $H/loop.sh (engine modified?) — re-run ./$H/lint.sh" >&2
     exit 1
@@ -337,7 +338,8 @@ par_verify() {   # $1 = étiquette
 }
 # Même validation et même annonce du coût que verify_suite (loop.sh, #30) : sans
 # elles, `1+1` faisait 0 rejeu sans le dire et `08` était refusé (issue #34). Pas
-# de note VERIFY : le chef n'écrit pas dans turns.tsv, son journal est parallel.log.
+# de note VERIFY : le journal du chef est parallel.log. Un flake, lui, va dans turns.tsv
+# à côté de ceux des ouvriers : c'est là que flake_reminder et report.py le comptent.
 par_suite() {   # $1 = contexte — rejeu d'un rouge, comme verify_suite
   local n="$VERIFY_RETRIES" i=1 t0
   case "$n" in ''|*[!0-9]*|????*) say "⚠ VERIFY_RETRIES=\"$n\" is not an integer from 0 to 999: no re-run"; n=0 ;; esac
@@ -346,7 +348,11 @@ par_suite() {   # $1 = contexte — rejeu d'un rouge, comme verify_suite
   while :; do
     t0="$(date +%s)"
     if par_verify "$1 · run $i"; then
-      [ "$i" -gt 1 ] && say "⚠ FLAKE: suite red on run $((i-1)), green on run $i ($1) — keep an eye on the health of the test suite"
+      if [ "$i" -gt 1 ]; then
+        say "⚠ FLAKE: suite red on run $((i-1)), green on run $i ($1) — keep an eye on the health of the test suite"
+        printf '%s\tT0\tFLAKE\tred on run %s, green on run %s (%s)\n' \
+          "$(date '+%Y-%m-%d %H:%M:%S')" "$((i-1))" "$i" "$1" >> "$H/logs/turns.tsv"
+      fi
       return 0
     fi
     [ "$i" -gt "$n" ] && break
@@ -1055,6 +1061,7 @@ if [ "$(todo_done)" -eq "$(todo_count)" ] && [ "$(todo_count)" -gt 0 ]; then
   fi
   say "ℹ campaign total: $(campaign_totals)"
   review_missing_gate
+  flake_reminder
   say "✔ campaign COMPLETE: $(todo_count) task(s) ticked, green suite certified"
   [ -n "${FINISH_HINT:-}" ] && say "ℹ $FINISH_HINT"
 else

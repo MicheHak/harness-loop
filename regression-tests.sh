@@ -1,5 +1,12 @@
 #!/usr/bin/env bash
 # Sourcé par selftest.sh : utilise ses dépôts jetables et son faux agent.
+# Sans son setup(), chaque « cd "$d" » reste sur place et les commits du banc
+# atterrissent dans le dépôt APPELANT (vécu : 4 commits parasites chez un hôte).
+if ! declare -F setup >/dev/null 2>&1; then
+  echo "❌ regression-tests.sh ne se lance pas seul : ses cas commiteraient dans le dépôt courant." >&2
+  echo "   Lancer : $(dirname "${BASH_SOURCE[0]}")/selftest.sh <filtre>" >&2
+  return 64 2>/dev/null || exit 64
+fi
 if [ "$FILTER" = "" ] || case "robustesse-audit" in *"$FILTER"*) true ;; *) false ;; esac; then
   echo "── Régressions de l'audit : verdicts, dette, budgets, intégrité, délais ──"
   if python3 -c 'import json' >/dev/null 2>&1; then test_python=python3; else test_python=python; fi
@@ -1363,6 +1370,17 @@ if [ "$FILTER" = "" ] || case "parallele" in *"$FILTER"*) true ;; *) false ;; es
     [ -z "$x" ] && ok "par-verify-retries-$v ($want run(s) au chef, coût annoncé)" \
                 || { ko "par-verify-retries-$v :$x"; tail -6 "$d.par.out"; }
   done
+
+  # ── Les flakes rappelés à la fin : un chez l'ouvrier, un chez le chef, marqueurs HORS du dépôt ──
+  d="$(setup par-flake)"; x=""
+  par_todo "$d" '- [ ] **[T1]** seule'
+  PAR_TEST_CMD='m=../par-flake.worker; [ -d harness/logs/parallel ] && m=../par-flake.lead; [ -f "$m" ] || { touch "$m"; exit 1; }; bash run-tests.sh' \
+    run_par "$d" 1 'commit-task complete'; got=$?
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  grep -q '⚠ 2 flake(s) in this campaign' "$d.par.out" || x="$x rappel-absent"
+  grep -q 'FLAKE.*integration \[T1\]' "$d/harness/logs/turns.tsv" || x="$x note-du-chef-absente"
+  [ -z "$x" ] && ok "par-flake-rappele (ouvrier et chef comptés à la fin)" \
+              || { ko "par-flake-rappele :$x"; tail -8 "$d.par.out"; grep FLAKE "$d/harness/logs/turns.tsv"; }
 fi
 
 if [ "$FILTER" = "" ] || case "control-integrity" in *"$FILTER"*) true ;; *) false ;; esac; then

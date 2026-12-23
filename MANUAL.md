@@ -198,6 +198,13 @@ Claude Code dans `.claude/commands/` — un dossier que la plupart des dépôts
 n'ont pas, et sans lequel aucune des neuf commandes n'existe. Il n'écrase rien
 sans `--force`.
 
+Une application Android (un `src/main/AndroidManifest.xml` dans un module) est un
+projet `gradle` auquel sont proposées ses propres tâches, `testDebugUnitTest` et
+`assembleDebug`. ⚠ `testDebugUnitTest` ne joue pas les tests des modules JVM purs
+du même dépôt : leur ajouter `:<module>:test --rerun`. Pour Gradle et Go, la
+commande proposée force le rejeu des tests (`cleanTest`, `--rerun`, `-count=1`) :
+sans cela, un résultat en cache rend un vert où rien n'a été exécuté.
+
 Il cherche aussi, **dans les sous-dossiers et à toute profondeur**, les
 signatures d'autres piles (`apps/api/package.json`, `apps/mobile/pubspec.yaml`…)
 et écrit son avertissement dans le `project.sh` généré **et** dans sa sortie
@@ -476,7 +483,9 @@ PowerShell.
   0 = coupé) : un flake d'environnement (worker zombie, verrou résiduel) ne
   survit pas à deux runs, une vraie régression échoue les deux. Le « rouge
   puis vert » est signalé (tag `FLAKE`, supervision + `turns.tsv`) — c'est un
-  signal de santé de la suite. Le rejeu est **intégral** : `TEST_CMD` est
+  signal de santé de la suite, rappelé en une ligne à côté du message de fin
+  (`COMPLETE` vérifié, code 0 inchangé) avec le nombre de flakes de la campagne,
+  sessions précédentes comprises. Le rejeu est **intégral** : `TEST_CMD` est
   opaque, la boucle n'en connaît le code qu'à la fin, et ne lit jamais son
   journal pour deviner un échec définitif. Une suite longue (plusieurs minutes,
   bout-en-bout) qui échoue pour de vrai coûte donc deux passes complètes avant
@@ -944,7 +953,8 @@ ouvrier 2 : worktree ../projet-par-t4, branche par/t4, loop.sh NORMAL ─┤─�
   `logs/parallel/logs/<tâche>-r<rejeu>/` avant que son worktree disparaisse, et
   ses lignes rejoignent `turns.tsv`, `audit.tsv` et `events.jsonl` du chef : le monitor voit
   les tours, le coût, les jetons et les examens de la campagne. La fin du chef
-  affiche le total (`ℹ campaign total: …`).
+  affiche le total (`ℹ campaign total: …`) et rappelle les flakes, les siens et
+  ceux des ouvriers.
 - **Fichiers de contrôle** (cf. `CONTROL_FILES`) : l'ouvrier qui les modifie sort
   en code 2 et sa tâche est refaite, puis échoue (code 20) ; le chef refuse aussi
   d'intégrer une branche qui les touche. Il ne compare pas son propre dossier
@@ -1107,15 +1117,15 @@ d'une campagne entière, après coup. Il prend le dossier du harness ou son
 `logs/`, en accepte plusieurs (une colonne par campagne ; celles qui se sont
 suivies dans le même projet ont chacune la leur, séparées par la ligne `CAMPAIGN`
 que la boucle écrit dans `turns.tsv` quand le sceau change de campagne) et ne lit que
-`logs/turns.tsv` et `logs/audit.tsv` — plus `TODO.md` et `TODO-archive.md` pour
-les cases cochées. Une valeur que ces fichiers ne portent pas s'affiche `n/a`
-(`null` en JSON), jamais `0` : une campagne ancienne, sans note `VERIFY` ni
+`logs/turns.tsv` et `logs/audit.tsv` — plus `TODO.md`, `TODO-archive.md` et le
+sceau `logs/gel.sha` pour les cases cochées. Une valeur que ces fichiers ne
+portent pas s'affiche `n/a` (`null` en JSON), jamais `0` : une campagne ancienne, sans note `VERIFY` ni
 `REVIEW`, reste lisible.
 
 | Ligne | Ce qu'elle compte |
 |---|---|
 | `sessions` | valeurs distinctes de `campaign_session=` sur les lignes de tentative |
-| `tasks worked` · `reviewed` · `ticked` | tâches (`task=`) qui ont eu une tentative ; tâches qui ont reçu un verdict (`audit.tsv`) ; cases cochées (`n/a` pour une campagne passée : `TODO.md` est celui de la campagne en cours) |
+| `tasks worked` · `reviewed` · `ticked` | tâches (`task=`) qui ont eu une tentative ; tâches qui ont reçu un verdict (`audit.tsv`) ; cases cochées (`n/a` pour une campagne passée : `TODO.md` est celui de la campagne en cours ; `n/a` aussi quand son titre « … » n'est plus celui du sceau, la campagne suivante étant écrite mais pas lancée) |
 | `attempts`, `turns`, `… per task` | une ligne `essaiN` est une tentative ; un tour est un couple (session, `T<n>`) par tâche, car `turn` repart à zéro à chaque session. Les moyennes « par tâche » divisent le total de la campagne par `tasks worked` |
 | `cost` / `tokens`, `execution` / `review` | exécution : les lignes de tentative ; examen : les notes `REVIEW`, une par appel d'examinateur (deux en double examen). `(+N unpriced)` : des appels sans prix publié manquent au total, qui n'est qu'un minimum |
 | `unpriced calls` | appels dont `cost_usd` n'est pas un nombre : Codex, tour coupé, CLI mort sans ligne de bilan |
