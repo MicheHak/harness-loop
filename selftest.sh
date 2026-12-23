@@ -866,6 +866,23 @@ if [ "$FILTER" = "" ] || case "flake" in *"$FILTER"*) true ;; *) false ;; esac; 
   [ -z "$x" ] && ok "rejeu-cout-annonce (politique annoncée, durée, rejeux restants, rappel VERIFY_RETRIES=0)" \
               || ko "rejeu-cout-annonce :$x"
 
+  # Le flake se rappelle à la fin, une ligne, sans compter pour un flake de plus. Relance :
+  # celui d'une campagne passée (avant la ligne CAMPAIGN) ne compte pas ; sans flake, rien.
+  x=""; reminder='⚠ 1 flake(s) in this campaign'
+  [ "$(grep -c "$reminder" "$d.out")" = 1 ] || x="$x rappel-absent-a-la-fin"
+  monitor_sees "$d/harness/logs/loop.log" 'S.flakes === 1' || x="$x rappel-compte-comme-flake"
+  notes="$d/harness/logs/turns.tsv"
+  { printf '2026-01-01 00:00:00\tT1\tFLAKE\told\n2026-01-01 00:00:01\tT0\tCAMPAIGN\tb\ta\n'; cat "$notes"; } > "$d.notes" && mv "$d.notes" "$notes"
+  MT=1 run_loop "$d" "commit-test"; got=$?
+  [ "$got" -eq 0 ] && grep -q 'campaign already COMPLETE' "$d.out" || x="$x relance-code-$got"
+  [ "$(grep -c "$reminder" "$d.out")" = 1 ] || x="$x rappel-absent-a-la-relance"
+  printf '2099-01-01 00:00:00\tT0\tCAMPAIGN\tc\tb\n' >> "$notes"
+  MT=1 run_loop "$d" "commit-test"; got=$?
+  [ "$got" -eq 0 ] && grep -q 'campaign already COMPLETE' "$d.out" || x="$x campagne-suivante-code-$got"
+  grep -q 'flake(s) in this campaign' "$d.out" && x="$x rappel-sans-flake"
+  [ -z "$x" ] && ok "flake-rappele-a-la-fin (les deux fins, campagne en cours seulement)" \
+              || { ko "flake-rappele-a-la-fin :$x"; tail -6 "$d.out" 2>/dev/null | sed 's/^/      /'; }
+
   # VERIFY_RETRIES=0 restaure l'ancien comportement : le flake compte rouge.
   d="$(setup "verif-flake-off")"
   printf '#!/usr/bin/env bash\nif [ -f ../verif-flake-off.marqueur ]; then exit 0; fi\ntouch ../verif-flake-off.marqueur\nexit 1\n' > "$d/flaky.sh"

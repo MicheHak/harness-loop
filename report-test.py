@@ -127,6 +127,21 @@ class ReportTest(unittest.TestCase):
         self.assertEqual((second["execution"]["cost_usd"], second["first_pass_clean_rate"]), (0.4, 1.0))
         self.assertEqual(second["tasks_ticked"], 2)
 
+    def test_todo_rewritten_for_the_next_campaign(self):
+        seal = self.harness / "logs" / "gel.sha"
+        todo = self.harness / "TODO.md"
+        seal.write_text("sha=0\ncampagne=v1\nfichiers=SPEC.md\ndepuis=2026-01-01 10:00:00\n", encoding="utf-8")
+        todo.write_text("# TODO — « v1 »\n- [x] **[T1]** one\n", encoding="utf-8")
+        self.assertEqual(json.loads(run(str(self.harness), "--json")[1])[0]["tasks_ticked"], 2)
+        # v1 is over, the user has written v2, loop.sh has not started it yet
+        todo.write_text("# TODO — « v2 »\n- [ ] **[T1]** other\n", encoding="utf-8")
+        self.assertIsNone(json.loads(run(str(self.harness), "--json")[1])[0]["tasks_ticked"])
+        row = next(line for line in run(str(self.harness))[1].splitlines() if line.startswith("tasks ticked"))
+        self.assertTrue(row.endswith("n/a"), row)
+        # nothing recorded to compare with: the count stays
+        seal.unlink()
+        self.assertEqual(json.loads(run(str(self.harness), "--json")[1])[0]["tasks_ticked"], 1)
+
     def test_side_by_side_text(self):
         code, out, err = run(str(self.harness), str(self.old))
         self.assertEqual(code, 0, err)

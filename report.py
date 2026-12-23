@@ -69,16 +69,38 @@ def ratio(a, b):
     return round(a / b, 4) if a is not None and b else None
 
 
-def count_ticked(harness):
-    """Tâches cochées dans TODO.md (et TODO-archive.md, où --archive-done les range)."""
-    found, ticked = False, 0
+def sealed_title(logs):
+    """La campagne que porte le sceau de loop.sh (seal_check), ou None si rien n'est scellé."""
+    for row in read_rows(os.path.join(logs, "gel.sha")) or []:
+        line = "\t".join(row)
+        if line.startswith("campagne="):
+            return line[len("campagne="):].strip()
+    return None
+
+
+def todo_title(lines):
+    """Le titre entre « » de TODO.md, lu comme campaign_name (loop.sh)."""
+    for line in lines[:5]:
+        title = re.search(r".*«(.*\S.*)»", line)
+        if title:
+            return title.group(1).strip()
+    return ""
+
+
+def count_ticked(harness, logs):
+    """Tâches cochées dans TODO.md (et TODO-archive.md, où --archive-done les range), ou
+    None si TODO.md porte déjà la campagne suivante, que loop.sh n'a pas encore ouverte."""
+    found, ticked, sealed = False, 0, sealed_title(logs)
     for name in ("TODO.md", "TODO-archive.md"):
         try:
             with open(os.path.join(harness, name), encoding="utf-8", errors="replace") as stream:
-                found = True
-                ticked += sum(1 for line in stream if re.match(r"\s*-\s*\[[xX]\]", line))
+                lines = stream.readlines()
         except OSError:
-            pass
+            continue
+        if name == "TODO.md" and sealed is not None and todo_title(lines) != sealed:
+            return None
+        found = True
+        ticked += sum(1 for line in lines if re.match(r"\s*-\s*\[[xX]\]", line))
     return ticked if found else None
 
 
@@ -161,7 +183,7 @@ def campaign(path, logs, turns, audits, current=True):
     tasks = len(per_task)
     m = {"campaign": path, "logs": logs,
          "sessions": len(sessions) if turns is not None else None,
-         "tasks_worked": tasks, "tasks_ticked": count_ticked(os.path.dirname(os.path.abspath(logs))) if current else None,
+         "tasks_worked": tasks, "tasks_ticked": count_ticked(os.path.dirname(os.path.abspath(logs)), logs) if current else None,
          "attempts": attempts, "turns": len(turn_keys),
          "attempts_per_task": ratio(attempts, tasks), "turns_per_task": ratio(len(turn_keys), tasks),
          "execution": summary(execution), "review": summary(review),
