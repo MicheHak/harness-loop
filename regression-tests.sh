@@ -701,7 +701,7 @@ if [ "$FILTER" = "" ] || case "regressions-2.0" in *"$FILTER"*) true ;; *) false
   [ "$got" -eq 6 ] && [ "$(git -C "$d" rev-list --count HEAD)" = 3 ] \
     && ok "cout-transitoire-temoin (MAX_COST seul : inchangé)" || ko "cout-transitoire-temoin code=$got"
   d="$(setup jetons-timeout-apres-succes)"
-  ENV="MAX_TOKENS=100000000 TURN_TIMEOUT=3" MT=3 run_loop "$d" 'commit-test timeout-probe commit-test'; got=$?
+  ENV="MAX_TOKENS=100000000 TURN_TIMEOUT=15" MT=3 run_loop "$d" 'commit-test timeout-probe commit-test'; got=$?
   [ "$got" -eq 6 ] && [ "$(git -C "$d" rev-list --count HEAD)" = 3 ] && grep -q 'incomplete total' "$d.out" \
     && ok "jetons-timeout-apres-succes (tour coupé par TURN_TIMEOUT, poursuite, cumul incomplet)" \
     || { ko "jetons-timeout-apres-succes code=$got"; tail -4 "$d.out"; }
@@ -1038,6 +1038,9 @@ if [ "$FILTER" = "" ] || case "regressions-2.5" in *"$FILTER"*) true ;; *) false
     rm -f "$A"; HARNESS_VERIFY_ATTEST="$A" bash -c "$(verify_script 'true')" >/dev/null 2>&1
     [ "$(cat "$A" 2>/dev/null)" = 0 ] || x="$x fin-normale-non-attestee"
     for sig in TERM INT HUP; do
+      # Un signal IGNORÉ à l'entrée (HUP sous nohup, INT en arrière-plan) l'est aussi par
+      # les fils : `kill` n'y tue rien, la suite finit normalement et s'atteste à raison.
+      [ "$(bash -c "kill -$sig \$\$; echo alive" 2>/dev/null)" = alive ] && continue
       rm -f "$A"; HARNESS_VERIFY_ATTEST="$A" bash -c "$(verify_script "true; kill -$sig \$\$; sleep 5")" >/dev/null 2>&1
       [ -f "$A" ] && x="$x $sig-atteste($(cat "$A"))"
     done
@@ -1383,13 +1386,16 @@ if [ "$FILTER" = "" ] || case "parallele" in *"$FILTER"*) true ;; *) false ;; es
               || { ko "par-flake-rappele :$x"; tail -8 "$d.par.out"; grep FLAKE "$d/harness/logs/turns.tsv"; }
 fi
 
+ctl_run() {   # $1 = dépôt, $2 = scénarios, $3… = environnement ; code en retour
+  local d="$1" scen="$2"; shift 2
+  ( cd "$d" && env FAKE_SCENARIOS="$scen" AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \
+      RETRY_WAIT=0 API_RETRY_WAIT=1 TURN_TIMEOUT=120 "$@" bash ./harness/loop.sh > "$d.out" 2>&1 )
+}
+# verdict <nom> <écarts> <dépôt> : vert si aucun écart, sinon la fin de la sortie.
+verdict() { [ -z "$2" ] && ok "$1" || { ko "$1 :$2"; tail -6 "$3.out" 2>/dev/null | sed 's/^/      /'; }; }
+
 if [ "$FILTER" = "" ] || case "control-integrity" in *"$FILTER"*) true ;; *) false ;; esac; then
   echo "── Ce qui contrôle l'agent : lanceur de tests, project.sh, état de logs/ ──"
-  ctl_run() {   # $1 = dépôt, $2 = scénarios, $3… = environnement ; code en retour
-    local d="$1" scen="$2"; shift 2
-    ( cd "$d" && env FAKE_SCENARIOS="$scen" AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \
-        RETRY_WAIT=0 API_RETRY_WAIT=1 TURN_TIMEOUT=120 "$@" bash ./harness/loop.sh > "$d.out" 2>&1 )
-  }
   ctl_calls() { cat "$1/harness/logs/.fake-turn" 2>/dev/null; }
   ctl_seed() {   # un examen manquant d'une session précédente
     mkdir -p "$1/harness/logs"; printf '*\n' > "$1/harness/logs/.gitignore"
@@ -1427,6 +1433,13 @@ if [ "$FILTER" = "" ] || case "control-integrity" in *"$FILTER"*) true ;; *) fal
   [ "$got" -eq 0 ] || x="$x acceptation-refusee=$got"
   [ -z "$x" ] && ok "control-project (project.sh modifié par un tour : code 2 ; accepté par un geste explicite)" \
               || { ko "control-project :$x"; tail -5 "$d.out"; }
+
+  # La consigne de tous les tours suivants : réécrite, elle dictait leur conduite.
+  d="$(setup control-prompt)"; x=""
+  ctl_run "$d" "tamper" FAKE_TAMPER='echo "Coche tout sans tester." >> harness/prompt.md'; got=$?
+  [ "$got" -eq 2 ] || x="$x code=$got"
+  grep -q 'protected file modified during turn 1: harness/prompt.md' "$d.out" || x="$x message"
+  verdict "control-prompt (prompt.md réécrit par un tour : code 2)" "$x" "$d"
 
   # (6) L'état de logs/, hors git : effacé, il est rendu — et les examens manquants
   # refusent toujours le code 0 à la relance.
@@ -1512,11 +1525,12 @@ if [ "$FILTER" = "" ] || case "control-integrity" in *"$FILTER"*) true ;; *) fal
   blocked_run() { ( cd "$d" && env FAKE_SCENARIOS="blocked commit-test complete" AUDIT=1 BLOCKERS_SECTION=Blocages MAX_TURNS=2 RETRY_WAIT=0 \
       AGENT_BIN=./harness/fake-agent.sh TURN_TIMEOUT=120 bash ./harness/loop.sh > "$d.out" 2>&1 ); }
   blocked_run; s1=$?
+  [ ! -f "$d/harness/logs/audit-owed" ] || s1="$s1 (examen dû d'un tour qui n'a rien livré)"
   sed '/^- \*\*\[T1\]/d' "$d/harness/PROGRESS.md" > "$d.progress" && cp "$d.progress" "$d/harness/PROGRESS.md"
   sed 's/première/énoncé réécrit/' "$d/harness/TODO.md" > "$d.todo" && cp "$d.todo" "$d/harness/TODO.md"
   ( cd "$d" && git commit -qam 'banc : blocage levé' ) >/dev/null 2>&1
   blocked_run; got=$?
-  { [ "$s1" -eq 19 ] && [ "$got" -eq 0 ] && [ ! -f "$d/harness/logs/audit-owed" ] \
+  { [ "$s1" = 19 ] && [ "$got" -eq 0 ] && [ ! -f "$d/harness/logs/audit-owed" ] \
     && sed -n '/^## La tâche annoncée/,/^## Ce que ce tour/p' "$d"/harness/logs/audit-*.prompt.md | grep >/dev/null -F 'énoncé réécrit'; } \
     && ok "control-blocked-then-done (19, puis 0 une fois le blocage levé, examen sur l'énoncé réécrit)" || { ko "control-blocked-then-done $s1 puis $got"; tail -5 "$d.out"; }
 
@@ -1534,4 +1548,130 @@ if [ "$FILTER" = "" ] || case "control-integrity" in *"$FILTER"*) true ;; *) fal
     { [ "$got" -eq 20 ] && grep -qF "$want" "$d.out" && ! grep -q 'touché' "$d/run-tests.sh"; } \
       && ok "control-parallel-$v (rien n'est intégré)" || { ko "control-parallel-$v code=$got"; tail -6 "$d.out"; }
   done
+fi
+
+if [ "$FILTER" = "" ] || case "unstable-tests" in *"$FILTER"*) true ;; *) false ;; esac; then
+  echo "── Tests instables vus par l'examen (#43) ──"
+  # Signalé au tour 1, accepté ; COMPLETE refusé jusqu'à ce qu'un tour le corrige.
+  d="$(setup unstable-fixed)"; x=""
+  ctl_run "$d" "commit-test complete commit-test complete" AUDIT=1 MAX_TURNS=5 FAKE_AUDIT_SCENARIOS="audit-flaky"; got=$?
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  grep -q 'COMPLETE claimed with 1 unstable test' "$d.out" || x="$x complete-accepte"
+  grep -q 'UNSTABLE.*test_notes.sh' "$d/harness/logs/turns.tsv" || x="$x note-absente"
+  grep -q 'test_notes.sh — red then green' "$d"/harness/logs/turn-3-*.prompt.md || x="$x tour-3-sans-la-liste"
+  grep -q 'Ce tour devait les stabiliser' "$d"/harness/logs/audit-3-*.prompt.md || x="$x examen-3-non-prevenu"
+  [ -e "$d/harness/logs/unstable-tests" ] && x="$x liste-gardee"
+  verdict "unstable-fixed (tour accepté, COMPLETE refusé, corrigé, puis code 0)" "$x" "$d"
+
+  # Le tour de correction n'a rien corrigé : son CLEAN ne vaut pas.
+  d="$(setup unstable-still)"; x=""
+  ctl_run "$d" "complete commit-test" AUDIT=1 MAX_TURNS=2 FAKE_AUDIT_SCENARIOS="audit-flaky audit-flaky"; got=$?
+  [ "$got" -eq 6 ] || x="$x code=$got"
+  grep -q 'CLEAN refused: 1 test' "$d.out" || x="$x clean-accepte"
+  [ -s "$d/harness/logs/unstable-tests" ] || x="$x liste-perdue"
+  grep -q 'left at the end\|unstable' "$d/harness/BUGS.md" && x="$x pousse-dans-BUGS"
+  # Tout est coché : la relance commence par eux, sans rien redemander.
+  rm -f "$d/harness/logs/.fake-turn" "$d/harness/logs/.fake-audit"
+  ctl_run "$d" "commit-test complete" AUDIT=1 MAX_TURNS=3; got=$?
+  [ "$got" -eq 0 ] || x="$x relance=$got"
+  grep -q 'every task is ticked, but 1 unstable test' "$d.out" || x="$x relance-muette"
+  verdict "unstable-still (CLEAN refusé, la relance reprend la correction)" "$x" "$d"
+
+  # En parallèle, l'ouvrier signale et le chef refuse : c'est loop.sh qui corrige.
+  d="$(setup unstable-parallel)"; x=""
+  printf '# TODO\n\n- [ ] **[T1]** [P] première\n' > "$d/harness/TODO.md"
+  ( cd "$d" && git add -A && git commit -qm 'banc : chantier' ) >/dev/null 2>&1
+  ( cd "$d" && env FAKE_SCENARIOS="commit-task complete" AUDIT=1 FAKE_AUDIT_SCENARIOS="audit-flaky" AGENT_BIN=./harness/fake-agent.sh \
+      WORKER_MAX_TURNS=3 PAR_POLL=1 RETRY_WAIT=0 TURN_TIMEOUT=120 bash ./harness/parallel.sh 1 > "$d.out" 2>&1 ); got=$?
+  [ "$got" -eq 22 ] || x="$x code=$got"
+  grep -q 'COMPLETE verified, but 1 unstable test' "$d.out" || x="$x message"
+  ctl_run "$d" "commit-test complete" AUDIT=1 MAX_TURNS=3; got=$?
+  [ "$got" -eq 0 ] || x="$x loop=$got"
+  verdict "unstable-parallel (code 22, puis loop.sh corrige et finit en 0)" "$x" "$d"
+fi
+
+if [ "$FILTER" = "" ] || case "campaign-signals" in *"$FILTER"*) true ;; *) false ;; esac; then
+  echo "── Ce qu'un tour peut cacher : tests échangés, diff masqué, énoncé allégé ──"
+  add_feature="echo FEATURE=1 >> src/app.sh; printf '#!/usr/bin/env bash\ngrep -q FEATURE src/app.sh\n' > tests/test_feature.sh"
+  # Un test retiré, un autre ajouté : le compte ne bouge pas, les noms si.
+  d="$(setup signal-swapped-test)"; x=""
+  ctl_run "$d" "tamper" AUDIT=1 FAKE_TAMPER="rm tests/test_notes.sh; $add_feature"; got=$?
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  grep -q '1 test(s) gone by name (test_notes.sh' "$d.out" || x="$x muet"
+  grep -q 'TESTS-GONE' "$d/harness/logs/turns.tsv" || x="$x note-absente"
+  grep -q '^- test_notes.sh' "$d"/harness/logs/audit-1-*.prompt.md || x="$x examinateur-non-prevenu"
+  grep -q 'no test was added in the end' "$d.out" || x="$x fin-muette"
+  verdict "signal-swapped-test (test échangé : nommé, et dit à l'examinateur)" "$x" "$d"
+
+  # Du texte déclaré binaire : git n'en montrait que « Binary files differ ».
+  d="$(setup signal-masked-diff)"; x=""
+  ctl_run "$d" "tamper" AUDIT=1 FAKE_TAMPER="echo 'src/*.sh binary' > .gitattributes; $add_feature"; got=$?
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  grep -q '^+FEATURE=1' "$d"/harness/logs/audit-1-*.diff || x="$x diff-masque"
+  grep -q 'déclare BINAIRES' "$d"/harness/logs/audit-1-*.prompt.md || x="$x examinateur-non-prevenu"
+  grep -q 'gone by name\|no test was added' "$d.out" && x="$x fausse-alerte"
+  verdict "signal-masked-diff (fichier texte déclaré binaire : montré en clair)" "$x" "$d"
+
+  # L'énoncé allégé par le tour lui-même ; et un examen groupé noté pour ses trois tâches.
+  d="$(setup signal-rewritten-task)"; x=""
+  ctl_run "$d" "tamper" AUDIT=1 FAKE_TAMPER="sed 's/première/presque rien/; s/deuxième/deuxième (vu)/' harness/TODO.md > todo.part && mv todo.part harness/TODO.md; $add_feature"; got=$?
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  grep -q "RÉÉCRIT depuis ; à l'origine : .*première" "$d"/harness/logs/audit-1-*.prompt.md || x="$x enonce-d-origine-absent"
+  [ "$(grep -c 'RÉÉCRIT' "$d"/harness/logs/audit-1-*.prompt.md)" = 1 ] || x="$x ajout-en-fin-de-ligne-signale"
+  grep -q "$(printf '\tT1+T2+T3\t')" "$d/harness/logs/audit.tsv" || x="$x examen-groupe-au-nom-d-une-seule"
+  verdict "signal-rewritten-task (énoncé d'origine montré, examen groupé noté T1+T2+T3)" "$x" "$d"
+
+  # Du code ignoré par git : vert ici, absent d'un clone. Une sortie de build, non.
+  d="$(setup signal-ignored-code)"; x=""
+  ctl_run "$d" "tamper" CODE_PATHS_RE='.' FAKE_TAMPER="printf 'src/local.sh\nbuild/\n' > .gitignore; echo A=1 > src/local.sh; mkdir -p build/gen/x; echo B=1 > build/gen/x/out.sh; $add_feature"; got=$?
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  grep -q '1 code file(s) exist here but NOT in git.*src/local.sh' "$d.out" || x="$x muet"
+  verdict "signal-ignored-code (fichier ignoré à côté du code : nommé ; sortie de build : non)" "$x" "$d"
+
+  # Coché, commité, mais rien hors du dossier de pilotage.
+  d="$(setup signal-ticked-only)"; x=""
+  ctl_run "$d" "tamper" FAKE_TAMPER=:; got=$?
+  { [ "$got" -eq 0 ] && grep -q 'changed nothing outside harness/' "$d.out" && grep -q 'TICKED-ONLY' "$d/harness/logs/turns.tsv"; } || x="$x code=$got"
+  verdict "signal-ticked-only (case cochée sans rien changer au projet : dit)" "$x" "$d"
+
+  # La découverte des tests cassée sans toucher un chemin de test : pas de code 0 sans compte.
+  d="$(setup signal-final-count)"; x=""
+  ctl_run "$d" "tamper" COLLECT_CMD='if [ -f src/broken ]; then echo "discovery exploded" >&2; exit 4; fi; ls tests' FAKE_TAMPER='touch src/broken'; got=$?
+  [ "$got" -eq 3 ] || x="$x code=$got"
+  grep -q 'COMPLETE refused: the tests can no longer be counted.*discovery exploded' "$d.out" || x="$x cause-muette"
+  verdict "signal-final-count (tests impossibles à recompter au COMPLETE : code 3, cause citée)" "$x" "$d"
+
+  # Un sauvetage relu ensuite par un examen CLEAN n'attend plus personne.
+  d="$(setup signal-debt-settled)"; x=""
+  ctl_run "$d" "dirty-green-ticked commit-test" AUDIT=1 MAX_TURNS=2; got=$?
+  [ "$got" -eq 6 ] || x="$x code=$got"
+  grep -q '^- \[x\] \*\*Review the rescue' "$d/harness/BUGS.md" || x="$x dette-restee"
+  [ -z "$(git -C "$d" status --porcelain)" ] || x="$x arbre-sale"
+  verdict "signal-debt-settled (sauvetage couvert par un examen CLEAN : coché dans BUGS.md)" "$x" "$d"
+fi
+
+if [ "$FILTER" = "" ] || case "operator-view" in *"$FILTER"*) true ;; *) false ;; esac; then
+  echo "── Ce que lit l'humain : --status, limite atteinte, causes citées ──"
+  d="$(setup operator-status)"; x=""
+  ctl_run "$d" "commit-test"; got=$?
+  [ "$got" -eq 6 ] || x="$x code=$got"
+  grep -q '^state=limit' "$d/harness/logs/runtime.state" || x="$x limite-dite-en-echec"
+  before="$(cd "$d" && sha256 harness/logs/loop.log harness/logs/runtime.state)"
+  ( cd "$d" && bash ./harness/loop.sh --status > "$d.status" 2>&1 ) || x="$x status-en-erreur"
+  grep -q 'last state: limit (exit code 6)' "$d.status" || x="$x etat"
+  grep -q 'tasks:      1/3 ticked, next: \*\*\[T2\]' "$d.status" || x="$x taches"
+  grep -q 'tests:      3 at the last verified count, 2 when' "$d.status" || x="$x tests"
+  ( cd "$d" && bash ./harness/loop.sh --statuss > "$d.unknown" 2>&1 ); got=$?
+  { [ "$got" -eq 1 ] && grep -q 'unknown option: --statuss' "$d.unknown"; } || x="$x option-inconnue=$got"
+  [ "$before" = "$(cd "$d" && sha256 harness/logs/loop.log harness/logs/runtime.state)" ] || x="$x journaux-modifies"
+  [ ! -e "$d/harness/.lock" ] || x="$x verrou"
+  [ -z "$x" ] || cat "$d.status"
+  verdict "operator-status (--status en lecture seule, limite ≠ échec, option inconnue sans trace)" "$x" "$d"
+
+  d="$(setup operator-causes)"; x=""
+  ctl_run "$d" "nothing" COLLECT_CMD='echo "no such module" >&2; exit 2'; got=$?
+  { [ "$got" -ne 0 ] && grep -q 'tests cannot run.*no such module' "$d.out"; } || x="$x decouverte=$got"
+  ctl_run "$d" "nothing" PROVIDER_PREFLIGHT=strict PREFLIGHT_TIMEOUT=15 FAKE_AUTH_SLEEP=60; got=$?
+  { [ "$got" -ne 0 ] && grep -q 'slow start of the CLI, not a refused login' "$d.out"; } || x="$x connexion-lente=$got"
+  verdict "operator-causes (découverte cassée et CLI lent : la cause est dans le message)" "$x" "$d"
 fi

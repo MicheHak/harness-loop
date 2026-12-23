@@ -199,6 +199,12 @@ ligne retenue par le motif doit valoir **exactement un test**.
   absolue qui l'emporte sur `addopts` sans en perdre les autres options ; un
   `COLLECT_CMD` en `--collect-only -q` écrit avant est à corriger ainsi.
 
+- Une ligne par test, avec son **nom** : la boucle compare aussi les noms, et voit
+  alors un test échangé contre un autre à compte égal. Des lignes toutes identiques
+  (`@Test`) gardent le compte, pas cette comparaison.
+- Un dépôt sans aucun test peut faire échouer la découverte : en écrire un avant de
+  lancer. Quand elle échoue, sa sortie est dans `logs/collect.err`.
+
 ```bash
 # 1. le compte de l'outil
 ./harness/loop.sh --check

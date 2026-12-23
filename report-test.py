@@ -41,7 +41,7 @@ AUDIT = "\n".join([
     "2026-01-01 10:01:13\tT1\tT1\texamen=1/2\tretouches=2\tverdict=retouches\treviewers=claude\tcost_usd=0.10",
     "2026-01-01 10:02:12\tT2\tT1\texamen=2/2\tretouches=1\tverdict=retouches\treviewers=claude\tcost_usd=0.10",
     "2026-01-02 09:00:13\tT1\tT2\texamen=—\tretouches=—\tverdict=indisponible\treviewers=codex\tcost_usd=?",
-    "2026-01-02 09:00:21\tT1\tT3\texamen=1/2\tretouches=0\tverdict=clean\treviewers=claude\tcost_usd=0.05",
+    "2026-01-02 09:00:21\tT1\tT3+T4\texamen=1/2\tretouches=0\tverdict=clean\treviewers=claude\tcost_usd=0.05",
 ]) + "\n"
 
 
@@ -79,8 +79,8 @@ class ReportTest(unittest.TestCase):
             "unpriced_calls": 2, "flakes": 1, "verify_s": 15, "verify_runs": 3,
             "quota_waits": 1, "quota_wait_s": 60, "declared_test_drops": 1,
             "commits_without_test": 1, "stops_on_request": 1,
-            "reviews": 3, "tasks_reviewed": 2, "first_reviews": 2, "first_pass_clean": 1,
-            "first_pass_clean_rate": 0.5, "review_rounds_per_task": 1.5, "fixes_per_task": 1.5,
+            "reviews": 3, "tasks_reviewed": 3, "first_reviews": 2, "first_pass_clean": 1,
+            "first_pass_clean_rate": 0.5, "review_rounds_per_task": 1.0, "fixes_per_task": 1.0,
             "unavailable_reviews": 1, "tasks_hit_max_rounds": 1,
         }
         for key, value in expected.items():

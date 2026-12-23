@@ -937,7 +937,7 @@ fi
 
 # Prévenir un humain quand une session s'arrête (fin, arrêt, échec) : appelée une
 # fois si elle existe, bornée par PREFLIGHT_TIMEOUT, son échec consigné et ignoré.
-# Arguments : code de sortie, phase (completed, stopped, failed), motif, campagne,
+# Arguments : code de sortie, phase (completed, stopped, limit, failed), motif, campagne,
 # session. Ni le proxy de sortie de l'agent ni la clé des tâches payées ne la suivent.
 # project_on_exit() {
 #   [ -n "\${HARNESS_NOTIFY_URL:-}" ] || return 0

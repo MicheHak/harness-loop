@@ -22,10 +22,11 @@ campagne**.
    pas sur place.
 <!-- # lint-ignore-begin : la règle 4 DOIT nommer le dépôt du moteur — c'est son adresse de remontée, pas une dépendance au projet hôte. -->
 4. **REMONTÉE** — tout défaut, échec, erreur ou comportement inattendu **du
-   moteur** (pas du projet) ouvre une **issue GitHub sur MicheHak/harness-loop**, tout
-   de suite, avant même de chercher à le corriger. Ce dépôt est public : l'issue
-   décrit le défaut du moteur, jamais ce projet (ni nom, ni code, ni donnée). `BUGS.md` porte la dette du
-   PROJET ; l'issue porte le défaut DU MOTEUR — les deux ne se remplacent pas.
+   moteur** (pas du projet) donne une **issue GitHub sur MicheHak/harness-loop**,
+   avant même de chercher à le corriger. L'agent en boucle ne publie rien : il écrit
+   le défaut dans `BUGS.md`, préfixé « moteur : » ; c'est l'**humain** qui ouvre
+   l'issue. Ce dépôt est public : l'issue décrit le défaut du moteur, jamais ce
+   projet (ni nom, ni code, ni donnée).
    C'est ce qui referme la boucle : chaque campagne, sur n'importe quel projet,
    améliore le moteur de la suivante.
 <!-- # lint-ignore-end -->
@@ -45,7 +46,7 @@ Vérifiées par `./@@HARNESS@@/lint.sh` (banc et préflight). Exception : entre
 | `DECISIONS.md` | décisions d'architecture prises en route | l'agent |
 | `BUGS.md` | défauts hors tâche + reste-à-faire humain | l'agent, et la boucle pour les sauvetages |
 | `status.txt` | `IN_PROGRESS` ou `COMPLETE` (revendication, vérifiée par la boucle) | l'agent |
-| `prompt.md` | la consigne envoyée à chaque tour | personne |
+| `prompt.md`, `CLAUDE.md` | la consigne envoyée à chaque tour, et ce fichier | l'humain, entre deux sessions (un tour qui y touche arrête la boucle, code 2) |
 | `project.sh` | tout ce que le moteur sait du projet hôte | personne |
 | `loop.sh`, `parallel.sh`, `digest.py`, `init.sh`, `lint.sh` | le moteur — **ne nomme aucun projet** | personne |
 | `fake-agent.sh`, `selftest.sh`, `monitor-selftest.cjs` | banc de validation, sans quota | personne |
@@ -55,6 +56,7 @@ Vérifiées par `./@@HARNESS@@/lint.sh` (banc et préflight). Exception : entre
 
 ```bash
 ./@@HARNESS@@/loop.sh --check      # préflight seul
+./@@HARNESS@@/loop.sh --status     # où en est la campagne, sans rien toucher
 ./@@HARNESS@@/loop.sh --rescue     # sauver le travail d'une session coupée, SANS quota
 ./@@HARNESS@@/loop.sh              # la campagne
 MAX_TURNS=3 MAX_TOKENS=500000 MAX_WALL_MINUTES=90 ./@@HARNESS@@/loop.sh

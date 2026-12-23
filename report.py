@@ -208,7 +208,8 @@ def campaign(path, logs, turns, audits, current=True):
     rows = [dict(KV.findall("\t".join(c[3:])), task=c[2]) for c in audits if len(c) >= 4]
     done = [r for r in rows if r.get("verdict") in ("clean", "retouches")]
     first = [r for r in done if r.get("examen", "").startswith("1/")]
-    reviewed = len({r["task"] for r in done})
+    # « T1+T2 » : un examen groupé couvre plusieurs tâches.
+    reviewed = len({t for r in done for t in r["task"].split("+")})
     fixes = sum(int(r["retouches"]) for r in done if r.get("retouches", "").isdigit())
 
     def last_round(examen):

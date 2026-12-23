@@ -361,7 +361,7 @@ if [ "$FILTER" = "" ] || case "reprise" in *"$FILTER"*) true ;; *) false ;; esac
   ( cd "$d" && echo "objectif réécrit entre deux sessions" >> harness/SPEC.md \
       && git add -A >/dev/null 2>&1 && git commit -q -m "réécriture du SPEC entre deux sessions" >/dev/null 2>&1 )
   MT=1 run_loop "$d" "commit-test"; got=$?
-  if [ "$s1" -eq 6 ] && [ "$got" -eq 2 ] && grep -q 'BETWEEN two sessions' "$d.out" && [ -s "$d/harness/logs/gel.sha" ]; then
+  if [ "$s1" -eq 6 ] && [ "$got" -eq 2 ] && grep -q 'modified since it was sealed on ' "$d.out" && [ -s "$d/harness/logs/gel.sha" ]; then
     ok "gel-survit-a-la-session (SPEC commité entre deux sessions ⇒ code 2 au démarrage)"
   else
     ko "gel-survit-a-la-session : session 1 code $s1, session 2 code $got (attendu 6 puis 2)"
@@ -1800,7 +1800,7 @@ if [ "$FILTER" = "" ] || case "on-exit" in *"$FILTER"*) true ;; *) false ;; esac
   MT=1 run_loop "$d" "commit-test"; got=$?
   [ "$got" -eq 6 ] || x="$x code=$got"
   [ "$(hook_calls "$d")" -eq 1 ] || x="$x appels=$(hook_calls "$d")"
-  hook_has "$d" '^5\|6\|failed\|limit of 1 turns[^|]*\|nuit\|[0-9]{4}-[0-9]{4}\|$' || x="$x arguments"
+  hook_has "$d" '^5\|6\|limit\|limit of 1 turns[^|]*\|nuit\|[0-9]{4}-[0-9]{4}\|$' || x="$x arguments"
   [ -d "$d/harness/.lock" ] && x="$x verrou-garde"
   [ -z "$x" ] && ok "on-exit-limite (code 6 : un appel, arguments dans l'ordre ; --check ne le joue pas)" \
               || { ko "on-exit-limite :$x"; head -2 "$d.hook" 2>/dev/null | sed 's/^/      /'; }

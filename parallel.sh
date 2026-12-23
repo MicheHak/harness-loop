@@ -60,7 +60,8 @@
 #       integrated, the entry is copied to PROGRESS.md; resolve it, remove the
 #       entry, commit, then relaunch
 #   20  a task still fails after its retries — worktree kept for inspection
-#   22  a review never happened or left fixes open: COMPLETE refused while
+#   22  unstable tests seen by the reviews are left to fix (run loop.sh), or a
+#       review never happened or left fixes open: COMPLETE refused while
 #       logs/review-missing lists a turn (settle it by hand, delete the file), or
 #       a worker's reviewer is down
 #       (ACCEPTANCE_CMD is refused here: run loop.sh once the campaign is COMPLETE)
@@ -146,9 +147,10 @@ eval "$(sed -n '/^campaign_name()/p; /^seal_field()/p; /^seal_is_current()/,/^}/
 eval "$(sed -n '/^on_exit_hook()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^review_missing_gate()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^flake_reminder()/,/^}/p' "$H/loop.sh")"
+eval "$(sed -n '/^campaign_signals()/,/^}/p; /^ignored_code()/,/^}/p; /^collect_why()/p' "$H/loop.sh")"
 eval "$(sed -n '/^blocker_entry()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^cmd_words()/p; /^cmd_scripts()/,/^}/p; /^control_name()/,/^}/p; /^control_init()/,/^}/p; /^control_sums()/p' "$H/loop.sh")"
-for fn in control_gate cmd_words cmd_scripts control_name control_sums control_init stop_agent_tree bounded_run verify_script test_count dirty tests_declarations campaign_name seal_field seal_is_current seal_check prot_sha on_exit_hook review_missing_gate flake_reminder blocker_entry; do
+for fn in control_gate cmd_words cmd_scripts control_name control_sums control_init stop_agent_tree bounded_run verify_script test_count dirty tests_declarations campaign_name seal_field seal_is_current seal_check prot_sha on_exit_hook review_missing_gate flake_reminder campaign_signals ignored_code collect_why blocker_entry; do
   [ "$(type -t "$fn")" = function ] || {
     echo "❌ cannot extract \"$fn\" from $H/loop.sh (engine modified?) — re-run ./$H/lint.sh" >&2
     exit 1
@@ -243,6 +245,12 @@ keep_worker_logs() {   # $1 = id, $2 = worktree
   # fin refuse aussi (review_missing_gate) ; un chantier jeté par --clean, non.
   [ "$(trec_get "$1" status)" = integrated ] && [ -s "$dst/review-missing" ] \
     && cat "$dst/review-missing" >> "$H/logs/review-missing"
+  # Les tests instables vus par ses examens aussi, une fois chacun (cf. unstable_gate).
+  if [ "$(trec_get "$1" status)" = integrated ] && [ -s "$dst/unstable-tests" ]; then
+    cat "$dst/unstable-tests" >> "$H/logs/unstable-tests"
+    awk '{ k = $0; sub(/ — .*/, "", k) } !(k in seen) { seen[k] = 1; print }' "$H/logs/unstable-tests" > "$H/logs/unstable.part" \
+      && mv "$H/logs/unstable.part" "$H/logs/unstable-tests"
+  fi
   # Un examen encore DÛ ne se rejoue pas sans son worktree : il passe à un humain.
   [ "$(trec_get "$1" status)" = integrated ] && [ -s "$dst/audit-owed" ] \
     && printf '%s\t-\t-\t%s\n' "$1" "$(sed -n 's/^head=//p' "$dst/audit-owed" | head -1)" >> "$H/logs/review-missing"
@@ -465,7 +473,7 @@ fi
 PROTECTED=($PROTECTED_FILES)
 PROT="$(prot_sha)"
 if [ "$PROT" != aucun ] && seal_is_current && [ "$(seal_field sha)" != "$PROT" ]; then
-  die "FROZEN objective modified between two sessions ($PROTECTED_FILES) — restore it, or re-seal it deliberately: rm $H/logs/gel.sha (see loop.sh)" 2
+  die "FROZEN objective modified since it was sealed ($PROTECTED_FILES) — restore it, or re-seal it deliberately: rm $H/logs/gel.sha (see loop.sh)" 2
 fi
 
 if [ "$CHECK_ONLY" -eq 1 ]; then
@@ -498,6 +506,7 @@ on_exit() {
   case "$rc" in
     0) phase=stopped; [ "$(tr -d '[:space:]' < "$H/status.txt" 2>/dev/null)" = COMPLETE ] && phase=completed ;;
     130) phase=stopped ;;
+    10|13|14) phase=limit ;;   # cf. die, dans loop.sh
   esac
   on_exit_hook "$PDIR/parallel.log" "$rc" "$phase" "${PAR_REASON:-parallel run $phase}"
   rm -rf "$H/.lock" 2>/dev/null
@@ -913,7 +922,7 @@ done
 # tests.count n'avait pas encore été écrit (revue croisée, tour 2).
 TESTS_CUR=0
 if [ -n "$COLLECT_CMD" ]; then
-  TESTS_CUR="$(test_count)" || die "COLLECT_CMD fails: test discovery is broken"
+  TESTS_CUR="$(test_count)" || die "COLLECT_CMD fails: test discovery is broken — it says: $(collect_why)"
   case "$TESTS_CUR" in ''|*[!0-9]*) TESTS_CUR=0 ;; esac
   if [ -s "$H/logs/tests.count" ]; then
     tests_prev="$(head -1 "$H/logs/tests.count" | tr -d '\r\n\t ')"
@@ -927,6 +936,7 @@ fi
 # Le sceau de l'objectif gelé, posé ou renouvelé par la fonction de loop.sh : écrit
 # autrement ici, il passait là-bas pour celui d'une AUTRE campagne (#24), et celui de
 # la campagne précédente refusait ici toute campagne suivante.
+TESTS="$TESTS_CUR"   # lu par seal_check, puis par campaign_signals
 seal_check
 
 # ── La boucle du chef : arrêt, moisson, intégration, dispatch ───────────────
@@ -1061,7 +1071,11 @@ if [ "$(todo_done)" -eq "$(todo_count)" ] && [ "$(todo_count)" -gt 0 ]; then
   fi
   say "ℹ campaign total: $(campaign_totals)"
   review_missing_gate
-  flake_reminder
+  # Les corriger demande un agent dans CE dossier : c'est le métier de loop.sh.
+  if [ "${AUDIT:-1}" != 0 ] && [ -s "$H/logs/unstable-tests" ]; then
+    die "COMPLETE verified, but $(grep -c . "$H/logs/unstable-tests") unstable test(s) were seen by the reviews ($H/logs/unstable-tests) — run ./$H/loop.sh: its first turn fixes them; or settle them by hand and delete that file" 22
+  fi
+  TESTS="$TESTS_CUR"; flake_reminder; campaign_signals
   say "✔ campaign COMPLETE: $(todo_count) task(s) ticked, green suite certified"
   [ -n "${FINISH_HINT:-}" ] && say "ℹ $FINISH_HINT"
 else
