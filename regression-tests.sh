@@ -1370,6 +1370,17 @@ if [ "$FILTER" = "" ] || case "parallele" in *"$FILTER"*) true ;; *) false ;; es
     [ -z "$x" ] && ok "par-verify-retries-$v ($want run(s) au chef, coût annoncé)" \
                 || { ko "par-verify-retries-$v :$x"; tail -6 "$d.par.out"; }
   done
+
+  # ── Les flakes rappelés à la fin : un chez l'ouvrier, un chez le chef, marqueurs HORS du dépôt ──
+  d="$(setup par-flake)"; x=""
+  par_todo "$d" '- [ ] **[T1]** seule'
+  PAR_TEST_CMD='m=../par-flake.worker; [ -d harness/logs/parallel ] && m=../par-flake.lead; [ -f "$m" ] || { touch "$m"; exit 1; }; bash run-tests.sh' \
+    run_par "$d" 1 'commit-task complete'; got=$?
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  grep -q '⚠ 2 flake(s) in this campaign' "$d.par.out" || x="$x rappel-absent"
+  grep -q 'FLAKE.*integration \[T1\]' "$d/harness/logs/turns.tsv" || x="$x note-du-chef-absente"
+  [ -z "$x" ] && ok "par-flake-rappele (ouvrier et chef comptés à la fin)" \
+              || { ko "par-flake-rappele :$x"; tail -8 "$d.par.out"; grep FLAKE "$d/harness/logs/turns.tsv"; }
 fi
 
 if [ "$FILTER" = "" ] || case "control-integrity" in *"$FILTER"*) true ;; *) false ;; esac; then

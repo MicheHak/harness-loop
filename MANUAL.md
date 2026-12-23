@@ -953,7 +953,8 @@ ouvrier 2 : worktree ../projet-par-t4, branche par/t4, loop.sh NORMAL ─┤─�
   `logs/parallel/logs/<tâche>-r<rejeu>/` avant que son worktree disparaisse, et
   ses lignes rejoignent `turns.tsv`, `audit.tsv` et `events.jsonl` du chef : le monitor voit
   les tours, le coût, les jetons et les examens de la campagne. La fin du chef
-  affiche le total (`ℹ campaign total: …`).
+  affiche le total (`ℹ campaign total: …`) et rappelle les flakes, les siens et
+  ceux des ouvriers.
 - **Fichiers de contrôle** (cf. `CONTROL_FILES`) : l'ouvrier qui les modifie sort
   en code 2 et sa tâche est refaite, puis échoue (code 20) ; le chef refuse aussi
   d'intégrer une branche qui les touche. Il ne compare pas son propre dossier

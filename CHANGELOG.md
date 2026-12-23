@@ -20,9 +20,10 @@ Found by building a complete Android application with the engine, two campaigns 
 - **`report.py` between two campaigns.** Once `TODO.md` was rewritten for the
   next campaign, the finished one showed 0 ticked tasks. It now shows `n/a`.
 - **A flaky suite is recalled at the end.** The flake was said once, then
-  forgotten turns later behind a green `COMPLETE`. `loop.sh` now prints how many
-  flakes the campaign had, next to the final message. Exit code unchanged.
-  `parallel.sh` does not have this reminder yet.
+  forgotten turns later behind a green `COMPLETE`. `loop.sh` and `parallel.sh`
+  now print how many flakes the campaign had, next to the final message. Exit
+  code unchanged. `parallel.sh` also notes the flakes of its own integration
+  runs in `turns.tsv`, where `report.py` counts them.
 - **`selftest.sh <filter>` that plays no case is red** (exit 1) and lists the known
   filters. It used to end with "behaves as documented", exit 0.
 - **`regression-tests.sh` refuses to run on its own** (exit 64). It used to commit
