@@ -4,6 +4,39 @@ All notable changes to the engine. Versions follow [semver](https://semver.org/)
 `VERSION` is bumped whenever the engine's behaviour changes, so a project that
 installed the harness months ago can tell which engine it runs.
 
+## 2.15.0 — a green suite was really run, on Android too; the bench refuses to pass on nothing
+
+Found by building a complete Android application with the engine, two campaigns in a row.
+
+### Fixed
+- **The proposed Gradle and Go test commands run the tests every time.** Gradle
+  answers `UP-TO-DATE` and Go `(cached)` when nothing changed since the agent's
+  own run: the loop announced a suite "verified by the loop" that it had not
+  executed (9 checks out of 9). `init.sh` now proposes
+  `cleanTest test --no-build-cache` and `-count=1`.
+- **Gradle and Maven tests are counted in every module.** The `COLLECT_CMD` was
+  anchored at the repository root: a multi-module project counted 0 tests and
+  the "count never decreases" guardrail was inert.
+- **`report.py` between two campaigns.** Once `TODO.md` was rewritten for the
+  next campaign, the finished one showed 0 ticked tasks. It now shows `n/a`.
+- **A flaky suite is recalled at the end.** The flake was said once, then
+  forgotten turns later behind a green `COMPLETE`. `loop.sh` now prints how many
+  flakes the campaign had, next to the final message. Exit code unchanged.
+  `parallel.sh` does not have this reminder yet.
+- **`selftest.sh <filter>` that plays no case is red** (exit 1) and lists the known
+  filters. It used to end with "behaves as documented", exit 0.
+- **`regression-tests.sh` refuses to run on its own** (exit 64). It used to commit
+  in the repository it was called from.
+
+### Added
+- **`init.sh` recognises an Android application** (a module with
+  `src/main/AndroidManifest.xml`) and proposes `testDebugUnitTest --rerun` and
+  `assembleDebug`. It stays a `gradle` project.
+
+### Upgrading
+- An existing `project.sh` is never rewritten: with Gradle, Go or a multi-module
+  Maven project, update `TEST_CMD` and `COLLECT_CMD` by hand.
+
 ## 2.14.0 — the reviewer reads the frozen rules, a second campaign starts clean, a reviewer outage is retried
 
 ### Fixed
