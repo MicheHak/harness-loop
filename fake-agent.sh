@@ -256,6 +256,15 @@ case "$scenario" in
     git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: task $n with test [T$n]" >/dev/null 2>&1
     result success false 0.42 ;;
 
+  commit-flaky)   # le même, et l'agent déclare un test instable qui n'est pas de lui
+    tool Edit src/app.sh
+    echo "FEATURE_$n=1" >> src/app.sh
+    printf '#!/usr/bin/env bash\ngrep -q "^FEATURE_%s=1$" src/app.sh\n' "$n" > "tests/test_feature$n.sh"
+    printf -- '- [ ] UNSTABLE_TEST: test_notes.sh — red then green, nothing changed\n' >> harness/BUGS.md
+    tick_one; progress "T$n"
+    git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: task $n with test [T$n]" >/dev/null 2>&1
+    result success false 0.42 ;;
+
   # ── Les capacités du projet (ALLOWED_HOSTS, PAID_API_TASKS, BLOCKERS_SECTION).
   # Chaque scénario finit par un tour nominal (commit-test), sauf leak-key et blocked. ──
   # La clé reçue écrite dans un fichier commité : la boucle doit s'arrêter (21).

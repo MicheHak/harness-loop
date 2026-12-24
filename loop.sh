@@ -1397,11 +1397,19 @@ verify_suite() {   # $1 = contexte (tour N, sauvetage, complete) ; $2 = acceptan
 }
 # Un flake dit une fois, des tours plus tôt, s'oublie : la fin le rappelle. Compté dans
 # turns.tsv, donc sessions précédentes comprises. Jamais « ⚠ FLAKE: » : le monitor compte ces lignes.
+# Un flake d'avant la correction des tests instables ne met plus ce vert en doute : on le dit.
+# Celui de la vérification qui suit cette correction (après sa ligne d'essai), si.
 flake_reminder() {
-  local n
-  n="$(awk -F '\t' '$3 == "CAMPAIGN" {n = 0} $3 == "FLAKE" {n++} END {print n + 0}' "$H/logs/turns.tsv" 2>/dev/null)"
+  local n left
+  read -r n left < <(awk -F '\t' '$3 == "CAMPAIGN" {n = turn = fixed = 0} $3 == "FLAKE" {n++}
+    $3 ~ /^essai/ && / task=unstable-tests( |$)/ {turn = n}
+    $3 == "AUDIT" && $4 ~ /^task=unstable-tests .*verdict=clean/ {fixed = turn} END {print n + 0, n - fixed}' "$H/logs/turns.tsv" 2>/dev/null)
   [ "${n:-0}" -gt 0 ] || return 0
-  say "⚠ $n flake(s) in this campaign (suite red, then green on the re-run): this green may not hold on the next run — see the FLAKE lines of $H/logs/turns.tsv"
+  if [ "$left" -eq 0 ]; then
+    say "ℹ $n flake(s) in this campaign, none since the unstable tests were fixed — see the FLAKE lines of $H/logs/turns.tsv"
+  else
+    say "⚠ $n flake(s) in this campaign (suite red, then green on the re-run): this green may not hold on the next run — see the FLAKE lines of $H/logs/turns.tsv"
+  fi
 }
 head_sha()    { git rev-parse HEAD 2>/dev/null || echo none; }
 # Sans liste, `sha256` lirait stdin et la boucle se figerait : on rend une
@@ -1555,7 +1563,9 @@ bom_ok()      { [ "$(head -c 3 "$1" | od -An -tx1 | tr -d ' \n')" = "efbbbf" ]; 
 dirty() {
   git update-index -q --refresh >/dev/null 2>&1 || true
   git rev-parse -q --verify HEAD >/dev/null 2>&1 || { [ -n "$(git status --porcelain)" ]; return; }
-  ! git diff-files --quiet 2>/dev/null \
+  # Le second avis compare les CONTENUS : un fichier extrait en CRLF et réécrit en LF à
+  # l'identique change de taille, et diff-files (comme git status) le croit modifié.
+  { ! git diff-files --quiet 2>/dev/null && ! git diff --quiet 2>/dev/null; } \
     || ! git diff-index --cached --quiet HEAD -- 2>/dev/null \
     || [ -n "$(git ls-files --others --exclude-standard -- ':/' 2>/dev/null | head -1)" ]
 }
@@ -2204,8 +2214,10 @@ masked_text_files() {   # $1 = sha d'avant la tâche
 # l'écrivait, rendait CLEAN — et la campagne finissait verte sans que personne n'y touche.
 # Le tour est accepté, mais le test entre dans logs/unstable-tests, et COMPLETE est
 # refusé tant qu'un tour de correction ne l'a pas réglé, ou qu'un humain n'a pas tranché.
+# L'agent, qui joue la suite plus souvent que l'examinateur, en est l'autre témoin : vécu,
+# il en notait un dans BUGS.md dès le tour 1 et rien ne le lisait (cf. unstable_declared).
 UNSTABLE_TASK=unstable-tests; UNSTABLE_SEEN=0
-unstable_record() {   # $1 = rapport d'examen ; UNSTABLE_SEEN = lignes lues
+unstable_record() {   # $1 = qui l'a vu, stdin = « nom — vu » par ligne ; UNSTABLE_SEEN = lignes lues
   local line name list="$H/logs/unstable-tests"
   UNSTABLE_SEEN=0
   while IFS= read -r line; do
@@ -2214,10 +2226,16 @@ unstable_record() {   # $1 = rapport d'examen ; UNSTABLE_SEEN = lignes lues
     UNSTABLE_SEEN=$((UNSTABLE_SEEN + 1))
     [ ! -f "$list" ] || ! sed 's/ — .*//' "$list" | grep >/dev/null -xF -e "$name" || continue
     printf '%s\n' "$line" >> "$list"
-    say "⚠ unstable test seen by the reviewer: $line — the turn stands, COMPLETE will wait until it is fixed"
+    say "⚠ unstable test seen by the $1: $line — the turn stands, COMPLETE will wait until it is fixed"
     printf '%s\tT%s\tUNSTABLE\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "$line" >> "$H/logs/turns.tsv"
     event unstable_test task="${audit_task:-}" test="$name"
-  done < <(sed -n 's/^[[:space:]>*`-]*AUDIT_FLAKY[*`]*:[[:space:]*`]*//p' "$1" 2>/dev/null | tr -d '\r`' | cut -c1-300)
+  done < <(tr -d '\r`' | cut -c1-300)
+}
+# Les tests instables que l'agent a déclarés dans BUGS.md depuis le début du tour. Les lignes
+# AJOUTÉES seulement : une ligne d'un ancien tour, déjà réglée mais jamais cochée, ne revient pas.
+unstable_declared() {
+  git diff "$before" -- "$H/BUGS.md" 2>/dev/null \
+    | sed -n 's/^+[[:space:]]*-[[:space:]]*\[ \][[:space:]*`]*UNSTABLE_TEST[*`]*:[[:space:]*`]*//p'
 }
 # Tout est coché et des tests restent instables : 0 si un tour de correction est armé.
 # Un ouvrier de parallel.sh se tait (deux ouvriers corrigeraient le même test) : son chef
@@ -2231,6 +2249,7 @@ unstable_gate() {
     echo "Trouve la CAUSE de chacun (ordre, horloge, état partagé, attente d'un délai fixe…) et corrige-la, dans le"
     echo "test ou dans le code. Ni rejeu automatique, ni \`skip\`, ni délai allongé au hasard. Joue ensuite la suite"
     echo "plusieurs fois de suite. Si l'un n'est plus instable, dis-le dans PROGRESS.md, avec la preuve, et commite."
+    echo "Coche dans BUGS.md la ligne \`UNSTABLE_TEST:\` de chaque test corrigé, s'il y en a une."
   } > "$H/logs/audit-en-cours.md"
   audit_task="$UNSTABLE_TASK"; audit_tasks=""; audit_task_model=""; audit_gone=""
   audit_task_line="Rendre stables les tests qui échouent une fois sur deux, en corrigeant la cause : $(sed 's/ — .*//' "$list" | tr '\n' ';')"
@@ -2378,7 +2397,7 @@ run_audit_one() { # sha fournisseur binaire suffixe
     say "⚠ review: $audit_n fix(es) announced but unreadable report → review unavailable for this turn"
     audit_state=indisponible
   fi
-  unstable_record "$abase.rapport.md"
+  unstable_record reviewer < <(sed -n 's/^[[:space:]>*`-]*AUDIT_FLAKY[*`]*:[[:space:]*`]*//p' "$abase.rapport.md" 2>/dev/null)
   # Le tour devait les stabiliser et l'examinateur en voit encore : ce n'est pas un CLEAN.
   if [ "$audit_task" = "$UNSTABLE_TASK" ] && [ "$audit_state" = clean ] && [ "$UNSTABLE_SEEN" -gt 0 ]; then
     audit_state=retouches; audit_n="$UNSTABLE_SEEN"
@@ -2461,17 +2480,19 @@ audit_close() {
 audit_label() { local l="${audit_tasks:-${audit_task:-?}}"; printf '%s' "${l// /+}"; }
 # Un examen CLEAN règle la dette que la BOUCLE avait inscrite sur les commits qu'il couvre :
 # sauvetage à relire, case cochée sans vérification. Rien d'autre n'est touché.
+# awk compte ses coches, on ne compare pas les fichiers : sous Git Bash il perd les \r d'un
+# checkout CRLF, tout « différait », et le commit vide s'annonçait comme une dette non cochée.
 settle_review_debt() {
-  local range id="" sha marker="$H/logs/stop-unverified"
+  local range id="" sha ticked marker="$H/logs/stop-unverified"
   [ -n "${audit_sha0:-}" ] && [ -f "$H/BUGS.md" ] || return 0
   range="$(git log --format='%H %s' "$audit_sha0"..HEAD 2>/dev/null)"
   sha="$(sed -n 's/^sha=//p' "$marker" 2>/dev/null | head -1)"
   if [ -n "$sha" ] && printf '%s\n' "$range" | grep >/dev/null -e "^$sha"; then id="$(sed -n 's/^task=//p' "$marker" | head -1)"; fi
-  RANGE="$range" awk -v id="$id" '
-    index($0, "- [ ] **Review the rescue") == 1 { if (split($0, p, "`") > 2 && length(p[2]) > 6 && index(ENVIRON["RANGE"], p[2])) sub(/\[ \]/, "[x]") }
-    id != "" && index($0, "- [ ] **Task " id " ticked but NEVER verified**") == 1 { sub(/\[ \]/, "[x]") }
-    { print }' "$H/BUGS.md" > "$H/logs/bugs.part" || return 0
-  if ! cmp -s "$H/logs/bugs.part" "$H/BUGS.md"; then
+  ticked="$(RANGE="$range" OUT="$H/logs/bugs.part" awk -v id="$id" '
+    index($0, "- [ ] **Review the rescue") == 1 { if (split($0, p, "`") > 2 && length(p[2]) > 6 && index(ENVIRON["RANGE"], p[2])) n += sub(/\[ \]/, "[x]") }
+    id != "" && index($0, "- [ ] **Task " id " ticked but NEVER verified**") == 1 { n += sub(/\[ \]/, "[x]") }
+    { print > ENVIRON["OUT"] } END { print n + 0 }' "$H/BUGS.md")" || return 0
+  if [ "$ticked" -gt 0 ]; then
     cat "$H/logs/bugs.part" > "$H/BUGS.md"
     if git add "$H/BUGS.md" >/dev/null 2>&1 \
        && git commit -q -m "$COMMIT_PREFIX: review debt settled by the CLEAN review of $(audit_label)" -- "$H/BUGS.md" >/dev/null 2>&1; then
@@ -2954,6 +2975,12 @@ build_prompt() {   # $1 = fichier de consigne à écrire
     # Sans liste : ni un script d'une étape future (TEST_CMD_FROM) ni la suite cachée ne s'annoncent.
     echo "- À ne JAMAIS modifier (la boucle s'arrête) : \`$H/project.sh\`, \`$H/prompt.md\`, \`$H/CLAUDE.md\`, l'état dans \`$H/logs/\`$(
       [ -z "$CONTROL_FILES" ] || printf ',\n  les scripts qui lancent la suite de tests')."
+    if [ "$AUDIT" != 0 ]; then
+      echo "- Un test que tu vois échouer PUIS passer sans que rien n'ait changé est instable. Écrit ou modifié"
+      echo "  par toi dans ce tour : corrige-le. Sinon n'y touche pas : ajoute à \`$H/BUGS.md\` cette ligne, telle quelle"
+      echo "  (la boucle la lit et fera corriger le test avant la fin ; rien si elle y est déjà) :"
+      echo "  \`- [ ] UNSTABLE_TEST: <nom du test> — <ce que tu as vu>\`"
+    fi
     if [ -n "$PROJECT_NOTES" ]; then
       printf '%s\n' "$PROJECT_NOTES"
     fi
@@ -3832,7 +3859,7 @@ while [ "$turn" -lt "$MAX_TURNS" ]; do
   fi
   TURN_MODEL="${task_model:-$MODEL}"
   [ -n "$task_model" ] && say "ℹ model for this turn: $task_model ([model:…] tag${task_id:+ of $task_id})"
-  [ "$audit_pending" -eq 1 ] && say "ℹ FIX turn: $audit_n fix(es) from the review${task_id:+ of $task_id} (review $audit_round/$AUDIT_MAX_ROUNDS, fixes $audit_hist)"
+  [ "$audit_pending" -eq 1 ] && say "ℹ FIX turn: $audit_n fix(es) from the review${task_id:+ of $task_id}${audit_hist:+ (review $audit_round/$AUDIT_MAX_ROUNDS, fixes $audit_hist)}"
 
   # Capteur de contexte (cf. CONTEXT_BUDGET) : répété tant que c'est vrai —
   # comme « aucun commit », c'est un ÉTAT à corriger, pas un événement. Phrase
@@ -4271,6 +4298,8 @@ CONT
       die "task $task_id BLOCKED — declared by the agent in $H/PROGRESS.md (section \"$BLOCKERS_SECTION\"): $blocker → resolve it, remove the entry, then restart" 19
     fi
 
+    [ "$AUDIT" = 0 ] || unstable_record agent < <(unstable_declared)
+
     # ── L'EXAMEN DU TOUR ── seulement sur un tour qui a COMMITÉ, avec la suite
     # VERTE et l'arbre PROPRE : examiner un chantier rouge ou non commité, c'est
     # faire relire un brouillon — et le tour suivant a déjà pour consigne de le
@@ -4349,6 +4378,14 @@ CONT
   # code 10 sans certifier — il fallait repayer une session entière juste pour
   # rejouer les tests (vécu le 02/08 : 1,61 $ pour certifier un COMPLETE déjà
   # commité). Une revendication fausse, elle, retombe sur l'arrêt code 10.
+  # Un ouvrier de parallel.sh n'a pas de campagne à juger : sa case cochée, verte, commitée et
+  # sans retouche, il a fini. prompt.md lui demandait pourtant TOUS les critères de SPEC.md avant
+  # d'écrire COMPLETE, et l'agent qui le suivait faisait payer un second tour pour ce seul mot.
+  if [ "${HARNESS_NO_ON_EXIT:-0}" = 1 ] && [ "$audit_pending" -eq 0 ] && [ "$suite_red" -eq 0 ] && ! dirty \
+     && [ "$(todo_count)" -gt 0 ] && [ "$(todo_done)" -eq "$(todo_count)" ] && ! is_complete; then
+    say "ℹ the worker's only task is done → COMPLETE written by the loop"
+    echo COMPLETE > "$H/status.txt"
+  fi
   if is_complete; then
     # Un examen en attente prime sur la revendication : une campagne ne se
     # déclare pas finie avec des retouches non corrigées sur sa dernière tâche —

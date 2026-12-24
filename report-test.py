@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Test of report.py on an inline campaign: two sessions, a parallel worker's
-rows appended (same session minute, turn numbers restarting), review rounds up
+rows appended (a third session) (same session minute, turn numbers restarting), review rounds up
 to the cap, an unavailable review, a flake, a quota wait, unpriced calls."""
 import json
 import os
@@ -74,7 +74,7 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         m = json.loads(out)[0]
         expected = {
-            "sessions": 2, "tasks_worked": 3, "tasks_ticked": 2,
+            "sessions": 3, "tasks_worked": 3, "tasks_ticked": 2,
             "attempts": 5, "turns": 4,           # the worker's T1 is not session B's T1
             "unpriced_calls": 2, "flakes": 1, "verify_s": 15, "verify_runs": 3,
             "quota_waits": 1, "quota_wait_s": 60, "declared_test_drops": 1,
@@ -99,6 +99,18 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(m["tasks"]["T1"]["review"]["calls"], 2)
         self.assertEqual(m["tasks"]["T3"]["review"]["cost_usd"], 0.05)
         self.assertIsNone(m["tasks"]["T2"]["review"]["cost_usd"])
+
+    def test_unstable_test_turn_is_not_a_task(self):
+        with open(str(self.harness / "logs" / "turns.tsv"), "a", encoding="utf-8") as stream:
+            stream.write("2026-01-03 08:01:00\tT1\tessai1\t9s\trc=0\t" + RESULT.format("0.40", "anthropic", 40)
+                         + " task=unstable-tests campaign_session=0103-0800\n")
+        with open(str(self.harness / "logs" / "audit.tsv"), "a", encoding="utf-8") as stream:
+            for task in ("unstable-tests", "?"):
+                stream.write("2026-01-03 08:02:00\tT1\t" + task + "\texamen=1/2\tretouches=0\tverdict=clean\treviewers=claude\tcost_usd=0.05\n")
+        m = json.loads(run(str(self.harness), "--json")[1])[0]
+        self.assertEqual((m["sessions"], m["tasks_worked"], m["tasks_reviewed"]), (4, 3, 3))
+        self.assertEqual((m["reviews"], m["execution"]["cost_usd"]), (5, 4.15))   # its cost still counts
+        self.assertIn("unstable-tests", m["tasks"])
 
     def test_logs_dir_and_history(self):
         _, by_harness, _ = run(str(self.harness), "--json")

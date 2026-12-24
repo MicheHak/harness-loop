@@ -4,6 +4,30 @@ All notable changes to the engine. Versions follow [semver](https://semver.org/)
 `VERSION` is bumped whenever the engine's behaviour changes, so a project that
 installed the harness months ago can tell which engine it runs.
 
+## 2.16.1 — an unstable test the agent saw, and parallel runs told straight
+
+Defects found by building a small application with 2.16.0.
+
+### Fixed
+- **An unstable test declared by the agent now blocks `COMPLETE`**, as one reported by the
+  reviewer does. The agent noted it in `BUGS.md` on turn 1 and nothing read it; the campaign
+  could end green. The instruction of each turn now gives the line to write (`UNSTABLE_TEST:`).
+- **`loop.sh --status` and the monitor during a parallel run** showed the state and the cost of
+  the previous campaign: `parallel.sh` now writes `runtime.state` and `heartbeat`.
+- **A worker no longer pays a second turn to write `COMPLETE`.** `prompt.md` asks for every
+  criterion of `SPEC.md` first, which one task cannot meet; the loop now concludes by itself
+  once the worker's only task is ticked, green, committed and reviewed.
+- **No more false "review debt not ticked (commit refused)"** when `BUGS.md` is checked out
+  in CRLF on Windows: nothing had to be ticked.
+- **A file rewritten with the same content over a CRLF checkout** no longer counts as
+  uncommitted work, nor stops `parallel.sh` with 12 ("the COMPLETE commit was refused")
+  when a second campaign ends in the same project.
+- **The flake reminder takes the fix into account**: it no longer doubts a green when no
+  flake came back after the unstable tests were fixed.
+- **`report.py`** counted two workers started in the same minute as one session, and the
+  loop's own `unstable-tests` turn as a task.
+- **The first fix turn of an unstable test** no longer announces "(review 0/3, fixes )".
+
 ## 2.16.0 — what a green campaign no longer hides
 
 Closes every finding left open by the two trials of the engine: 13 deliberate attempts

@@ -503,7 +503,8 @@ PowerShell.
   puis vert » est signalé (tag `FLAKE`, supervision + `turns.tsv`) — c'est un
   signal de santé de la suite, rappelé en une ligne à côté du message de fin
   (`COMPLETE` vérifié, code 0 inchangé) avec le nombre de flakes de la campagne,
-  sessions précédentes comprises. Le rejeu est **intégral** : `TEST_CMD` est
+  sessions précédentes comprises, et en simple information s'il n'y en a plus eu
+  depuis la correction des tests instables. Le rejeu est **intégral** : `TEST_CMD` est
   opaque, la boucle n'en connaît le code qu'à la fin, et ne lit jamais son
   journal pour deviner un échec définitif. Une suite longue (plusieurs minutes,
   bout-en-bout) qui échoue pour de vrai coûte donc deux passes complètes avant
@@ -683,6 +684,11 @@ une retouche, jusqu'à `AUDIT_MAX_ROUNDS`, puis code 22. Une session coupée ava
 la liste, la relance commence par elle. Un humain qui en décide autrement supprime le
 fichier. En parallèle, les ouvriers signalent, le chef réunit les listes et sort en
 **22** : `loop.sh` fait la correction. `AUDIT=0` coupe tout cela.
+
+L'agent est l'autre témoin : il joue la suite plusieurs fois par tour. La consigne injectée
+à chaque tour lui demande d'ajouter à `BUGS.md` la ligne
+`- [ ] UNSTABLE_TEST: <test> — <ce qu'il a vu>` ; la boucle lit les lignes ajoutées par le
+tour et les met dans la même liste.
 
 **L'indicateur.** Ce que chaque tâche a coûté d'examens et combien de retouches
 y ont été trouvées, tour par tour :
@@ -958,7 +964,8 @@ ouvrier 2 : worktree ../projet-par-t4, branche par/t4, loop.sh NORMAL ─┤─�
 - **Chaque ouvrier est un `loop.sh` ordinaire** dans son worktree, sur une
   campagne réduite à UNE tâche : examen, sauvetage, quota, arrêt propre — tout
   ce que la boucle sait faire vaut pour lui. Sa seule fin heureuse est un
-  COMPLETE vérifié (un `rc=0` seul ne suffit pas : une pause en produit un).
+  COMPLETE vérifié (un `rc=0` seul ne suffit pas : une pause en produit un). Sa case
+  cochée, verte, commitée et sans retouche, la boucle écrit ce COMPLETE elle-même.
 - **L'intégration est la seule file critique, et elle reste séquentielle** :
   merge d'une branche à la fois, fichiers de campagne tenus par le chef (c'est
   lui qui coche la case et récolte les entrées de `PROGRESS.md`), suite
@@ -991,7 +998,8 @@ ouvrier 2 : worktree ../projet-par-t4, branche par/t4, loop.sh NORMAL ─┤─�
   ses lignes rejoignent `turns.tsv`, `audit.tsv` et `events.jsonl` du chef : le monitor voit
   les tours, le coût, les jetons et les examens de la campagne. La fin du chef
   affiche le total (`ℹ campaign total: …`) et rappelle les flakes, les siens et
-  ceux des ouvriers.
+  ceux des ouvriers. Il écrit aussi `logs/runtime.state` et `logs/heartbeat`, comme
+  `loop.sh` : `loop.sh --status` et le monitor montrent l'état et le coût du chantier.
 - **Fichiers de contrôle** (cf. `CONTROL_FILES`) : l'ouvrier qui les modifie sort
   en code 2 et sa tâche est refaite, puis échoue (code 20) ; le chef refuse aussi
   d'intégrer une branche qui les touche. Il ne compare pas son propre dossier
@@ -1164,8 +1172,8 @@ portent pas s'affiche `n/a` (`null` en JSON), jamais `0` : une campagne ancienne
 
 | Ligne | Ce qu'elle compte |
 |---|---|
-| `sessions` | valeurs distinctes de `campaign_session=` sur les lignes de tentative |
-| `tasks worked` · `reviewed` · `ticked` | tâches (`task=`) qui ont eu une tentative ; tâches qui ont reçu un verdict (`audit.tsv`) ; cases cochées (`n/a` pour une campagne passée : `TODO.md` est celui de la campagne en cours ; `n/a` aussi quand son titre « … » n'est plus celui du sceau, la campagne suivante étant écrite mais pas lancée) |
+| `sessions` | valeurs distinctes de `campaign_session=` sur les lignes de tentative ; deux ouvriers partis dans la même minute comptent pour deux |
+| `tasks worked` · `reviewed` · `ticked` | tâches (`task=`) qui ont eu une tentative ; tâches qui ont reçu un verdict (`audit.tsv`) ; le tour `unstable-tests` de la boucle n'est pas une tâche, son coût reste compté ; cases cochées (`n/a` pour une campagne passée : `TODO.md` est celui de la campagne en cours ; `n/a` aussi quand son titre « … » n'est plus celui du sceau, la campagne suivante étant écrite mais pas lancée) |
 | `attempts`, `turns`, `… per task` | une ligne `essaiN` est une tentative ; un tour est un couple (session, `T<n>`) par tâche, car `turn` repart à zéro à chaque session. Les moyennes « par tâche » divisent le total de la campagne par `tasks worked` |
 | `cost` / `tokens`, `execution` / `review` | exécution : les lignes de tentative ; examen : les notes `REVIEW`, une par appel d'examinateur (deux en double examen). `(+N unpriced)` : des appels sans prix publié manquent au total, qui n'est qu'un minimum |
 | `unpriced calls` | appels dont `cost_usd` n'est pas un nombre : Codex, tour coupé, CLI mort sans ligne de bilan |
@@ -1217,7 +1225,7 @@ prix. Un écart sur trois tâches ne prouve rien.
 | `logs/review-integrity.block`, `logs/stop-unconfirmed` | marqueurs BLOQUANTS (codes 17 et 18) : à lever à la main après inspection, ou par `--confirm-stopped` | la boucle |
 | `logs/control.block` | un tour a modifié un fichier de contrôle (code 2) : l'empreinte d'avant ; levé seul une fois le fichier rendu, à supprimer pour accepter le changement | la boucle |
 | `logs/audit-owed` | l'examen encore dû d'un tour commité ; rejoué par la boucle, rien à faire à la main | la boucle |
-| `logs/unstable-tests` | les tests instables vus par l'examen, à corriger avant COMPLETE ; à supprimer pour passer outre | la boucle |
+| `logs/unstable-tests` | les tests instables vus par l'examen ou déclarés par l'agent, à corriger avant COMPLETE ; à supprimer pour passer outre | la boucle |
 | `logs/tests.count`, `logs/tests.names`, `logs/collect.err` | le dernier compte vérifié, les noms qui vont avec, et ce qu'a dit la dernière découverte des tests | la boucle |
 | `logs/review-missing` | une ligne par examen payé puis perdu, ou abandonné avec des retouches (tâche, tour, session, commit, puis `fixes-open` dans le second cas) ; non vide, COMPLETE sort en code 22 — à supprimer après relecture humaine | la boucle |
 | `SPEC.md` | l'objectif GELÉ | personne (empreinte vérifiée) |
@@ -1262,7 +1270,7 @@ publié).
 | `tests_drop` | baisse de tests déclarée (`[tests:-N]`) | `tests_before`, `tests_after` |
 | `tests_zero` | tour qui touche des fichiers de test alors que le compte reste 0 | `pattern` |
 | `tests_gone` | des tests ont disparu par leur nom, à compte égal | `names` |
-| `unstable_test` | test instable signalé par l'examen | `test` |
+| `unstable_test` | test instable signalé par l'examen ou par l'agent | `test` |
 | `ticked_only` | case cochée sans rien changer hors de `harness/` | — |
 | `no_test` | tour commité sans nouveau test | `tests`, `commit` |
 | `stop` | `--stop` avant vérification | `rc` (130), `reason`, `sha` |

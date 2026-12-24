@@ -1170,6 +1170,24 @@ if [ "$FILTER" = "" ] || case "parallele" in *"$FILTER"*) true ;; *) false ;; es
   }
   wt_count() { git -C "$1" worktree list 2>/dev/null | grep -c . || true; }
 
+  # ── Un ouvrier qui n'écrit pas COMPLETE finit quand même en UN tour, et le chef publie
+  # son propre état : --status montrait le coût et la fin de la campagne précédente ──
+  d="$(setup par-un-tour)"; x=""
+  par_todo "$d" '- [ ] **[T1]** [P] première'
+  mkdir -p "$d/harness/logs"; printf '*\n' > "$d/harness/logs/.gitignore"
+  printf 'state=completed\nsession=0101-0000\nexit_code=0\nreason=old campaign\ntokens=1\ncost_usd=9.99\n' > "$d/harness/logs/runtime.state"
+  WMT=1 PAR_TEST_CMD='[ -d harness/logs/parallel ] && bash harness/loop.sh --status > ../par-un-tour.status; bash run-tests.sh' \
+    run_par "$d" 1 'commit-task'; got=$?
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  grep -q 'COMPLETE written by the loop' "$d/harness/logs/parallel/worker-t1.out" || x="$x ouvrier-muet"
+  grep -q '^last state: running — parallel run' "$d.status" || x="$x etat-pendant"
+  grep -q '9.99\|old campaign' "$d.status" && x="$x campagne-d-avant"
+  grep -q '^state=completed' "$d/harness/logs/runtime.state" || x="$x etat-final"
+  grep -q '^cost_usd=0.42' "$d/harness/logs/runtime.state" || x="$x cout"
+  [ -s "$d/harness/logs/heartbeat" ] || x="$x sans-preuve-de-vie"
+  [ -z "$x" ] && ok "par-un-tour (ouvrier fini en un tour, état et coût du chef dans --status)" \
+              || { ko "par-un-tour :$x"; cat "$d.status"; tail -8 "$d.par.out"; }
+
   # ── Lot vert : trois tâches [P] indépendantes, trois ouvriers ──
   d="$(setup par-lot-vert)"
   par_todo "$d" '- [ ] **[T1]** [P] première' '- [ ] **[T2]** [P] deuxième' '- [ ] **[T3]** [P] troisième'
@@ -1329,7 +1347,9 @@ if [ "$FILTER" = "" ] || case "parallele" in *"$FILTER"*) true ;; *) false ;; es
               || { ko "par-plafond-campagne :$x"; tail -6 "$d.par.out"; }
 
   # ── Un identifiant repris par une campagne suivante repart (#29) ──
+  # status.txt extrait en CRLF, comme sous Windows : déjà COMPLETE, il n'y a rien à recommiter.
   d="$(setup par-id-repris)"
+  ( cd "$d" && echo 'harness/status.txt text eol=crlf' >> .gitattributes && git add -A && git commit -qm 'banc : CRLF' ) >/dev/null 2>&1
   par_todo "$d" '- [ ] **[T1]** [P] première'
   run_par "$d" 1 'commit-task complete'; got1=$?
   par_todo "$d" '- [ ] **[T1]** [P] nouvelle campagne, même identifiant'
@@ -1553,15 +1573,42 @@ fi
 if [ "$FILTER" = "" ] || case "unstable-tests" in *"$FILTER"*) true ;; *) false ;; esac; then
   echo "── Tests instables vus par l'examen (#43) ──"
   # Signalé au tour 1, accepté ; COMPLETE refusé jusqu'à ce qu'un tour le corrige.
+  # BUGS.md en CRLF, comme au checkout sous Windows, et un flake d'avant la correction.
   d="$(setup unstable-fixed)"; x=""
+  mkdir -p "$d/harness/logs"; printf '*\n' > "$d/harness/logs/.gitignore"
+  printf '2026-01-01 00:00:00\tT1\tFLAKE\tred on run 1, green on run 2 (turn 1)\n' > "$d/harness/logs/turns.tsv"
+  ( cd "$d" && git config core.autocrlf true && printf '# BUGS\r\n\r\n- [ ] rien\r\n' > harness/BUGS.md \
+      && git add -A && git commit -qm 'banc : BUGS.md en CRLF' ) >/dev/null 2>&1
   ctl_run "$d" "commit-test complete commit-test complete" AUDIT=1 MAX_TURNS=5 FAKE_AUDIT_SCENARIOS="audit-flaky"; got=$?
   [ "$got" -eq 0 ] || x="$x code=$got"
   grep -q 'COMPLETE claimed with 1 unstable test' "$d.out" || x="$x complete-accepte"
   grep -q 'UNSTABLE.*test_notes.sh' "$d/harness/logs/turns.tsv" || x="$x note-absente"
   grep -q 'test_notes.sh — red then green' "$d"/harness/logs/turn-3-*.prompt.md || x="$x tour-3-sans-la-liste"
   grep -q 'Ce tour devait les stabiliser' "$d"/harness/logs/audit-3-*.prompt.md || x="$x examen-3-non-prevenu"
+  grep -q 'FIX turn: 1 fix(es) from the review of unstable-tests$' "$d.out" || x="$x message-inacheve"
+  grep -q 'review debt not ticked' "$d.out" && x="$x fausse-dette"
+  grep -q 'ℹ 1 flake(s) in this campaign, none since' "$d.out" || x="$x flake-deja-regle"
   [ -e "$d/harness/logs/unstable-tests" ] && x="$x liste-gardee"
+  # Un flake APRÈS la ligne d'essai du tour de correction : la correction n'a pas tenu.
+  mkdir -p "$d.notes/logs"
+  awk -F '\t' '{ print } $3 ~ /^essai/ && /task=unstable-tests/ { print "2026-01-01 00:00:00\tT3\tFLAKE\tred on run 1" }' \
+    "$d/harness/logs/turns.tsv" > "$d.notes/logs/turns.tsv"
+  ( H="$d.notes"; say() { echo "$*"; }; eval "$(sed -n '/^flake_reminder()/,/^}/p' "$HERE/loop.sh")"; flake_reminder ) \
+    | grep >/dev/null '⚠ 2 flake(s) in this campaign' || x="$x flake-pendant-la-correction"
   verdict "unstable-fixed (tour accepté, COMPLETE refusé, corrigé, puis code 0)" "$x" "$d"
+
+  # L'agent seul l'a vu : son examinateur, qui ne l'a pas vu rouge, n'en dit rien. Et sa ligne,
+  # jamais cochée ici, ne rouvre pas la liste une fois le test corrigé.
+  d="$(setup unstable-agent)"; x=""
+  ctl_run "$d" "commit-flaky complete commit-test complete" AUDIT=1 MAX_TURNS=5; got=$?
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  grep -q 'UNSTABLE_TEST: <nom du test>' "$d"/harness/logs/turn-1-*.prompt.md || x="$x consigne-muette"
+  grep -q 'unstable test seen by the agent: test_notes.sh' "$d.out" || x="$x non-lu"
+  grep -q 'COMPLETE claimed with 1 unstable test' "$d.out" || x="$x complete-accepte"
+  grep -q 'test_notes.sh — red then green' "$d"/harness/logs/turn-3-*.prompt.md || x="$x tour-3-sans-la-liste"
+  [ "$(grep -c "$(printf '\tUNSTABLE\t')" "$d/harness/logs/turns.tsv")" = 1 ] || x="$x note-repetee"
+  [ -e "$d/harness/logs/unstable-tests" ] && x="$x liste-gardee"
+  verdict "unstable-agent (déclaré par l'agent seul : COMPLETE refusé jusqu'à sa correction)" "$x" "$d"
 
   # Le tour de correction n'a rien corrigé : son CLEAN ne vaut pas.
   d="$(setup unstable-still)"; x=""
@@ -1640,6 +1687,16 @@ if [ "$FILTER" = "" ] || case "campaign-signals" in *"$FILTER"*) true ;; *) fals
   [ "$got" -eq 3 ] || x="$x code=$got"
   grep -q 'COMPLETE refused: the tests can no longer be counted.*discovery exploded' "$d.out" || x="$x cause-muette"
   verdict "signal-final-count (tests impossibles à recompter au COMPLETE : code 3, cause citée)" "$x" "$d"
+
+  # Réécrit en LF sur un checkout CRLF, même contenu : l'arbre est propre. Un vrai changement, non.
+  d="$(setup signal-crlf-clean)"; x=""
+  ( cd "$d" && echo 'note.txt text eol=crlf' >> .gitattributes && echo a > note.txt && git add -A && git commit -qm n \
+      && rm note.txt && git checkout -q -- note.txt && echo a > note.txt ) >/dev/null 2>&1
+  is_dirty() { ( cd "$d" && eval "$(sed -n '/^dirty()/,/^}/p' "$HERE/loop.sh")" && dirty ); }
+  [ -n "$(git -C "$d" status --porcelain)" ] || x="$x git-ne-s-y-trompe-plus"
+  is_dirty && x="$x faux-chantier"
+  echo b > "$d/note.txt"; is_dirty || x="$x vrai-changement-rate"
+  verdict "signal-crlf-clean (même contenu, fins de ligne réécrites : arbre propre)" "$x" "$d"
 
   # Un sauvetage relu ensuite par un examen CLEAN n'attend plus personne.
   d="$(setup signal-debt-settled)"; x=""

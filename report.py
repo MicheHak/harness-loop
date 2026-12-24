@@ -127,10 +127,13 @@ def campaigns(path):
     return found
 
 
+UNSTABLE_TASK = "unstable-tests"   # the loop's own fix turn (cf. loop.sh): paid work, not a task of TODO.md
+
+
 def campaign(path, logs, turns, audits, current=True):
     execution, review = bucket(), bucket()
     by_provider, by_review_model, per_task = {}, {}, {}
-    sessions, turn_keys = set(), set()
+    turn_keys = set()
     attempts = stops = flakes = quota_waits = quota_s = drops = sans_test = 0
     verify_notes = verify_s = verify_runs = 0
     session = task = None
@@ -139,7 +142,6 @@ def campaign(path, logs, turns, audits, current=True):
             kv = dict(KV.findall(c[5]))
             session, task = kv.get("campaign_session"), kv.get("task")
             attempts += 1
-            sessions.add(session)
             # `turn` repart de 0 à chaque session, et deux ouvriers parallèles
             # peuvent partager la même session (à la minute) : la tâche départage.
             turn_keys.add((session, c[1], task))
@@ -180,9 +182,16 @@ def campaign(path, logs, turns, audits, current=True):
         elif tag == "SANS-TEST":
             sans_test += 1
 
-    tasks = len(per_task)
+    tasks = len(set(per_task) - {UNSTABLE_TASK})
+    # Un numéro de tour qui sert deux tâches dans la même minute : deux ouvriers, donc deux sessions.
+    same_turn = {}
+    for key in turn_keys:
+        same_turn.setdefault(key[:2], set()).add(key[2])
+    workers = {}
+    for (session, _), names in same_turn.items():
+        workers[session] = max(workers.get(session, 0), len(names))
     m = {"campaign": path, "logs": logs,
-         "sessions": len(sessions) if turns is not None else None,
+         "sessions": sum(workers.values()) if turns is not None else None,
          "tasks_worked": tasks, "tasks_ticked": count_ticked(os.path.dirname(os.path.abspath(logs)), logs) if current else None,
          "attempts": attempts, "turns": len(turn_keys),
          "attempts_per_task": ratio(attempts, tasks), "turns_per_task": ratio(len(turn_keys), tasks),
@@ -209,7 +218,7 @@ def campaign(path, logs, turns, audits, current=True):
     done = [r for r in rows if r.get("verdict") in ("clean", "retouches")]
     first = [r for r in done if r.get("examen", "").startswith("1/")]
     # « T1+T2 » : un examen groupé couvre plusieurs tâches.
-    reviewed = len({t for r in done for t in r["task"].split("+")})
+    reviewed = len({t for r in done for t in r["task"].split("+")} - {UNSTABLE_TASK, "?"})
     fixes = sum(int(r["retouches"]) for r in done if r.get("retouches", "").isdigit())
 
     def last_round(examen):
