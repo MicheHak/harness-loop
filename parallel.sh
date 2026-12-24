@@ -127,6 +127,7 @@ VERIFY_RETRIES="${VERIFY_RETRIES:-1}"
 TURN_TIMEOUT="${TURN_TIMEOUT:-1800}"
 VERIFY_TIMEOUT="${VERIFY_TIMEOUT:-1800}"
 PREFLIGHT_TIMEOUT="${PREFLIGHT_TIMEOUT:-30}"
+HEARTBEAT_INTERVAL="${HEARTBEAT_INTERVAL:-5}"
 STOP_TIMEOUT="${STOP_TIMEOUT:-10}"
 
 # ── Les primitives durcies viennent de loop.sh, JAMAIS recopiées ────────────
@@ -149,8 +150,9 @@ eval "$(sed -n '/^review_missing_gate()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^flake_reminder()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^campaign_signals()/,/^}/p; /^ignored_code()/,/^}/p; /^collect_why()/p' "$H/loop.sh")"
 eval "$(sed -n '/^blocker_entry()/,/^}/p' "$H/loop.sh")"
+eval "$(sed -n '/^pause_requested()/p; /^stop_requested()/p; /^runtime_write()/,/^}/p; /^heartbeat_start()/,/^}/p; /^detect_provider()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^cmd_words()/p; /^cmd_scripts()/,/^}/p; /^control_name()/,/^}/p; /^control_init()/,/^}/p; /^control_sums()/p' "$H/loop.sh")"
-for fn in control_gate cmd_words cmd_scripts control_name control_sums control_init stop_agent_tree bounded_run verify_script test_count dirty tests_declarations campaign_name seal_field seal_is_current seal_check prot_sha on_exit_hook review_missing_gate flake_reminder campaign_signals ignored_code collect_why blocker_entry; do
+for fn in control_gate cmd_words cmd_scripts control_name control_sums control_init stop_agent_tree bounded_run verify_script test_count dirty tests_declarations campaign_name seal_field seal_is_current seal_check prot_sha on_exit_hook review_missing_gate flake_reminder campaign_signals ignored_code collect_why blocker_entry pause_requested stop_requested runtime_write heartbeat_start detect_provider; do
   [ "$(type -t "$fn")" = function ] || {
     echo "❌ cannot extract \"$fn\" from $H/loop.sh (engine modified?) — re-run ./$H/lint.sh" >&2
     exit 1
@@ -270,6 +272,16 @@ campaign_usage() {
         if (v ~ /^[0-9]/) cost += v; else unpriced++ }
       if (match($0, /total_tokens=[0-9]+/)) tok += substr($0, RSTART+13, RLENGTH-13) }
     END { printf "%.2f %d %d %d\n", cost, tok, unpriced, turns }'
+}
+
+# L'état durable du chef (cf. runtime_write, dans loop.sh). Sans lui, `loop.sh --status` et le
+# monitor montraient la DERNIÈRE session de loop.sh : l'état et le coût de la campagne d'avant.
+par_state() {   # $1 = état, $2 = motif, $3 = code de sortie (vide : en cours)
+  local usage; usage="$(campaign_usage)"
+  RUNTIME_PHASE="$1"; RUNTIME_ROLE=orchestration; RUNTIME_REASON="$2"; RUNTIME_CODE="${3:-}"
+  RUNTIME_TERMINAL=0; [ -z "$RUNTIME_CODE" ] || RUNTIME_TERMINAL=1
+  SPENT="${usage%% *}"; TOKENS="$(printf '%s' "$usage" | cut -d' ' -f2)"
+  runtime_write
 }
 
 campaign_totals() {
@@ -508,7 +520,9 @@ on_exit() {
     130) phase=stopped ;;
     10|13|14) phase=limit ;;   # cf. die, dans loop.sh
   esac
+  par_state "$phase" "${PAR_REASON:-parallel run $phase}" "$rc"
   on_exit_hook "$PDIR/parallel.log" "$rc" "$phase" "${PAR_REASON:-parallel run $phase}"
+  [ -z "${HEARTBEAT_PID:-}" ] || stop_agent_tree "$HEARTBEAT_PID" KILL
   rm -rf "$H/.lock" 2>/dev/null
 }
 on_signal() {
@@ -526,8 +540,13 @@ on_signal() {
     exit 130
   fi
 }
+RUNTIME_PROVIDER="$(AGENT_PROVIDER="${AGENT_PROVIDER:-auto}" AGENT_BIN="${AGENT_BIN:-claude}" detect_provider)"
+SESSION_STARTED="$PAR_STARTED"; HEARTBEAT_PID=""
+: "${MAX_COST:=0}" "${MAX_TOKENS:=0}" "${MAX_WALL_MINUTES:=0}"
 trap on_exit EXIT
 trap on_signal INT TERM
+par_state starting "parallel run"
+heartbeat_start
 
 printf '\n═══ parallel run · %s · %s ═══\n' "$PROJECT_NAME" "$(date '+%Y-%m-%d %H:%M:%S')" >> "$PDIR/parallel.log"
 say "▶ coordinator — at most $N worker(s), branch \"$BRANCH0\", $(todo_done)/$(todo_count) task(s) ticked"
@@ -1049,6 +1068,7 @@ while :; do
   if [ "$(running_count)" -eq 0 ] && [ "$dispatched" -eq 0 ]; then
     die "tasks remain open ($(eligible_ids | tr '\n' ' ')) but none can be dispatched — see $PDIR/parallel.log" 1
   fi
+  par_state running "parallel run, worker(s) on $(running_ids | tr '\n' ' ')"
   # Un lot en vol : on attend un battement avant de re-moissonner.
   [ "$(running_count)" -gt 0 ] && sleep "$PAR_POLL"
 done
@@ -1065,8 +1085,9 @@ if [ "$(todo_done)" -eq "$(todo_count)" ] && [ "$(todo_count)" -gt 0 ]; then
   # Relancer une campagne DÉJÀ complète ne doit pas mourir sur un commit vide
   # (revue croisée, tour 2) : on ne commite que si status.txt a changé.
   if [ -n "$(git status --porcelain -- "$H/status.txt" 2>/dev/null)" ]; then
-    git add "$H/status.txt" >/dev/null 2>&1
-    git commit -q -m "$COMMIT_PREFIX: campaign COMPLETE — all tasks integrated and verified" >/dev/null 2>&1 \
+    # Réécrit à l'identique sur un checkout CRLF, git status le dit modifié : rien à commiter.
+    { git add "$H/status.txt" && { git diff --cached --quiet -- "$H/status.txt" \
+        || git commit -q -m "$COMMIT_PREFIX: campaign COMPLETE — all tasks integrated and verified"; }; } >/dev/null 2>&1 \
       || die "the COMPLETE commit was refused (hook? git config?)" 12
   fi
   say "ℹ campaign total: $(campaign_totals)"
