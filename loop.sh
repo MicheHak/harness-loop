@@ -1487,7 +1487,10 @@ control_restore() {   # rend l'état, consigne les fichiers ; CONTROL_BAD nomme 
   [ -d "$H/logs" ] || { mkdir -p "$H/logs"; printf '*\n' > "$H/logs/.gitignore"; }   # effacé en entier
   for i in "${!STATE_FILES[@]}"; do
     f="$H/logs/${STATE_FILES[$i]}"
-    [ "$(state_read "$f")" != "${STATE_SNAP[$i]}" ] || continue
+    # Un répertoire ou un lien pendant se lit comme un absent, et empêche ensuite d'écrire l'état.
+    if [ -f "$f" ] || { [ ! -e "$f" ] && [ ! -L "$f" ]; }; then
+      [ "$(state_read "$f")" != "${STATE_SNAP[$i]}" ] || continue
+    fi
     rm -rf "$f"; [ -z "${STATE_SNAP[$i]}" ] || printf '%s' "${STATE_SNAP[$i]%x}" > "$f"
     CONTROL_BAD="$CONTROL_BAD $f (loop state, restored)"
   done

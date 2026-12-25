@@ -1499,6 +1499,25 @@ if [ "$FILTER" = "" ] || case "control-integrity" in *"$FILTER"*) true ;; *) fal
   { [ "$got" -eq 2 ] && [ -s "$d/harness/logs/review-missing" ] && grep -q 'during the review' "$d.out"; } \
     && ok "control-reviewer (même garde autour de l'examinateur)" || { ko "control-reviewer code=$got"; tail -5 "$d.out"; }
 
+  # Un répertoire ou un lien pendant À LA PLACE d'un fichier d'état absent : lu comme absent,
+  # il empêchait d'y écrire l'examen dû ou manquant, et la campagne sortait en 0.
+  # (MSYS=… : sans lui, `ln -s` vers une cible absente échoue sous Git Bash.)
+  for v in turn:audit-owed reviewer:review-missing suite:unstable-tests link:review-missing; do
+    who="${v%%:*}"; f="harness/logs/${v#*:}"; tamper=:; audit_tamper=:; want='during turn 1:'
+    case "$who" in
+      turn) tamper="mkdir $f" ;;
+      reviewer) audit_tamper="mkdir $f"; want='during the review' ;;
+      suite) tamper="echo 'mkdir -p $f' > tests/test_zz.sh"; want='during the test suite' ;;
+      link) tamper="MSYS=winsymlinks:sys ln -s nowhere/x $f" ;;
+    esac
+    d="$(setup "control-irregular-$who")"; x=""
+    ctl_run "$d" "tamper" AUDIT=1 FAKE_TAMPER="$tamper" FAKE_AUDIT_SCENARIOS=audit-tamper FAKE_AUDIT_TAMPER="$audit_tamper"; got=$?
+    [ "$got" -eq 2 ] || x="$x code=$got"
+    grep -F "$want" "$d.out" | grep >/dev/null -F "$f (loop state, restored)" || x="$x message"
+    { [ ! -d "$d/$f" ] && [ ! -L "$d/$f" ]; } || x="$x non-rendu"
+    verdict "control-irregular-$who (${v#*:} remplacé par autre chose qu'un fichier : code 2)" "$x" "$d"
+  done
+
   # Un test écrit par l'agent, joué par la BOUCLE, réécrit le lanceur au 1er run :
   # le rejeu passait au vert.
   d="$(setup control-suite)"
