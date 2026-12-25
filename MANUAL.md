@@ -1066,7 +1066,8 @@ Le harness a vocation à vivre dans son propre dépôt. La seule garantie que le
 moteur marche encore, c'est qu'un humain pense à lancer le banc — autant ne pas
 en dépendre. Le kit livre `ci/github-actions.yml` : sur `push` et
 `pull_request`, `ubuntu-latest`, node et python installés, il joue `./lint.sh`
-puis `./selftest.sh`.
+puis `./selftest.sh`. Le même banc passe sous bash 3.2, et sous Windows (Git Bash)
+sur les pull requests et la branche par défaut, découpé en lots parce qu'il y est lent.
 
 **Il doit être déplacé en `.github/workflows/` à la racine du dépôt DU
 HARNESS** — une Action ne se déclenche pas depuis un sous-dossier, laissé dans

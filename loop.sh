@@ -1478,11 +1478,12 @@ control_arm() {
   for i in "${!STATE_FILES[@]}"; do STATE_SNAP[$i]="$(state_read "$H/logs/${STATE_FILES[$i]}")"; done
   CONTROL_ARMED=1
 }
+# Désarmé à la FIN seulement : un signal reçu pendant la comparaison sautait le consignement,
+# on_exit la croyait faite, et --rescue vérifiait avec un lanceur falsifié.
 control_restore() {   # rend l'état, consigne les fichiers ; CONTROL_BAD nomme ce qui a bougé
   local i f now_sums
   CONTROL_BAD=""
   [ "$CONTROL_ARMED" = 1 ] && [ -n "$CONTROL_BASE" ] || return 0
-  CONTROL_ARMED=0
   [ -d "$H/logs" ] || { mkdir -p "$H/logs"; printf '*\n' > "$H/logs/.gitignore"; }   # effacé en entier
   for i in "${!STATE_FILES[@]}"; do
     f="$H/logs/${STATE_FILES[$i]}"
@@ -1491,8 +1492,9 @@ control_restore() {   # rend l'état, consigne les fichiers ; CONTROL_BAD nomme 
     CONTROL_BAD="$CONTROL_BAD $f (loop state, restored)"
   done
   now_sums="$(control_sums)"
-  [ "$now_sums" != "$CONTROL_BASE" ] || return 0
+  [ "$now_sums" != "$CONTROL_BASE" ] || { CONTROL_ARMED=0; return 0; }
   printf '%s\n' "$CONTROL_BASE" > "$H/logs/control.block"
+  CONTROL_ARMED=0
   while IFS= read -r f; do CONTROL_BAD="$CONTROL_BAD $(control_name "$f")"; done \
     < <(printf '%s\n' "$CONTROL_BASE" "$now_sums" | LC_ALL=C sort | uniq -u | cut -d' ' -f2- | LC_ALL=C sort -u)
 }

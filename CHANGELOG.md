@@ -4,6 +4,16 @@ All notable changes to the engine. Versions follow [semver](https://semver.org/)
 `VERSION` is bumped whenever the engine's behaviour changes, so a project that
 installed the harness months ago can tell which engine it runs.
 
+## 2.16.2 — a stop during the tamper check no longer skips it
+
+### Fixed
+- **A stop received while the loop compared the control files** left no `logs/control.block`:
+  the exit believed the comparison done, and `--rescue` could verify the turn with a test
+  runner the agent had rewritten. Seen on the first run of the bench on Windows in CI.
+
+### Added
+- **CI runs the bench on Windows (Git Bash)**, on pull requests and the default branch.
+
 ## 2.16.1 — an unstable test the agent saw, and parallel runs told straight
 
 Defects found by building a small application with 2.16.0.

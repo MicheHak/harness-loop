@@ -1497,6 +1497,17 @@ if [ "$FILTER" = "" ] || case "control-integrity" in *"$FILTER"*) true ;; *) fal
   { [ "$got" -eq 2 ] && [ "$(git -C "$d" rev-list --count HEAD)" = 1 ]; } || x="$x sauvetage=$got"
   [ -z "$x" ] && ok "control-signal (--stop-now après la réécriture : --rescue refuse, code 2)" \
               || { ko "control-signal :$x"; tail -5 "$d.out"; tail -5 "$d.rescue"; }
+  # Le même arrêt, tombé PENDANT la comparaison : la sortie la reprend au lieu de la croire faite.
+  d="$(setup control-signal-window)"; mkdir -p "$d/harness/logs"
+  ( cd "$d" && bash -c 'H=harness; CONTROL_ARMED=1; CONTROL_BASE="aaa run-tests.sh"; STATE_FILES=(); STATE_SNAP=()
+      control_name() { printf %s "$1"; }
+      control_sums() { [ -e ../window.once ] || { touch ../window.once; kill -TERM $$; }; echo "bbb run-tests.sh"; }
+      eval "$(sed -n "/^control_restore()/,/^}/p" harness/loop.sh)"
+      trap "trap : TERM; control_restore; exit 130" TERM
+      control_restore' ); got=$?
+  { [ "$got" -eq 130 ] && [ -s "$d/harness/logs/control.block" ]; } \
+    && ok "control-signal-window (signal pendant la comparaison : fichier consigné quand même)" \
+    || ko "control-signal-window code=$got"
 
   # La suite cachée : son script est gardé, jamais nommé dans ce que l'agent lit.
   # Et un lanceur rangé avec les tests n'est pas gardé : dit au démarrage.
