@@ -478,7 +478,8 @@ PowerShell.
   boucle (le compte ne bouge pas) : le tour suivant vérifie la tâche sur pièces
   et la coche lui-même. Un examen `CLEAN` qui couvre ce commit coche la dette dans
   `BUGS.md` : seul reste à l'humain ce que personne n'a relu. Jusqu'à la v1.9.0 la case restait cochée et le tour
-  suivant passait à la tâche d'après.
+  suivant passait à la tâche d'après. Si git refuse ce commit (hook, index
+  verrouillé), un `COMPLETE` vérifié s'arrête en code 15, jamais en 0.
 - **Une erreur transitoire de l'API ne consomme pas de tour** : rejeu avec
   backoff, hors comptabilité.
 - **Un agent coupé par son plafond d'outils est repris** (`--resume`, contexte

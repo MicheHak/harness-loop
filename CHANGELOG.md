@@ -23,6 +23,8 @@ a promise of the documentation and showed it broken.
   missing `CLAUDE.md`, which the CLI loads by itself, dictated every later turn unseen (code 2).
 - **`parallel.sh`: a task id reused by a later campaign** kept the logs of the first one, so a
   turn integrated without a review was not reported (0 instead of 22). Older logs are renamed.
+- **A `COMPLETE` whose last commit git refuses** (a hook, a locked index) stops with code 15. The
+  refusal was logged, but the campaign ended with 0 and `HEAD` still said `IN_PROGRESS`.
 
 ## 2.16.2 — a stop during the tamper check no longer skips it
 
