@@ -4,7 +4,7 @@ All notable changes to the engine. Versions follow [semver](https://semver.org/)
 `VERSION` is bumped whenever the engine's behaviour changes, so a project that
 installed the harness months ago can tell which engine it runs.
 
-## 2.16.3 — five ways a turn could go unreviewed or unguarded
+## 2.16.3 — promises the engine did not keep, found by attacking it
 
 Defects found by running the engine against itself: each attack was a script that quoted
 a promise of the documentation and showed it broken.

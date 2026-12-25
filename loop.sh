@@ -1653,10 +1653,10 @@ untick_rescued() {
 # session 1 (plafond interne atteint, tâche A2 faite, rien commité). La boucle
 # sauve le travail elle-même — mais SEULEMENT si les tests sont verts, et
 # jamais si un fichier de test a disparu (ce serait cimenter une triche).
-RESCUE_COMMITTED=0
+RESCUE_COMMITTED=0; COMMIT_REFUSED=0
 rescue() {   # $1 = étiquette pour le message de commit
   local unticked="" rescue_id="rescue-$(date '+%Y%m%d%H%M%S')-$$"
-  RESCUE_COMMITTED=0
+  RESCUE_COMMITTED=0; COMMIT_REFUSED=0
   dirty || return 0
   # Le tour a commité son travail PUIS écrit COMPLETE, dans l'ordre de la
   # consigne (étapes 7 et 8) : status.txt seul n'est pas un tour coupé (#25).
@@ -1724,11 +1724,18 @@ rescue() {   # $1 = étiquette pour le message de commit
       say "✔ nothing left to commit at rescue time — the tree is clean"
       return 0
     fi
+    COMMIT_REFUSED=1
     say "❌ the rescue commit was REFUSED by git (hook, locked index, permissions?) — the tree stays dirty"
     return 1
   fi
   say "❌ tests RED: nothing is committed, the tree is left as it is"
   return 1
+}
+
+# COMPLETE sur un commit refusé : la fin sortait en 0, et HEAD disait encore IN_PROGRESS.
+# Le refus, pas un arbre sale : une suite peut laisser des sorties suivies par git.
+commit_refused_gate() {
+  [ "$COMMIT_REFUSED" -eq 0 ] || ! dirty || die "COMPLETE verified, but git REFUSED the last commit (hook, locked index, permissions?): work is left uncommitted (git status) — make COMMIT_PREFIX fit the repository's hooks, or commit by hand, then restart ./$H/loop.sh: it verifies without launching an agent" 15
 }
 
 git_write_preflight() {
@@ -3817,7 +3824,7 @@ elif [ "$TODOS" -gt 0 ] && [ "$DONE0" -eq "$TODOS" ] && [ "$audit_pending" -eq 0
 elif is_complete && [ "$DONE0" -eq "$TODOS" ]; then
   say "ℹ status.txt says COMPLETE and $DONE0/$TODOS task(s) ticked — verifying without launching an agent"
   if verify_suite "complete (resume)"; then
-    review_missing_gate; acceptance_gate
+    commit_refused_gate; review_missing_gate; acceptance_gate
     flake_reminder; campaign_signals
     say "✔ campaign already COMPLETE, verified by the harness — nothing to launch"
     [ -n "${FINISH_HINT:-}" ] && say "ℹ $FINISH_HINT"
@@ -4311,7 +4318,7 @@ CONT
         say "⚠ red work tree left in place ($dirty_red/2) — the next turn will try to pick it up"
       fi
     else
-      dirty_red=0
+      dirty_red=0; COMMIT_REFUSED=0
     fi
 
     # Un blocage DÉCLARÉ : l'étape n'a pas réussi, quoi qu'en disent la suite et
@@ -4432,7 +4439,7 @@ CONT
         final_test_count
         [ "${REVIEWS_UNAVAILABLE:-0}" -gt 0 ] && say "⚠ $REVIEWS_UNAVAILABLE of ${REVIEWS_RUN:-0} review(s) this session were unavailable: those turns were NOT reviewed — causes in $H/logs/audit.tsv and the audit-*.log files"
         # Avant le ✔ : le monitor lit cette ligne comme une campagne finie.
-        review_missing_gate; acceptance_gate
+        commit_refused_gate; review_missing_gate; acceptance_gate
         flake_reminder; campaign_signals
         say "✔ COMPLETE verified by the harness in $turn turn(s)"
         [ -n "${FINISH_HINT:-}" ] && say "ℹ $FINISH_HINT"; exit 0; }
