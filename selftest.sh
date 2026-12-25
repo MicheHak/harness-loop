@@ -1140,7 +1140,7 @@ if [ "$FILTER" = "" ] || case "examen" in *"$FILTER"*) true ;; *) false ;; esac;
   # INERTE —, reprise --resume aveugle, et l'examen rendait un verdict (lu au grep) avec un
   # rapport VIDE : « CLEAN 2→0 » au journal sans qu'aucune retouche n'ait été transmise.
   # Ce qui dépend du digest refuse de démarrer (MAX_COST) ou se coupe en le disant (AUDIT).
-  ENV="PYTHON=/nonexistent/python MAX_COST=10" MT=1 expect "sans-python-plafond-de-cout" 1 "costly" "INERT"
+  ENV="PYTHON=/nonexistent/python MAX_COST=10" MT=1 expect "examen-sans-python-plafond-de-cout" 1 "costly" "INERT"
   ENV="PYTHON=/nonexistent/python AUDIT=1" MT=1 expect "sans-python-examen-coupe" 6 "commit-test" "review SWITCHED OFF"
   if [ -n "${LAST_DIR:-}" ] && ls "$LAST_DIR"/harness/logs/audit-* >/dev/null 2>&1; then
     ko "sans-python-examen-coupe : un examen a été lancé sans python"

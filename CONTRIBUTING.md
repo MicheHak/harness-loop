@@ -10,7 +10,8 @@ rules that the tooling enforces.
    files. `lint.sh` checks it.
 2. **Portability.** Everything must hold on Linux (GNU), macOS (bash 3.2, BSD
    tools) and Windows (Git Bash). No bash 4 construct, no GNU-only flag without a
-   fallback. `lint.sh` checks it; CI also runs the bench under bash 3.2.
+   fallback. `lint.sh` checks it; CI also runs the bench under bash 3.2
+   and, on pull requests, under Git Bash on Windows.
 3. **Single source.** The engine is fixed here, never in an installed copy. A copy
    carries an `ENGINE.manifest`, and `lint.sh` turns red in a copy whose engine
    files have drifted.

@@ -95,3 +95,45 @@ jobs:
             git config --global init.defaultBranch main
             cp -r /src /work && cd /work && chmod +x ./*.sh
             ./lint.sh && ./selftest.sh'
+
+  # Windows (Git Bash) a ses propres pannes, que Linux ne montre pas : fins de ligne CRLF,
+  # signaux, processus. Le banc y est lent (création de processus), il est donc découpé :
+  # chaque lot prend un filtre sur N, dans l'ordre où selftest.sh les déclare.
+  banc-windows:
+    if: github.event_name != 'push' || github.ref_name == github.event.repository.default_branch
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        lot: [0, 1, 2, 3, 4, 5, 6, 7]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: identité git pour les dépôts jetables
+        run: |
+          git config --global user.email "banc@harness.local"
+          git config --global user.name  "Banc du harness"
+          git config --global init.defaultBranch main
+      - name: règles absolues (généricité, portabilité)
+        run: ./lint.sh
+      - name: banc, lot ${{ matrix.lot }} sur 8
+        run: |
+          # Les sections, et les cas joués hors section (en début de ligne). Un cas sans filtre
+          # (il lit le dépôt du cas précédent) n'est joué que par les bancs complets, sous Linux.
+          sed -n -e 's/^if \[ "$FILTER" = "" \] || case "\([^"]*\)" in .*/\1/p' \
+            -e 's/^[^ #].*expect  *"\([^"$]*\)".*/\1/p' -e 's/^expect  *"\([^"$]*\)".*/\1/p' \
+            selftest.sh regression-tests.sh > filters.txt
+          [ "$(grep -c . filters.txt)" -ge 50 ] || { echo "liste des filtres illisible"; cat filters.txt; exit 1; }
+          export OUT="$RUNNER_TEMP/banc"; mkdir -p "$OUT"
+          awk 'NR % 8 == ${{ matrix.lot }}' filters.txt | xargs -P 4 -I{} bash -c '
+            s=$(date +%s); ./selftest.sh "$1" > "$OUT/$1.txt" 2>&1; rc=$?
+            echo "code $rc · $(( $(date +%s) - s )) s · $1"; [ "$rc" -eq 0 ] || { cat "$OUT/$1.txt"; exit 1; }' _ {}
