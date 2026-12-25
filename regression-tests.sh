@@ -283,6 +283,47 @@ if [ "$FILTER" = "" ] || case "review-coverage" in *"$FILTER"*) true ;; *) false
   [ -z "$x" ] && ok "review-coverage-outage-long (examen dû : couvert par le suivant, ou rejoué à la relance)" \
               || { ko "review-coverage-outage-long :$x"; tail -4 "$d.out"; }
 
+  # (1c'') Boucle tuée net (SIGKILL) dans le tour : on_exit n'a rien noté, la relance doit
+  # quand même examiner ce qui était commité — et rien si le tour n'avait rien commité.
+  kill_loop='kill -9 "$(sed -n s/^pid=//p harness/.lock/info)"; exit 0'
+  d="$(setup review-coverage-killed-complete)"
+  review_session "$d" "tamper" "" 1 FAKE_TAMPER='echo "# fini" >> src/app.sh; tick_all; echo COMPLETE > harness/status.txt
+    git add -A; git commit -qm "fini [T1]"; '"$kill_loop" 2>/dev/null; got=$?
+  x=""
+  [ "$got" -eq 137 ] && [ -d "$d/harness/.lock" ] || x="$x pas-tuee=$got"
+  rm -rf "$d/harness/.lock"; cp -R "$d" "$d-parallel"
+  review_session "$d" "" "" 1; got=$?
+  { [ "$got" -eq 0 ] && grep -q 'REVIEW of T1: CLEAN' "$d.out"; } || x="$x relance=$got"
+  grep -qF '# fini' "$(review_prompt "$d" 0)" 2>/dev/null || x="$x hors-du-diff"
+  ls "$d"/harness/logs/audit-o* >/dev/null 2>&1 && x="$x marqueur-garde"
+  ( cd "$d-parallel" && env AGENT_BIN=./harness/fake-agent.sh AUDIT=1 bash ./harness/parallel.sh 1 > "$d-parallel.out" 2>&1 ); got=$?
+  { [ "$got" -eq 22 ] && grep -q 'the review of T1 is still owed' "$d-parallel.out"; } || x="$x chantier=$got"
+  [ -z "$x" ] && ok "review-coverage-killed-complete (tuée après le COMPLETE : examen rejoué, 22 en parallèle)" \
+              || { ko "review-coverage-killed-complete :$x"; tail -n 4 "$d.out" "$d-parallel.out"; }
+  d="$(setup review-coverage-killed-midway)"
+  review_session "$d" "tamper" "" 1 FAKE_TAMPER='echo "# T1 seule" >> src/app.sh; tick_one
+    git add -A; git commit -qm "T1 [T1]"; '"$kill_loop" 2>/dev/null
+  rm -rf "$d/harness/.lock"
+  review_session "$d" "tamper complete" "" 1; got=$?
+  x=""
+  [ "$got" -eq 0 ] || x="$x relance=$got"
+  announced "$(review_prompt "$d" 0)" | grep >/dev/null -F '**[T1]**' || x="$x T1-non-examinee"
+  [ "$(cat "$d/harness/logs/.fake-audit" 2>/dev/null)" = 2 ] || x="$x examens"
+  # Sans commit, sur une branche quittée depuis, puis après une fin ordinaire : rien n'est dû.
+  d="$(setup review-coverage-killed-empty)"
+  review_session "$d" "tamper" "" 1 FAKE_TAMPER="$kill_loop" 2>/dev/null
+  rm -rf "$d/harness/.lock"
+  [ -s "$d/harness/logs/audit-open" ] || x="$x point-de-depart-absent"
+  human_commit() { ( cd "$d" && echo "$1" >> NOTES.md && git commit -qam "$1" ) >/dev/null 2>&1; }
+  git -C "$d" checkout -q -b elsewhere; human_commit "human one"
+  review_session "$d" "tamper nothing nothing" "" 1; grep -q 'review OWED' "$d.out" && x="$x fausse-dette"
+  human_commit "human two"
+  review_session "$d" "tamper nothing nothing" "" 1; grep -q 'review OWED' "$d.out" && x="$x fausse-dette-apres-fin-ordinaire"
+  [ "$(cat "$d/harness/logs/.fake-turn" 2>/dev/null)" = 3 ] || x="$x tours-non-joues"
+  ls "$d"/harness/logs/audit-o* >/dev/null 2>&1 && x="$x marqueur-garde"
+  [ -z "$x" ] && ok "review-coverage-killed-midway (tâches restantes : examen avant le tour 1 ; sans commit : aucune dette)" \
+              || { ko "review-coverage-killed-midway :$x"; tail -4 "$d.out"; }
+
   # (1d) AUDIT=0 : ni dossier porté d'un tour à l'autre, ni marqueur, ni garde.
   d="$(setup review-coverage-audit-off)"
   review_session "$d" "break repair complete" "" 5 AUDIT=0; got=$?

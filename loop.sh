@@ -1469,7 +1469,7 @@ control_init() {   # la référence de la SESSION : l'humain, lui, édite entre 
 # L'état de logs/ qui décide d'un arrêt. Ni ce qu'un humain écrit à chaud
 # (MAX_*, .lock/), ni les marqueurs 17 et 18 : ils interdisent tout appel, donc
 # n'existent jamais avant, et agent_run pose lui-même stop-unconfirmed.
-STATE_FILES=(gel.sha tests.count tests.names audit-owed review-missing audit-en-cours.md unstable-tests)
+STATE_FILES=(gel.sha tests.count tests.names audit-owed audit-open review-missing audit-en-cours.md unstable-tests)
 STATE_SNAP=()
 state_read() { [ ! -f "$1" ] || { cat "$1"; printf x; }; }   # x : garde la fin de ligne, distingue vide d'absent
 control_arm() {
@@ -2465,18 +2465,34 @@ run_audit() { # $1 = sha d'avant le PREMIER tour de la tâche
 # deux. logs/audit-owed en est la trace sur disque : une session qui s'arrête là
 # le fait rejouer au démarrage suivant (issue #21). On compare la pointe de la
 # branche de campagne, pas HEAD : une bascule de branche (code 12) n'est pas un tour.
+audit_record() {   # $1 = fichier, $2 = pointe
+  printf 'sha0=%s\nhead=%s\nbranch=%s\ntask=%s\nmodel=%s\nline=%s\n' "$audit_sha0" "$2" "$BRANCH0" \
+    "${audit_task:-}" "${audit_task_model:-}" "$(printf '%s\n' "${audit_task_line:-}" | head -1)" > "$1"
+}
 audit_owe() {
   local tip owed="$H/logs/audit-owed"
   [ "$AUDIT" != 0 ] && [ -n "${audit_sha0:-}" ] || return 0
   tip="$(git rev-parse -q --verify "refs/heads/$BRANCH0" 2>/dev/null || head_sha)"
   if [ "$tip" = "$audit_sha0" ]; then rm -f "$owed"
   elif ! grep -qx "sha0=$audit_sha0" "$owed" 2>/dev/null; then
-    printf 'sha0=%s\nhead=%s\ntask=%s\nmodel=%s\nline=%s\n' "$audit_sha0" "$tip" \
-      "${audit_task:-}" "${audit_task_model:-}" "$(printf '%s\n' "${audit_task_line:-}" | head -1)" > "$owed"
+    audit_record "$owed" "$tip"
   fi
 }
+# Un SIGKILL saute on_exit, donc audit_owe : logs/audit-open, écrit AVANT chaque tour, est
+# alors resté. Joué par la relance, avant tout commit de sa part. Une pointe revenue à sha0
+# ou en deçà : rien à relire. Un commit humain fait entre-temps ne se distingue pas : il est couvert.
+audit_reopen() {
+  local open="$H/logs/audit-open" owed="$H/logs/audit-owed" sha0 tip
+  [ -s "$open" ] || return 0
+  sha0="$(sed -n 's/^sha0=//p' "$open")"
+  tip="$(git rev-parse -q --verify "refs/heads/$(sed -n 's/^branch=//p' "$open")" 2>/dev/null || head_sha)"
+  if [ ! -s "$owed" ] && [ "$tip" != "$sha0" ] && ! git merge-base --is-ancestor "$tip" "$sha0" 2>/dev/null; then
+    sed "s/^head=.*/head=$tip/" "$open" > "$owed"
+  fi
+  rm -f "$open"
+}
 audit_close() {
-  audit_sha0=""; audit_gone=""; rm -f "$H/logs/audit-owed"
+  audit_sha0=""; audit_gone=""; rm -f "$H/logs/audit-owed" "$H/logs/audit-open"
   # Réglée par un CLEAN ou remise à un humain (BUGS.md, code 22) : la liste a fait son office.
   [ "${audit_task:-}" != "$UNSTABLE_TASK" ] || rm -f "$H/logs/unstable-tests"
 }
@@ -3567,12 +3583,14 @@ on_exit() {
     # La liste est sur disque : la relance reprend la correction, rien à trancher à la main.
     say "⚠ session ended with $audit_n unstable test(s) still to fix — a restart takes them up first ($H/logs/unstable-tests)"
     # Déjà examinée et refusée : rejouer l'examen du même code ne corrigerait rien.
-    [ "$audit_round" -eq 0 ] || { audit_sha0=""; rm -f "$H/logs/audit-owed"; }
+    [ "$audit_round" -eq 0 ] || { audit_sha0=""; rm -f "$H/logs/audit-owed" "$H/logs/audit-open"; }
   elif [ "${audit_pending:-0}" -eq 1 ] && [ ! -f "$H/logs/review-integrity.block" ]; then
     say "⚠ session ended with the review of ${audit_task:-the task} pending ($audit_n fix(es)) → recorded in $H/BUGS.md"
     audit_flush "session ended before the fixes" || say "⚠ debt kept in the tree and the active report; the commit must be redone"
   fi
   audit_owe
+  # Sans dossier ouvert ici, le marqueur est celui d'une session tuée, pas encore relu.
+  [ -z "${audit_sha0:-}" ] || rm -f "$H/logs/audit-open"
   if [ "$RUNTIME_TERMINAL" -ne 1 ]; then
     RUNTIME_CODE="$rc"
     if [ "$rc" -eq 0 ] && is_complete; then
@@ -3645,6 +3663,7 @@ heartbeat_start
 # ferait ouvrir la session suivante sur un tour de correction dont plus personne
 # ne connaît le tour d'origine (et dont la tâche est peut-être déjà corrigée).
 rm -f "$H/logs/audit-en-cours.md"
+audit_reopen
 # Le compteur de tours repart à 1 à chaque session : sans horodatage, la
 # session suivante écraserait les traces de la précédente — or ce sont des
 # pièces à conviction (c'est `turn-1.log` du 29/07 qui a servi à régler la
@@ -3856,6 +3875,7 @@ while [ "$turn" -lt "$MAX_TURNS" ]; do
       audit_sha0="$before"
     else say "ℹ ${audit_task:-the previous turn} was committed but not reviewed yet: the next review covers it too"; fi
   fi
+  [ "$AUDIT" = 0 ] || audit_record "$H/logs/audit-open" "$before"
   if [ "${task_id:-}" != "$tests_allow_task" ]; then
     tests_allow_task="${task_id:-}"; tests_allow_left="$(tests_allowance_for "${task_id:-}")"
     tests_allow_left="${tests_allow_left:-0}"

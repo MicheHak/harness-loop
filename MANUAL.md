@@ -322,7 +322,7 @@ PowerShell.
     `project.sh` et la consigne sont gardés. Un script d'`ACCEPTANCE_CMD` n'est jamais nommé dans
     les journaux ;
   - l'état de la boucle : `logs/gel.sha`, `tests.count`, `tests.names`, `audit-owed`,
-    `review-missing`, `unstable-tests`. Lui est **rendu** tel qu'il était avant l'arrêt.
+    `audit-open`, `review-missing`, `unstable-tests`. Lui est **rendu** tel qu'il était avant l'arrêt.
 
   La référence est celle du **début de session** : un humain règle `project.sh`
   entre deux sessions, pas pendant — l'éditer sous une boucle qui tourne l'arrête.
@@ -382,7 +382,10 @@ PowerShell.
     éventuelles font de ce tour un tour de correction — même sur une campagne
     déjà COMPLETE, qui repasse alors `IN_PROGRESS`. Suite encore rouge, arbre
     sale ou tâche encore ouverte : l'examen attend, et celui du prochain tour
-    vert couvre le tout.
+    vert couvre le tout. Boucle tuée net (`SIGKILL`, coupure de courant) : le point
+    de départ du tour, écrit avant de lancer l'agent (`logs/audit-open`), rend
+    l'examen dû à la relance si la branche a avancé depuis. Un commit humain posé
+    entre-temps est alors relu avec le reste.
 - **…y compris à la reprise d'une session.** Un chantier ouvert (tour coupé)
   qui touche un fichier gelé, retire une case de `TODO.md` ou supprime un test
   n'est **jamais** sauvé par la boucle : elle refuse de démarrer, avec le code
@@ -1229,6 +1232,7 @@ prix. Un écart sur trois tâches ne prouve rien.
 | `logs/review-integrity.block`, `logs/stop-unconfirmed` | marqueurs BLOQUANTS (codes 17 et 18) : à lever à la main après inspection, ou par `--confirm-stopped` | la boucle |
 | `logs/control.block` | un tour a modifié un fichier de contrôle (code 2) : l'empreinte d'avant ; levé seul une fois le fichier rendu, à supprimer pour accepter le changement | la boucle |
 | `logs/audit-owed` | l'examen encore dû d'un tour commité ; rejoué par la boucle, rien à faire à la main | la boucle |
+| `logs/audit-open` | le point de départ du tour en cours ; ne survit qu'à une boucle tuée net, et la relance en tire `audit-owed` | la boucle |
 | `logs/unstable-tests` | les tests instables vus par l'examen ou déclarés par l'agent, à corriger avant COMPLETE ; à supprimer pour passer outre | la boucle |
 | `logs/tests.count`, `logs/tests.names`, `logs/collect.err` | le dernier compte vérifié, les noms qui vont avec, et ce qu'a dit la dernière découverte des tests | la boucle |
 | `logs/review-missing` | une ligne par examen payé puis perdu, ou abandonné avec des retouches (tâche, tour, session, commit, puis `fixes-open` dans le second cas) ; non vide, COMPLETE sort en code 22 — à supprimer après relecture humaine | la boucle |

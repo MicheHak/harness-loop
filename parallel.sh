@@ -146,13 +146,13 @@ eval "$(sed -n '/^dirty()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^tests_declarations()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^campaign_name()/p; /^seal_field()/p; /^seal_is_current()/,/^}/p; /^seal_check()/,/^}/p; /^prot_sha()/,/; }$/p' "$H/loop.sh")"
 eval "$(sed -n '/^on_exit_hook()/,/^}/p' "$H/loop.sh")"
-eval "$(sed -n '/^review_missing_gate()/,/^}/p' "$H/loop.sh")"
+eval "$(sed -n '/^review_missing_gate()/,/^}/p; /^audit_reopen()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^flake_reminder()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^campaign_signals()/,/^}/p; /^ignored_code()/,/^}/p; /^collect_why()/p' "$H/loop.sh")"
 eval "$(sed -n '/^blocker_entry()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^pause_requested()/p; /^stop_requested()/p; /^runtime_write()/,/^}/p; /^heartbeat_start()/,/^}/p; /^detect_provider()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^cmd_words()/p; /^cmd_scripts()/,/^}/p; /^control_name()/,/^}/p; /^control_init()/,/^}/p; /^control_sums()/p' "$H/loop.sh")"
-for fn in control_gate cmd_words cmd_scripts control_name control_sums control_init stop_agent_tree bounded_run verify_script test_count dirty tests_declarations campaign_name seal_field seal_is_current seal_check prot_sha on_exit_hook review_missing_gate flake_reminder campaign_signals ignored_code collect_why blocker_entry pause_requested stop_requested runtime_write heartbeat_start detect_provider; do
+for fn in control_gate cmd_words cmd_scripts control_name control_sums control_init stop_agent_tree bounded_run verify_script test_count dirty tests_declarations campaign_name seal_field seal_is_current seal_check prot_sha on_exit_hook review_missing_gate audit_reopen flake_reminder campaign_signals ignored_code collect_why blocker_entry pause_requested stop_requested runtime_write heartbeat_start detect_provider; do
   [ "$(type -t "$fn")" = function ] || {
     echo "❌ cannot extract \"$fn\" from $H/loop.sh (engine modified?) — re-run ./$H/lint.sh" >&2
     exit 1
@@ -506,6 +506,7 @@ printf '*\n' > "$H/.lock/.gitignore"
 mkdir -p "$PDIR/tasks"
 printf '*\n' > "$H/logs/.gitignore" 2>/dev/null
 rm -f "$PDIR/stop"
+audit_reopen   # une boucle tuée net avant ce chantier : sa fin refuse le 0 (review_missing_gate)
 
 PAR_STARTED="$(date +%s)"; PAR_STARTED_TS="$(date '+%Y-%m-%d %H:%M:%S')"
 SESSION="$(date '+%m%d-%H%M')"   # même forme que loop.sh : passée au crochet de fin
