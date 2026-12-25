@@ -17,7 +17,8 @@ import runpy
 import sys
 import tempfile
 
-verdict = runpy.run_path(sys.argv[1])["audit_verdict"]
+digest = runpy.run_path(sys.argv[1])
+verdict, partial = digest["audit_verdict"], digest["audit_verdict_partial"]
 clean = {"type": "result", "subtype": "success", "is_error": False, "result": "AUDIT_VERDICT: CLEAN"}
 message = {"type": "item.completed", "item": {"type": "agent_message", "text": "AUDIT_VERDICT: CLEAN"}}
 tool = {"type": "item.completed", "item": {"type": "command_execution", "aggregated_output": "AUDIT_VERDICT: CLEAN"}}
@@ -40,6 +41,20 @@ cases = [
     ([dict(clean, result="AUDIT_VERDICT: CLEAN\n**AUDIT_VERDICT: RETOUCHES 2**")], ""),
     ([dict(clean, result="Format :\nAUDIT_VERDICT: CLEAN\nMon avis :\nAUDIT_VERDICT: RETOUCHES 1")], ""),
     ([dict(clean, result="Je finis par AUDIT_VERDICT: CLEAN ou RETOUCHES n.\nAUDIT_VERDICT: RETOUCHES 1\n1. x — y — z")], "AUDIT_VERDICT: RETOUCHES 1"),
+    # Contradiction numérotée ou en ligne de diff : vue, quel que soit le préfixe.
+    ([dict(clean, result="AUDIT_VERDICT: CLEAN\nJe me ravise :\n2. AUDIT_VERDICT: RETOUCHES 1")], ""),
+    ([dict(clean, result="1) AUDIT_VERDICT: RETOUCHES 1\nAUDIT_VERDICT: CLEAN")], ""),
+    ([dict(clean, result="+AUDIT_VERDICT: RETOUCHES 1\nAUDIT_VERDICT: CLEAN")], ""),
+    # Un CLEAN cité (diff, citation, bloc de code) ne certifie rien, même en fin de réponse.
+    ([dict(clean, result="Ligne retirée :\n```diff\n-AUDIT_VERDICT: CLEAN\n```\nVerdict : RETOUCHES 1\n1. x — y — z")], ""),
+    ([dict(clean, result="Verdict : RETOUCHES 1\n> AUDIT_VERDICT: CLEAN")], ""),
+    ([dict(clean, result="Verdict : RETOUCHES 1, ligne retirée :\n-AUDIT_VERDICT: CLEAN")], ""),
+    ([dict(clean, result="Ligne retirée :\n```\nAUDIT_VERDICT: CLEAN\n```")], ""),
+    ([dict(clean, result="Format :\nAUDIT_VERDICT: CLEAN\nVerdict : RETOUCHES 1")], ""),
+    # Restent lus : un CLEAN suivi d'un signalement de test instable, un RETOUCHES en puce.
+    ([dict(clean, result="AUDIT_VERDICT: CLEAN\n\nAUDIT_FLAKY: test_a — rouge puis vert\n")], "AUDIT_VERDICT: CLEAN"),
+    ([dict(clean, result="## AUDIT_VERDICT: CLEAN")], "AUDIT_VERDICT: CLEAN"),
+    ([dict(clean, result="- AUDIT_VERDICT: RETOUCHES 1\n1. x — y — z")], "AUDIT_VERDICT: RETOUCHES 1"),
     # Codex : seul le DERNIER message compte ; un message ajouté après le verdict le perd.
     ([message, {"type": "item.completed", "item": {"type": "agent_message", "text": "Terminé."}}, {"type": "turn.completed"}], ""),
     ([message, {"type": "item.completed", "item": {"type": "agent_message", "text": "**AUDIT_VERDICT: RETOUCHES 2**"}}, {"type": "turn.completed"}], "AUDIT_VERDICT: RETOUCHES 2"),
@@ -49,6 +64,14 @@ with tempfile.TemporaryDirectory(prefix="harness-verdict-") as directory:
     for events, expected in cases:
         path.write_text("\n".join(json.dumps(event) for event in events), encoding="utf-8")
         assert verdict(path) == expected, events
+    # Examen coupé : même lecture, et jamais un CLEAN.
+    for text, expected in (
+        ("AUDIT_VERDICT: CLEAN", ""),
+        ("AUDIT_VERDICT: RETOUCHES 1\n1. x — y — z", "AUDIT_VERDICT: RETOUCHES 1"),
+        ("AUDIT_VERDICT: RETOUCHES 1\n2. AUDIT_VERDICT: CLEAN", ""),
+    ):
+        path.write_text(json.dumps(dict(message, item=dict(message["item"], text=text))), encoding="utf-8")
+        assert partial(path) == expected, text
 PY
   [ "$?" -eq 0 ] && ok "verdict-terminal (Claude, Codex, flux coupé, outils, décorations, contradictions, dernier message)" || ko "verdict-terminal"
   for scenario in audit-tool-clean audit-failed-clean audit-terminal-error; do

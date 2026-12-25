@@ -649,6 +649,9 @@ décorations markdown, les espaces et la ponctuation finale sont tolérés, mais
 faut exactement UNE ligne de verdict : deux lignes, même l'une décorée, sont une
 contradiction et rendent l'examen indisponible ; `RETOUCHES 0` est refusé. Le
 rapport est extrait intact par `digest.py --reponse`.
+Un `CLEAN` doit en plus **clore** la réponse (seule une ligne `AUDIT_FLAKY` peut
+le suivre), sans puce, numéro, `>` ni `+`/`-` devant : une ligne citée d'un diff ne
+valide rien. Une contradiction, elle, est vue derrière n'importe lequel d'entre eux.
 
 **Un examen coupé** par son plafond d'appels (`error_max_turns`) ou en erreur
 garde un `RETOUCHES` déjà émis dans son dernier message
