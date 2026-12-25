@@ -1000,7 +1000,8 @@ ouvrier 2 : worktree ../projet-par-t4, branche par/t4, loop.sh NORMAL ─┤─�
   ouvriers déjà en vol peuvent ensemble dépasser ce reste, d'au plus N−1 fois
   lui. `MAX_TURNS` ne s'applique pas : chaque ouvrier a `WORKER_MAX_TURNS`.
 - **Journaux** : ceux de chaque ouvrier sont gardés dans
-  `logs/parallel/logs/<tâche>-r<rejeu>/` avant que son worktree disparaisse, et
+  `logs/parallel/logs/<tâche>-r<rejeu>/` avant que son worktree disparaisse (ceux
+  d'une campagne d'avant au même identifiant y prennent leur date en suffixe), et
   ses lignes rejoignent `turns.tsv`, `audit.tsv` et `events.jsonl` du chef : le monitor voit
   les tours, le coût, les jetons et les examens de la campagne. La fin du chef
   affiche le total (`ℹ campaign total: …`) et rappelle les flakes, les siens et

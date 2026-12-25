@@ -1354,6 +1354,11 @@ if [ "$FILTER" = "" ] || case "garde-fin" in *"$FILTER"*) true ;; *) false ;; es
   rm -f "$d/harness/logs/review-missing"
   run_par_gate "$d"; got=$?
   [ "$got" -eq 0 ] || x="$x apres-relecture=$got"
+  # Une seconde campagne reprend l'identifiant T1 : ce sont SES journaux qui comptent.
+  printf '# TODO\n\n- [ ] **[T1]** autre\n' > "$d/harness/TODO.md"; echo IN_PROGRESS > "$d/harness/status.txt"
+  git -C "$d" commit -qam 'banc : T1 reprise' >/dev/null 2>&1
+  run_par_gate "$d"; got=$?
+  [ "$got" -eq 22 ] && grep -q 'never happened (task(s): T1)' "$d.par.out" || x="$x identifiant-repris=$got"
   [ -z "$x" ] && ok "garde-fin-parallele (acceptation refusée, examens manquants remontés au chef)" \
               || { ko "garde-fin-parallele :$x"; tail -6 "$d.par.out"; }
 fi

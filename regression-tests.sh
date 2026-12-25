@@ -376,11 +376,25 @@ if [ "$FILTER" = "" ] || case "review-coverage" in *"$FILTER"*) true ;; *) false
   # Un ouvrier intégré avec un examen encore DÛ : son worktree disparaît, la dette passe au chef.
   d="$ROOT/review-coverage-parallel-owed"; mkdir -p "$d/wt/harness/logs" "$d/harness/logs"
   printf 'sha0=aaa\nhead=bbb\ntask=T1\n' > "$d/wt/harness/logs/audit-owed"
-  ( cd "$d" && H=harness; PDIR=harness/logs/parallel; say() { :; }
-    trec_get() { [ "$2" = status ] && echo integrated; }
-    eval "$(sed -n '/^keep_worker_logs()/,/^}/p' "$HERE/parallel.sh")"; keep_worker_logs T1 wt )
-  [ "$(cut -f1,4 "$d/harness/logs/review-missing" 2>/dev/null | tr '\t' ' ')" = 'T1 bbb' ] \
+  keep_logs() {   # joue le vrai keep_worker_logs, avec un enregistrement neuf si $1 = new
+    ( cd "$d" && H=harness; PDIR=harness/logs/parallel; say() { :; }; mkdir -p "$PDIR/tasks"
+      eval "$(sed -n '/^trec_path()/p; /^trec_get()/p; /^trec_set()/,/^}/p; /^keep_worker_logs()/,/^}/p' "$HERE/parallel.sh")"
+      [ "$1" != new ] || printf 'status=integrated\nreplays=0\n' > "$PDIR/tasks/T1"
+      keep_worker_logs T1 wt )
+  }
+  missing_heads() { cut -f1,4 "$d/harness/logs/review-missing" 2>/dev/null | tr '\t\n' ' ,'; }
+  keep_logs new
+  [ "$(missing_heads)" = 'T1 bbb,' ] \
     && ok "review-coverage-parallel-owed (examen dû d'un ouvrier intégré remonté au chef)" || ko "review-coverage-parallel-owed"
+  # Le même ouvrier gardé deux fois ne compte qu'une fois ; l'ouvrier d'une campagne
+  # suivante, au même identifiant, compte — et les journaux du premier restent.
+  x=""; keep_logs same; [ "$(missing_heads)" = 'T1 bbb,' ] || x="$x compte-deux-fois"
+  printf 'T1\tT1\t0101-0000\tccc\n' > "$d/wt/harness/logs/review-missing"; rm -f "$d/wt/harness/logs/audit-owed"
+  keep_logs new; [ "$(missing_heads)" = 'T1 bbb,T1 ccc,' ] || x="$x examen-perdu"
+  [ -f "$d/harness/logs/parallel/logs/T1-r0/review-missing" ] || x="$x anciens-journaux-en-place"
+  ls "$d"/harness/logs/parallel/logs/T1-r0-*/audit-owed >/dev/null 2>&1 || x="$x anciens-journaux-detruits"
+  [ -z "$x" ] && ok "review-coverage-parallel-reused-id (journaux du bon ouvrier, une seule fois, les anciens gardés)" \
+              || ko "review-coverage-parallel-reused-id :$x"
   # Rien de coché : la tâche assignée reste.
   d="$(setup review-coverage-nothing-ticked)"
   review_session "$d" "dirty-green" "" 1

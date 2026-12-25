@@ -230,32 +230,34 @@ running_count() { running_ids | grep -c . || true; }
 
 # Les journaux d'un ouvrier survivent à son worktree, et ses lignes rejoignent
 # turns.tsv, audit.tsv et events.jsonl du chef : l'intégration les effaçait, et le monitor ne
-# voyait de la campagne ni tour, ni coût, ni examen (#29). Une fois par chantier :
-# la clé porte le rang du rejeu, et un dossier déjà gardé ne se recopie pas
-# (chef interrompu entre la copie et le ménage).
+# voyait de la campagne ni tour, ni coût, ni examen (#29). Une fois par ouvrier :
+# `kept` dans son enregistrement le dit (chef interrompu entre la copie et le ménage).
+# L'existence du dossier ne le dit pas : une campagne suivante reprend l'identifiant, et
+# son examen manquant se perdait. Les journaux d'avant sont alors rangés sous leur date.
 keep_worker_logs() {   # $1 = id, $2 = worktree
-  local dst f r
-  [ -d "$2/$H/logs" ] || return 0
+  local src="$2/$H/logs" dst f r
+  [ -d "$src" ] && [ "$(trec_get "$1" kept)" != 1 ] || return 0
   r="$(trec_get "$1" replays)"; dst="$PDIR/logs/$1-r${r:-0}"
-  [ -d "$dst" ] && return 0
-  mkdir -p "$PDIR/logs" && cp -R "$2/$H/logs" "$dst" 2>/dev/null \
-    || { say "⚠ [$1]: worker logs not kept ($2/$H/logs)"; return 0; }
+  { mkdir -p "$PDIR/logs" && { [ ! -d "$dst" ] || mv "$dst" "$dst-$(date '+%m%d-%H%M%S')"; } \
+      && cp -R "$src" "$dst"; } 2>/dev/null || say "⚠ [$1]: worker logs not kept ($src)"
+  trec_set "$1" kept 1
+  # Lus chez l'ouvrier, pas dans la copie : une copie ratée ne tait pas un examen manquant.
   for f in turns.tsv audit.tsv events.jsonl; do
-    [ -f "$dst/$f" ] && cat "$dst/$f" >> "$H/logs/$f"
+    [ -f "$src/$f" ] && cat "$src/$f" >> "$H/logs/$f"
   done
   # Les tours non examinés d'un travail INTÉGRÉ deviennent ceux du chef, que sa
   # fin refuse aussi (review_missing_gate) ; un chantier jeté par --clean, non.
-  [ "$(trec_get "$1" status)" = integrated ] && [ -s "$dst/review-missing" ] \
-    && cat "$dst/review-missing" >> "$H/logs/review-missing"
+  [ "$(trec_get "$1" status)" = integrated ] && [ -s "$src/review-missing" ] \
+    && cat "$src/review-missing" >> "$H/logs/review-missing"
   # Les tests instables vus par ses examens aussi, une fois chacun (cf. unstable_gate).
-  if [ "$(trec_get "$1" status)" = integrated ] && [ -s "$dst/unstable-tests" ]; then
-    cat "$dst/unstable-tests" >> "$H/logs/unstable-tests"
+  if [ "$(trec_get "$1" status)" = integrated ] && [ -s "$src/unstable-tests" ]; then
+    cat "$src/unstable-tests" >> "$H/logs/unstable-tests"
     awk '{ k = $0; sub(/ — .*/, "", k) } !(k in seen) { seen[k] = 1; print }' "$H/logs/unstable-tests" > "$H/logs/unstable.part" \
       && mv "$H/logs/unstable.part" "$H/logs/unstable-tests"
   fi
   # Un examen encore DÛ ne se rejoue pas sans son worktree : il passe à un humain.
-  [ "$(trec_get "$1" status)" = integrated ] && [ -s "$dst/audit-owed" ] \
-    && printf '%s\t-\t-\t%s\n' "$1" "$(sed -n 's/^head=//p' "$dst/audit-owed" | head -1)" >> "$H/logs/review-missing"
+  [ "$(trec_get "$1" status)" = integrated ] && [ -s "$src/audit-owed" ] \
+    && printf '%s\t-\t-\t%s\n' "$1" "$(sed -n 's/^head=//p' "$src/audit-owed" | head -1)" >> "$H/logs/review-missing"
   return 0
 }
 
@@ -621,6 +623,7 @@ spawn_task() {   # $1 = id — chantier neuf, ou RELANCE d'un worktree interromp
   trec_set "$id" branch "$br"
   trec_set "$id" slug "$slug"
   trec_set "$id" replays "$replays"
+  trec_set "$id" kept ""
   git worktree add -q -b "$br" "$wt" HEAD >/dev/null 2>&1 || die "git worktree add failed for [$id] ($wt)" 1
   trec_set "$id" base "$(head_sha)"
 
@@ -703,7 +706,7 @@ task_blocked() {   # $1 = id
   fi
   git diff "$base".."$br" -- . ":(exclude)$H" > "$PDIR/blocked-$id.diff" 2>/dev/null
   keep_worker_logs "$id" "$wt"
-  # Le même rang de rejeu resservira : sans ce renommage, ses journaux seraient sautés.
+  # Le même rang de rejeu resservira : ses journaux se rangent sous un nom qui dit le blocage.
   logs="$(trec_get "$id" replays)"; logs="$PDIR/logs/$id-r${logs:-0}"
   [ -d "$logs" ] && mv "$logs" "$logs-blocked-$(date '+%m%d-%H%M%S')"
   git worktree remove --force "$wt" >/dev/null 2>&1
