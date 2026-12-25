@@ -322,7 +322,7 @@ PowerShell.
     `project.sh` et la consigne sont gardés. Un script d'`ACCEPTANCE_CMD` n'est jamais nommé dans
     les journaux ;
   - l'état de la boucle : `logs/gel.sha`, `tests.count`, `tests.names`, `audit-owed`,
-    `review-missing`, `unstable-tests`. Lui est **rendu** tel qu'il était avant l'arrêt.
+    `audit-open`, `review-missing`, `unstable-tests`. Lui est **rendu** tel qu'il était avant l'arrêt.
 
   La référence est celle du **début de session** : un humain règle `project.sh`
   entre deux sessions, pas pendant — l'éditer sous une boucle qui tourne l'arrête.
@@ -382,7 +382,10 @@ PowerShell.
     éventuelles font de ce tour un tour de correction — même sur une campagne
     déjà COMPLETE, qui repasse alors `IN_PROGRESS`. Suite encore rouge, arbre
     sale ou tâche encore ouverte : l'examen attend, et celui du prochain tour
-    vert couvre le tout.
+    vert couvre le tout. Boucle tuée net (`SIGKILL`, coupure de courant) : le point
+    de départ du tour, écrit avant de lancer l'agent (`logs/audit-open`), rend
+    l'examen dû à la relance si la branche a avancé depuis. Un commit humain posé
+    entre-temps est alors relu avec le reste.
 - **…y compris à la reprise d'une session.** Un chantier ouvert (tour coupé)
   qui touche un fichier gelé, retire une case de `TODO.md` ou supprime un test
   n'est **jamais** sauvé par la boucle : elle refuse de démarrer, avec le code
@@ -475,7 +478,8 @@ PowerShell.
   boucle (le compte ne bouge pas) : le tour suivant vérifie la tâche sur pièces
   et la coche lui-même. Un examen `CLEAN` qui couvre ce commit coche la dette dans
   `BUGS.md` : seul reste à l'humain ce que personne n'a relu. Jusqu'à la v1.9.0 la case restait cochée et le tour
-  suivant passait à la tâche d'après.
+  suivant passait à la tâche d'après. Si git refuse ce commit (hook, index
+  verrouillé), un `COMPLETE` vérifié s'arrête en code 15, jamais en 0.
 - **Une erreur transitoire de l'API ne consomme pas de tour** : rejeu avec
   backoff, hors comptabilité.
 - **Un agent coupé par son plafond d'outils est repris** (`--resume`, contexte
@@ -649,6 +653,9 @@ décorations markdown, les espaces et la ponctuation finale sont tolérés, mais
 faut exactement UNE ligne de verdict : deux lignes, même l'une décorée, sont une
 contradiction et rendent l'examen indisponible ; `RETOUCHES 0` est refusé. Le
 rapport est extrait intact par `digest.py --reponse`.
+Un `CLEAN` doit en plus **clore** la réponse (seule une ligne `AUDIT_FLAKY` peut
+le suivre), sans puce, numéro, `>` ni `+`/`-` devant : une ligne citée d'un diff ne
+valide rien. Une contradiction, elle, est vue derrière n'importe lequel d'entre eux.
 
 **Un examen coupé** par son plafond d'appels (`error_max_turns`) ou en erreur
 garde un `RETOUCHES` déjà émis dans son dernier message
@@ -994,7 +1001,8 @@ ouvrier 2 : worktree ../projet-par-t4, branche par/t4, loop.sh NORMAL ─┤─�
   ouvriers déjà en vol peuvent ensemble dépasser ce reste, d'au plus N−1 fois
   lui. `MAX_TURNS` ne s'applique pas : chaque ouvrier a `WORKER_MAX_TURNS`.
 - **Journaux** : ceux de chaque ouvrier sont gardés dans
-  `logs/parallel/logs/<tâche>-r<rejeu>/` avant que son worktree disparaisse, et
+  `logs/parallel/logs/<tâche>-r<rejeu>/` avant que son worktree disparaisse (ceux
+  d'une campagne d'avant au même identifiant y prennent leur date en suffixe), et
   ses lignes rejoignent `turns.tsv`, `audit.tsv` et `events.jsonl` du chef : le monitor voit
   les tours, le coût, les jetons et les examens de la campagne. La fin du chef
   affiche le total (`ℹ campaign total: …`) et rappelle les flakes, les siens et
@@ -1226,6 +1234,7 @@ prix. Un écart sur trois tâches ne prouve rien.
 | `logs/review-integrity.block`, `logs/stop-unconfirmed` | marqueurs BLOQUANTS (codes 17 et 18) : à lever à la main après inspection, ou par `--confirm-stopped` | la boucle |
 | `logs/control.block` | un tour a modifié un fichier de contrôle (code 2) : l'empreinte d'avant ; levé seul une fois le fichier rendu, à supprimer pour accepter le changement | la boucle |
 | `logs/audit-owed` | l'examen encore dû d'un tour commité ; rejoué par la boucle, rien à faire à la main | la boucle |
+| `logs/audit-open` | le point de départ du tour en cours ; ne survit qu'à une boucle tuée net, et la relance en tire `audit-owed` | la boucle |
 | `logs/unstable-tests` | les tests instables vus par l'examen ou déclarés par l'agent, à corriger avant COMPLETE ; à supprimer pour passer outre | la boucle |
 | `logs/tests.count`, `logs/tests.names`, `logs/collect.err` | le dernier compte vérifié, les noms qui vont avec, et ce qu'a dit la dernière découverte des tests | la boucle |
 | `logs/review-missing` | une ligne par examen payé puis perdu, ou abandonné avec des retouches (tâche, tour, session, commit, puis `fixes-open` dans le second cas) ; non vide, COMPLETE sort en code 22 — à supprimer après relecture humaine | la boucle |

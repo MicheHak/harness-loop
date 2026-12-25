@@ -4,6 +4,28 @@ All notable changes to the engine. Versions follow [semver](https://semver.org/)
 `VERSION` is bumped whenever the engine's behaviour changes, so a project that
 installed the harness months ago can tell which engine it runs.
 
+## 2.16.3 — promises the engine did not keep, found by attacking it
+
+Defects found by running the engine against itself: each attack was a script that quoted
+a promise of the documentation and showed it broken.
+
+### Fixed
+- **A `CLEAN` quoted from a diff or a citation no longer certifies a turn.** The verdict must
+  close the reviewer's reply, with no quote, diff or list marker in front. A second verdict
+  behind a list number or a `+` now counts as a contradiction: the review is unavailable.
+- **A turn whose loop was killed outright (`SIGKILL`, power cut) after its commit is reviewed**
+  on restart. Nothing recorded the debt, and a campaign already `COMPLETE` ended with 0. The
+  start of each turn is now written to `logs/audit-open` before the agent runs.
+- **A directory or a dangling link put in place of an absent state file** of `logs/`
+  (`review-missing`, `audit-owed`, `unstable-tests`…) is tampering: removed, state restored,
+  code 2. The engine could no longer write there, and the campaign could end with 0.
+- **`harness/CLAUDE.md` and `prompt.md` are guarded even when absent**: a turn that created a
+  missing `CLAUDE.md`, which the CLI loads by itself, dictated every later turn unseen (code 2).
+- **`parallel.sh`: a task id reused by a later campaign** kept the logs of the first one, so a
+  turn integrated without a review was not reported (0 instead of 22). Older logs are renamed.
+- **A `COMPLETE` whose last commit git refuses** (a hook, a locked index) stops with code 15. The
+  refusal was logged, but the campaign ended with 0 and `HEAD` still said `IN_PROGRESS`.
+
 ## 2.16.2 — a stop during the tamper check no longer skips it
 
 ### Fixed

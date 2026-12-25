@@ -1448,9 +1448,8 @@ control_sums() { local f; for f in ${CONTROL[@]+"${CONTROL[@]}"}; do printf '%s 
 control_init() {   # la référence de la SESSION : l'humain, lui, édite entre deux
   local f in_tests="" names=""
   # La consigne de chaque tour et le CLAUDE.md que le CLI charge seul : les réécrire,
-  # c'est dicter leur conduite aux tours suivants.
-  CONTROL=("$H/project.sh")
-  for f in "$H/prompt.md" "$H/CLAUDE.md"; do [ ! -f "$f" ] || CONTROL+=("$f"); done
+  # c'est dicter leur conduite aux tours suivants. Même absents : les créer revient au même.
+  CONTROL=("$H/project.sh" "$H/prompt.md" "$H/CLAUDE.md")
   if [ "$CONTROL_FILES" = auto ]; then
     while IFS= read -r f; do
       if [ -z "$f" ] || [ "$f" = "$H/project.sh" ]; then continue; fi
@@ -1470,7 +1469,7 @@ control_init() {   # la référence de la SESSION : l'humain, lui, édite entre 
 # L'état de logs/ qui décide d'un arrêt. Ni ce qu'un humain écrit à chaud
 # (MAX_*, .lock/), ni les marqueurs 17 et 18 : ils interdisent tout appel, donc
 # n'existent jamais avant, et agent_run pose lui-même stop-unconfirmed.
-STATE_FILES=(gel.sha tests.count tests.names audit-owed review-missing audit-en-cours.md unstable-tests)
+STATE_FILES=(gel.sha tests.count tests.names audit-owed audit-open review-missing audit-en-cours.md unstable-tests)
 STATE_SNAP=()
 state_read() { [ ! -f "$1" ] || { cat "$1"; printf x; }; }   # x : garde la fin de ligne, distingue vide d'absent
 control_arm() {
@@ -1487,7 +1486,10 @@ control_restore() {   # rend l'état, consigne les fichiers ; CONTROL_BAD nomme 
   [ -d "$H/logs" ] || { mkdir -p "$H/logs"; printf '*\n' > "$H/logs/.gitignore"; }   # effacé en entier
   for i in "${!STATE_FILES[@]}"; do
     f="$H/logs/${STATE_FILES[$i]}"
-    [ "$(state_read "$f")" != "${STATE_SNAP[$i]}" ] || continue
+    # Un répertoire ou un lien pendant se lit comme un absent, et empêche ensuite d'écrire l'état.
+    if [ -f "$f" ] || { [ ! -e "$f" ] && [ ! -L "$f" ]; }; then
+      [ "$(state_read "$f")" != "${STATE_SNAP[$i]}" ] || continue
+    fi
     rm -rf "$f"; [ -z "${STATE_SNAP[$i]}" ] || printf '%s' "${STATE_SNAP[$i]%x}" > "$f"
     CONTROL_BAD="$CONTROL_BAD $f (loop state, restored)"
   done
@@ -1502,7 +1504,7 @@ control_check() {   # $1 = qui vient de tourner
   control_restore
   [ -n "$CONTROL_BAD" ] || return 0
   paid_key_leak_check "${before:-}"   # code 21 : plus grave, et la relance ne le reverrait pas
-  die "protected file modified during $1:$CONTROL_BAD — stopped before any verdict or commit on that basis.$([ ! -f "$H/logs/control.block" ] || printf ' Restore the state from before the turn: git checkout %s -- <file> (then commit, if the turn had committed it); every restart is refused until then. Intended? accept it: rm %s/logs/control.block' "${before:-HEAD}" "$H")" 2
+  die "protected file modified during $1:$CONTROL_BAD — stopped before any verdict or commit on that basis.$([ ! -f "$H/logs/control.block" ] || printf ' Restore the state from before the turn: git checkout %s -- <file>, or delete a file the turn created (then commit, if the turn had committed it); every restart is refused until then. Intended? accept it: rm %s/logs/control.block' "${before:-HEAD}" "$H")" 2
 }
 todo_count()  { grep -cE '^[[:space:]]*-[[:space:]]*\[[ xX]\]' "$H/TODO.md" || true; }
 todo_done()   { grep -cE '^[[:space:]]*-[[:space:]]*\[[xX]\]' "$H/TODO.md" || true; }
@@ -1651,10 +1653,10 @@ untick_rescued() {
 # session 1 (plafond interne atteint, tâche A2 faite, rien commité). La boucle
 # sauve le travail elle-même — mais SEULEMENT si les tests sont verts, et
 # jamais si un fichier de test a disparu (ce serait cimenter une triche).
-RESCUE_COMMITTED=0
+RESCUE_COMMITTED=0; COMMIT_REFUSED=0
 rescue() {   # $1 = étiquette pour le message de commit
   local unticked="" rescue_id="rescue-$(date '+%Y%m%d%H%M%S')-$$"
-  RESCUE_COMMITTED=0
+  RESCUE_COMMITTED=0; COMMIT_REFUSED=0
   dirty || return 0
   # Le tour a commité son travail PUIS écrit COMPLETE, dans l'ordre de la
   # consigne (étapes 7 et 8) : status.txt seul n'est pas un tour coupé (#25).
@@ -1722,11 +1724,18 @@ rescue() {   # $1 = étiquette pour le message de commit
       say "✔ nothing left to commit at rescue time — the tree is clean"
       return 0
     fi
+    COMMIT_REFUSED=1
     say "❌ the rescue commit was REFUSED by git (hook, locked index, permissions?) — the tree stays dirty"
     return 1
   fi
   say "❌ tests RED: nothing is committed, the tree is left as it is"
   return 1
+}
+
+# COMPLETE sur un commit refusé : la fin sortait en 0, et HEAD disait encore IN_PROGRESS.
+# Le refus, pas un arbre sale : une suite peut laisser des sorties suivies par git.
+commit_refused_gate() {
+  [ "$COMMIT_REFUSED" -eq 0 ] || ! dirty || die "COMPLETE verified, but git REFUSED the last commit (hook, locked index, permissions?): work is left uncommitted (git status) — make COMMIT_PREFIX fit the repository's hooks, or commit by hand, then restart ./$H/loop.sh: it verifies without launching an agent" 15
 }
 
 git_write_preflight() {
@@ -2463,18 +2472,34 @@ run_audit() { # $1 = sha d'avant le PREMIER tour de la tâche
 # deux. logs/audit-owed en est la trace sur disque : une session qui s'arrête là
 # le fait rejouer au démarrage suivant (issue #21). On compare la pointe de la
 # branche de campagne, pas HEAD : une bascule de branche (code 12) n'est pas un tour.
+audit_record() {   # $1 = fichier, $2 = pointe
+  printf 'sha0=%s\nhead=%s\nbranch=%s\ntask=%s\nmodel=%s\nline=%s\n' "$audit_sha0" "$2" "$BRANCH0" \
+    "${audit_task:-}" "${audit_task_model:-}" "$(printf '%s\n' "${audit_task_line:-}" | head -1)" > "$1"
+}
 audit_owe() {
   local tip owed="$H/logs/audit-owed"
   [ "$AUDIT" != 0 ] && [ -n "${audit_sha0:-}" ] || return 0
   tip="$(git rev-parse -q --verify "refs/heads/$BRANCH0" 2>/dev/null || head_sha)"
   if [ "$tip" = "$audit_sha0" ]; then rm -f "$owed"
   elif ! grep -qx "sha0=$audit_sha0" "$owed" 2>/dev/null; then
-    printf 'sha0=%s\nhead=%s\ntask=%s\nmodel=%s\nline=%s\n' "$audit_sha0" "$tip" \
-      "${audit_task:-}" "${audit_task_model:-}" "$(printf '%s\n' "${audit_task_line:-}" | head -1)" > "$owed"
+    audit_record "$owed" "$tip"
   fi
 }
+# Un SIGKILL saute on_exit, donc audit_owe : logs/audit-open, écrit AVANT chaque tour, est
+# alors resté. Joué par la relance, avant tout commit de sa part. Une pointe revenue à sha0
+# ou en deçà : rien à relire. Un commit humain fait entre-temps ne se distingue pas : il est couvert.
+audit_reopen() {
+  local open="$H/logs/audit-open" owed="$H/logs/audit-owed" sha0 tip
+  [ -s "$open" ] || return 0
+  sha0="$(sed -n 's/^sha0=//p' "$open")"
+  tip="$(git rev-parse -q --verify "refs/heads/$(sed -n 's/^branch=//p' "$open")" 2>/dev/null || head_sha)"
+  if [ ! -s "$owed" ] && [ "$tip" != "$sha0" ] && ! git merge-base --is-ancestor "$tip" "$sha0" 2>/dev/null; then
+    sed "s/^head=.*/head=$tip/" "$open" > "$owed"
+  fi
+  rm -f "$open"
+}
 audit_close() {
-  audit_sha0=""; audit_gone=""; rm -f "$H/logs/audit-owed"
+  audit_sha0=""; audit_gone=""; rm -f "$H/logs/audit-owed" "$H/logs/audit-open"
   # Réglée par un CLEAN ou remise à un humain (BUGS.md, code 22) : la liste a fait son office.
   [ "${audit_task:-}" != "$UNSTABLE_TASK" ] || rm -f "$H/logs/unstable-tests"
 }
@@ -3565,12 +3590,14 @@ on_exit() {
     # La liste est sur disque : la relance reprend la correction, rien à trancher à la main.
     say "⚠ session ended with $audit_n unstable test(s) still to fix — a restart takes them up first ($H/logs/unstable-tests)"
     # Déjà examinée et refusée : rejouer l'examen du même code ne corrigerait rien.
-    [ "$audit_round" -eq 0 ] || { audit_sha0=""; rm -f "$H/logs/audit-owed"; }
+    [ "$audit_round" -eq 0 ] || { audit_sha0=""; rm -f "$H/logs/audit-owed" "$H/logs/audit-open"; }
   elif [ "${audit_pending:-0}" -eq 1 ] && [ ! -f "$H/logs/review-integrity.block" ]; then
     say "⚠ session ended with the review of ${audit_task:-the task} pending ($audit_n fix(es)) → recorded in $H/BUGS.md"
     audit_flush "session ended before the fixes" || say "⚠ debt kept in the tree and the active report; the commit must be redone"
   fi
   audit_owe
+  # Sans dossier ouvert ici, le marqueur est celui d'une session tuée, pas encore relu.
+  [ -z "${audit_sha0:-}" ] || rm -f "$H/logs/audit-open"
   if [ "$RUNTIME_TERMINAL" -ne 1 ]; then
     RUNTIME_CODE="$rc"
     if [ "$rc" -eq 0 ] && is_complete; then
@@ -3643,6 +3670,7 @@ heartbeat_start
 # ferait ouvrir la session suivante sur un tour de correction dont plus personne
 # ne connaît le tour d'origine (et dont la tâche est peut-être déjà corrigée).
 rm -f "$H/logs/audit-en-cours.md"
+audit_reopen
 # Le compteur de tours repart à 1 à chaque session : sans horodatage, la
 # session suivante écraserait les traces de la précédente — or ce sont des
 # pièces à conviction (c'est `turn-1.log` du 29/07 qui a servi à régler la
@@ -3796,7 +3824,7 @@ elif [ "$TODOS" -gt 0 ] && [ "$DONE0" -eq "$TODOS" ] && [ "$audit_pending" -eq 0
 elif is_complete && [ "$DONE0" -eq "$TODOS" ]; then
   say "ℹ status.txt says COMPLETE and $DONE0/$TODOS task(s) ticked — verifying without launching an agent"
   if verify_suite "complete (resume)"; then
-    review_missing_gate; acceptance_gate
+    commit_refused_gate; review_missing_gate; acceptance_gate
     flake_reminder; campaign_signals
     say "✔ campaign already COMPLETE, verified by the harness — nothing to launch"
     [ -n "${FINISH_HINT:-}" ] && say "ℹ $FINISH_HINT"
@@ -3854,6 +3882,7 @@ while [ "$turn" -lt "$MAX_TURNS" ]; do
       audit_sha0="$before"
     else say "ℹ ${audit_task:-the previous turn} was committed but not reviewed yet: the next review covers it too"; fi
   fi
+  [ "$AUDIT" = 0 ] || audit_record "$H/logs/audit-open" "$before"
   if [ "${task_id:-}" != "$tests_allow_task" ]; then
     tests_allow_task="${task_id:-}"; tests_allow_left="$(tests_allowance_for "${task_id:-}")"
     tests_allow_left="${tests_allow_left:-0}"
@@ -4289,7 +4318,7 @@ CONT
         say "⚠ red work tree left in place ($dirty_red/2) — the next turn will try to pick it up"
       fi
     else
-      dirty_red=0
+      dirty_red=0; COMMIT_REFUSED=0
     fi
 
     # Un blocage DÉCLARÉ : l'étape n'a pas réussi, quoi qu'en disent la suite et
@@ -4410,7 +4439,7 @@ CONT
         final_test_count
         [ "${REVIEWS_UNAVAILABLE:-0}" -gt 0 ] && say "⚠ $REVIEWS_UNAVAILABLE of ${REVIEWS_RUN:-0} review(s) this session were unavailable: those turns were NOT reviewed — causes in $H/logs/audit.tsv and the audit-*.log files"
         # Avant le ✔ : le monitor lit cette ligne comme une campagne finie.
-        review_missing_gate; acceptance_gate
+        commit_refused_gate; review_missing_gate; acceptance_gate
         flake_reminder; campaign_signals
         say "✔ COMPLETE verified by the harness in $turn turn(s)"
         [ -n "${FINISH_HINT:-}" ] && say "ℹ $FINISH_HINT"; exit 0; }

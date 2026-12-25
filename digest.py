@@ -121,12 +121,35 @@ def normalize_verdict_line(line):
     ou un second espace suffisaient à rendre un examen « indisponible ». On
     retire les enveloppes markdown et la ponctuation finale, on replie les
     espaces ; le CONTENU, lui, doit rester exactement CLEAN ou RETOUCHES n.
+
+    Tout ce qui précède la première lettre tombe aussi (puce, numéro, citation,
+    `+`/`-` d'un diff) : c'est large exprès, pour ne manquer aucune contradiction.
+    Ce qui CERTIFIE est plus strict, voir `single_verdict`.
     """
     text = line.strip()
-    text = re.sub(r"^[`*_>#\s-]+", "", text)
+    text = re.sub(r"^[\W\d_]+", "", text)
     text = re.sub(r"[`*_\s.!;:]+$", "", text)
     text = re.sub(r"\s+", " ", text)
     return re.sub(r"AUDIT_VERDICT\s*:\s*", "AUDIT_VERDICT: ", text)
+
+
+def single_verdict(text):
+    """L'unique ligne de verdict du texte, ou "" (aucune, plusieurs, mal formée).
+
+    Un CLEAN approuve le tour : il doit aussi CLORE la réponse, sans marque de
+    citation, de diff ou de liste — sinon une ligne citée d'un diff validait une
+    réponse qui refuse. Mesuré sur 498 examens réels : les 363 CLEAN sont tous nus
+    et en dernière ligne. Un RETOUCHES n'approuve rien et garde sa tolérance.
+    """
+    lines = [(line, normalize_verdict_line(line)) for line in text.splitlines() if line.strip()]
+    candidates = [normalized for _, normalized in lines if normalized.startswith("AUDIT_VERDICT")]
+    if len(candidates) != 1 or not VERDICT_LINE.match(candidates[0]):
+        return ""
+    if candidates[0] == "AUDIT_VERDICT: CLEAN":
+        closing = [line for line, normalized in lines if not normalized.startswith("AUDIT_FLAKY")][-1]
+        if not re.match(r"[`*_#\s]*AUDIT_VERDICT", closing):
+            return ""
+    return candidates[0]
 
 
 def audit_verdict(path):
@@ -136,7 +159,8 @@ def audit_verdict(path):
     le DERNIER message de l'agent du dernier tour (Codex) — jamais un message
     antérieur, qu'une rétractation sans marqueur aurait pu annuler, jamais une
     sortie d'outil. Dans ce texte, toute ligne qui commence par AUDIT_VERDICT
-    (après normalisation) est candidate ; il en faut exactement UNE, canonique.
+    (après normalisation) est candidate ; il en faut exactement UNE, canonique,
+    et un CLEAN doit clore la réponse (`single_verdict`).
     Deux candidates — même l'une décorée — sont une contradiction, refusée.
     """
     terminal = None
@@ -164,12 +188,7 @@ def audit_verdict(path):
         last = terminal.get("result") or ""
     elif terminal["type"] != "turn.completed":
         return ""
-    candidates = [normalize_verdict_line(line) for line in last.splitlines()]
-    candidates = [line for line in candidates if line.startswith("AUDIT_VERDICT")]
-    if len(candidates) != 1:
-        return ""
-    match = VERDICT_LINE.match(candidates[0])
-    return match.group(0) if match else ""
+    return single_verdict(last)
 
 
 def audit_verdict_partial(path):
@@ -216,14 +235,8 @@ def audit_verdict_partial(path):
         # CLI (« Reached max turns ») : le dernier message de l'agent prime.
         if not last.strip() and (terminal.get("result") or "").strip():
             last = terminal["result"]
-    candidates = [normalize_verdict_line(line) for line in last.splitlines()]
-    candidates = [line for line in candidates if line.startswith("AUDIT_VERDICT")]
-    if len(candidates) != 1:
-        return ""
-    match = VERDICT_LINE.match(candidates[0])
-    if not match or not match.group(1).startswith("RETOUCHES"):
-        return ""
-    return match.group(0)
+    verdict = single_verdict(last)
+    return "" if verdict == "AUDIT_VERDICT: CLEAN" else verdict
 
 
 def main():

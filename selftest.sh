@@ -194,6 +194,20 @@ case "${LAST_DIR:-}" in *complete-apres-commit*)
     ko "complete-apres-commit : le COMPLETE écrit après le commit a été pris pour un tour coupé (#25)"
   fi ;;
 esac
+# Un hook refuse les messages de la boucle : COMPLETE restait hors de git, et la campagne sortait en 0.
+if [ "$FILTER" = "" ] || case "complete-commit-refuse" in *"$FILTER"*) true ;; *) false ;; esac; then
+  d="$(setup "complete-commit-refuse")"; x=""
+  printf '#!/bin/sh\n! grep -qE "campaign status|rescued work" "$1"\n' > "$d/.git/hooks/commit-msg"; chmod +x "$d/.git/hooks/commit-msg"
+  MT=5 run_loop "$d" "commit-test commit-test complete-after-commit"; got=$?
+  { [ "$got" -eq 15 ] && grep -q 'git REFUSED the last commit' "$d.out"; } || x="$x code=$got"
+  MT=5 run_loop "$d" "nothing"; got=$?
+  [ "$got" -eq 15 ] || x="$x relance=$got"
+  rm -f "$d/.git/hooks/commit-msg"
+  MT=5 run_loop "$d" "nothing"; got=$?
+  { [ "$got" -eq 0 ] && [ -z "$(git -C "$d" status --porcelain)" ]; } || x="$x sans-hook=$got"
+  [ -z "$x" ] && ok "complete-commit-refuse (code 15 tant que git refuse, 0 une fois le commit passé)" \
+              || { ko "complete-commit-refuse :$x"; tail -4 "$d.out" | sed 's/^/      /'; }
+fi
 MT=1 expect "complete-menteur" 6 "complete-liar" "COMPLETE claimed but the tests fail"
 # « Tout est coché » est le critère 1 de tout SPEC, et il reposait sur la PAROLE de l'agent :
 # une sous-tâche ajoutée non faite + COMPLETE écrit ⇒ campagne close en code 0 avec du
@@ -1354,6 +1368,11 @@ if [ "$FILTER" = "" ] || case "garde-fin" in *"$FILTER"*) true ;; *) false ;; es
   rm -f "$d/harness/logs/review-missing"
   run_par_gate "$d"; got=$?
   [ "$got" -eq 0 ] || x="$x apres-relecture=$got"
+  # Une seconde campagne reprend l'identifiant T1 : ce sont SES journaux qui comptent.
+  printf '# TODO\n\n- [ ] **[T1]** autre\n' > "$d/harness/TODO.md"; echo IN_PROGRESS > "$d/harness/status.txt"
+  git -C "$d" commit -qam 'banc : T1 reprise' >/dev/null 2>&1
+  run_par_gate "$d"; got=$?
+  [ "$got" -eq 22 ] && grep -q 'never happened (task(s): T1)' "$d.par.out" || x="$x identifiant-repris=$got"
   [ -z "$x" ] && ok "garde-fin-parallele (acceptation refusée, examens manquants remontés au chef)" \
               || { ko "garde-fin-parallele :$x"; tail -6 "$d.par.out"; }
 fi
