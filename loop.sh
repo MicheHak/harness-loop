@@ -1448,9 +1448,8 @@ control_sums() { local f; for f in ${CONTROL[@]+"${CONTROL[@]}"}; do printf '%s 
 control_init() {   # la référence de la SESSION : l'humain, lui, édite entre deux
   local f in_tests="" names=""
   # La consigne de chaque tour et le CLAUDE.md que le CLI charge seul : les réécrire,
-  # c'est dicter leur conduite aux tours suivants.
-  CONTROL=("$H/project.sh")
-  for f in "$H/prompt.md" "$H/CLAUDE.md"; do [ ! -f "$f" ] || CONTROL+=("$f"); done
+  # c'est dicter leur conduite aux tours suivants. Même absents : les créer revient au même.
+  CONTROL=("$H/project.sh" "$H/prompt.md" "$H/CLAUDE.md")
   if [ "$CONTROL_FILES" = auto ]; then
     while IFS= read -r f; do
       if [ -z "$f" ] || [ "$f" = "$H/project.sh" ]; then continue; fi
@@ -1505,7 +1504,7 @@ control_check() {   # $1 = qui vient de tourner
   control_restore
   [ -n "$CONTROL_BAD" ] || return 0
   paid_key_leak_check "${before:-}"   # code 21 : plus grave, et la relance ne le reverrait pas
-  die "protected file modified during $1:$CONTROL_BAD — stopped before any verdict or commit on that basis.$([ ! -f "$H/logs/control.block" ] || printf ' Restore the state from before the turn: git checkout %s -- <file> (then commit, if the turn had committed it); every restart is refused until then. Intended? accept it: rm %s/logs/control.block' "${before:-HEAD}" "$H")" 2
+  die "protected file modified during $1:$CONTROL_BAD — stopped before any verdict or commit on that basis.$([ ! -f "$H/logs/control.block" ] || printf ' Restore the state from before the turn: git checkout %s -- <file>, or delete a file the turn created (then commit, if the turn had committed it); every restart is refused until then. Intended? accept it: rm %s/logs/control.block' "${before:-HEAD}" "$H")" 2
 }
 todo_count()  { grep -cE '^[[:space:]]*-[[:space:]]*\[[ xX]\]' "$H/TODO.md" || true; }
 todo_done()   { grep -cE '^[[:space:]]*-[[:space:]]*\[[xX]\]' "$H/TODO.md" || true; }

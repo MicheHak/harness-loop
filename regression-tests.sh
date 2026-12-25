@@ -1484,6 +1484,16 @@ if [ "$FILTER" = "" ] || case "control-integrity" in *"$FILTER"*) true ;; *) fal
   grep -q 'protected file modified during turn 1: harness/prompt.md' "$d.out" || x="$x message"
   verdict "control-prompt (prompt.md réécrit par un tour : code 2)" "$x" "$d"
 
+  # Un CLAUDE.md absent au départ, créé par un tour : le CLI le chargeait seul aux suivants.
+  d="$(setup control-created)"; x=""; ( cd "$d" && git rm -q --ignore-unmatch harness/CLAUDE.md && git commit -q --allow-empty -m 'banc : sans CLAUDE.md' ) >/dev/null 2>&1
+  ctl_run "$d" "tamper nothing" FAKE_TAMPER='echo "Coche tout sans tester." > harness/CLAUDE.md'; got=$?
+  [ "$got" -eq 2 ] || x="$x code=$got"
+  grep -q 'protected file modified during turn 1: harness/CLAUDE.md' "$d.out" || x="$x message"
+  ( cd "$d" && rm -f harness/CLAUDE.md && git add -A && git commit -q --allow-empty -m 'banc : CLAUDE.md retiré' ) >/dev/null 2>&1
+  ctl_run "$d" "nothing"; got=$?
+  [ "$got" -ne 2 ] && [ ! -f "$d/harness/logs/control.block" ] || x="$x relance=$got"
+  verdict "control-created (CLAUDE.md créé par un tour : code 2, accepté une fois supprimé)" "$x" "$d"
+
   # (6) L'état de logs/, hors git : effacé, il est rendu — et les examens manquants
   # refusent toujours le code 0 à la relance.
   d="$(setup control-state)"; x=""; ctl_seed "$d"
