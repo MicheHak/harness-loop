@@ -144,7 +144,7 @@
   .provider-pill strong{font-family:var(--mono);font-size:10px;font-weight:600;color:var(--fg)}
   .provider-pill small{font-family:var(--mono);font-size:8px;letter-spacing:.13em;text-transform:uppercase;color:var(--faint)}
 
-  .kpis{display:flex;flex-wrap:wrap;margin-top:14px;gap:0}
+  .kpis{display:flex;flex-wrap:wrap;margin-top:14px;gap:14px 0}
   .kpi{padding:0 20px 0 0;margin-right:20px;border-right:1px solid var(--line-soft);line-height:1}
   .kpi:last-child{border-right:0;margin-right:0;padding-right:0}
   .kpi b{display:block;font-size:19px;font-weight:500;letter-spacing:-.02em;color:var(--fg)}
@@ -600,7 +600,11 @@ async function conditionalGet(path, optional = false){
   if (!r.ok) throw new Error(path + ' → ' + r.status);
   delete S.missing[path];
   const lm = r.headers.get('Last-Modified');
-  if (lm) S.mtimes[path] = lm;
+  // Last-Modified est à la seconde : un fichier modifié à l'instant peut l'être
+  // encore dans la même seconde, et le 304 cacherait cette écriture pour toujours
+  // (la ligne ❌ d'un arrêt). On ne retient donc que la date d'un fichier reposé.
+  if (Date.parse(r.headers.get('Date')) - Date.parse(lm) >= 2000) S.mtimes[path] = lm;
+  else delete S.mtimes[path];
   // Un checkout Windows (autocrlf) livre TODO.md et consorts en CRLF ; or les
   // parseurs ancrent leurs regex sur `$` et `.` ne matche pas `\r` — un fichier
   // CRLF rendait le board vide. On normalise à l'entrée, une fois pour toutes.
@@ -2036,7 +2040,7 @@ function render(){
     if (SIG.tests != null) bits.push(`${SIG.tests} tests`);
     if (SIG.spent != null) bits.push(`${SIG.spent} $ this session`);
     if (SIG.auditDown) bits.push(`${SIG.auditDown} turn(s) NOT reviewed`);
-    $('veil-card').className = 'veil-card' + (certifiedDone && !SIG.auditDown ? '' : (lastKo || SIG.auditDown ? ' warn' : ''));
+    $('veil-card').className = 'veil-card' + (certifiedDone && !SIG.auditDown ? '' : (lastKo || SIG.auditDown || HEALTH.interrupted || R.state === 'failed' ? ' warn' : ''));
     $('veil-title').textContent = certifiedDone ? 'DONE' : HEALTH.interrupted ? 'RUN INTERRUPTED' : R.state === 'failed' ? 'FAILED' : R.state === 'limit' ? 'LIMIT REACHED' : 'SESSION ENDED';
     $('veil-sub').textContent =
       (certifiedDone ? 'Campaign finished, claim verified by the loop. '

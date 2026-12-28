@@ -4,6 +4,18 @@ All notable changes to the engine. Versions follow [semver](https://semver.org/)
 `VERSION` is bumped whenever the engine's behaviour changes, so a project that
 installed the harness months ago can tell which engine it runs.
 
+## 2.16.4 — the monitor no longer shows a failed campaign in green
+
+### Fixed
+- **The monitor could miss the last line of a log for good.** `Last-Modified` has a one-second
+  resolution: a line written in the same second as the previous read was hidden behind a 304
+  forever. It hit the `❌` line of a stop, so the "Loop stopped" banner was missing. The date
+  is now kept only once the file has been still for two seconds.
+- **`FAILED` and `RUN INTERRUPTED` are never green**, even when `loop.log` has no `❌` line (a
+  loop killed outright writes none).
+- **The figures of the header no longer overlap** when the row wraps in a narrow window, or
+  past a million tokens.
+
 ## 2.16.3 — promises the engine did not keep, found by attacking it
 
 Defects found by running the engine against itself: each attack was a script that quoted
