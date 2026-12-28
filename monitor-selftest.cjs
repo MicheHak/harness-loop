@@ -533,6 +533,22 @@ for (const provider of ['claude', 'codex']){
   chk('KPI jetons : rien d\'ajouté sans appel non mesuré', !/\?/.test(nodes.get('k-tokens').textContent), nodes.get('k-tokens').textContent);
 }
 
+// Une fin en échec n'est jamais verte, même quand loop.log n'a pas (encore) sa ligne ❌.
+{
+  const {S, render} = context.view;
+  const saved = {locked:S.locked, runtimeRaw:S.runtimeRaw, heartbeatRaw:S.heartbeatRaw, loop:S.loop};
+  S.loop = '';
+  for (const [title, locked, state] of [['FAILED', false, 'failed'], ['RUN INTERRUPTED', true, 'running']]){
+    S.locked = locked; S.heartbeatRaw = '1';
+    S.runtimeRaw = `state=${state}\nexit_code=3\nreason=tests have disappeared\n`;
+    render();
+    const got = [nodes.get('veil-title').textContent, nodes.get('veil-card').className];
+    chk(`voile ${title} : jamais vert sans ligne ❌`, got[0] === title && / warn/.test(got[1]), got);
+  }
+  Object.assign(S, saved);
+}
+chk('KPI : deux rangées repliées ne se touchent pas', /\.kpis\{[^}]*;gap:[1-9]\d*px 0[;}]/.test(html), html.match(/\.kpis\{[^}]*\}/));
+
 // Données hostiles : turns.tsv vit dans l'arbre de l'agent, qui peut y écrire
 // n'importe quoi. Aucun champ ne doit fabriquer de balise dans le rendu.
 {
@@ -565,6 +581,20 @@ async function networkChecks(){
   S.missing['optional-test'].until = 0;
   context.fetch = async () => { requests++; return response(200, 'nouveau'); };
   chk('HTTP : fichier apparu relu après backoff', await conditionalGet('optional-test', true) === 'nouveau' && requests === 2, requests);
+  // Last-Modified est à la seconde : une ligne écrite dans la seconde de la
+  // lecture précédente ne change pas la date, et un 304 la cachait pour toujours.
+  const T0 = Date.parse('Wed, 09 Sep 2026 12:00:00 GMT'), http = ms => new Date(ms).toUTCString();
+  let now = T0, log1 = 'count dropping\n', full = 0;
+  context.fetch = async (path, options={}) => {
+    if (Date.parse((options.headers || {})['If-Modified-Since']) >= T0) return response(304, '');
+    full++;
+    return response(200, log1, {'Last-Modified':http(T0), Date:http(now)});
+  };
+  await conditionalGet('same-second');
+  log1 += '❌ tests have disappeared\n'; now = T0 + 3000;
+  chk('HTTP : ligne ajoutée dans la même seconde relue', /disappeared/.test(await conditionalGet('same-second') || ''), full);
+  await conditionalGet('same-second');
+  chk('HTTP : fichier stable, 304 et pas de relecture', full === 2, full);
   let stream = JSON.stringify(commandStart) + '\n';
   let rangeEnd = false, streamReads = 0;
   // Comme le moteur : le code de sortie n'existe qu'une fois l'appel terminé.
