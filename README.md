@@ -7,6 +7,8 @@
 ![bash](https://img.shields.io/badge/bash-3.2%2B-4EAA25)
 ![license](https://img.shields.io/badge/license-MIT-lightgrey)
 
+<p align="center"><img src="https://github.com/MicheHak/harness-loop/blob/main/docs/teaser.gif?raw=true" alt="Teaser: the monitor follows a 28-task campaign turn by turn, with the live agent stream and the cost curve under its cap; the loop re-runs the tests, a second agent reviews each commit; then the agent deletes a failing test to go green, and the loop stops the campaign with exit code 3." width="900"><br><sub>The real engine and monitor, driven by a scripted agent on a demo project; sped up.</sub></p>
+
 <p align="center"><img src="https://github.com/MicheHak/harness-loop/blob/main/docs/process-map.svg?raw=true" alt="Process map: the agent does one task; the loop verifies the frozen objective, the test suite, the test count and the task list, commits, has an independent agent review the commit, and either starts the next turn or stops with an exit code." width="900"></p>
 
 ## Why a while-loop is not enough
