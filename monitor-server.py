@@ -14,6 +14,7 @@ import threading
 import time
 from pathlib import Path
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from socketserver import TCPServer
 
 
 PAGE_FILES = ("harness-monitor.html", "assets")
@@ -114,6 +115,12 @@ class MonitorServer(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"
     # La page ouvre une dizaine de connexions d'un coup ; la file par défaut est de 5.
     request_queue_size = 64
+
+    def server_bind(self):
+        # HTTPServer cherche en plus le nom DNS de l'hôte (getfqdn) : plus de 15 s
+        # d'attente au démarrage sur certains Mac, pour un nom qui ne sert pas ici.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def handle_error(self, request, client_address):
         # Un onglet fermé en pleine requête n'est pas une panne (#71).

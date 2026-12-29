@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
@@ -194,6 +195,11 @@ class MonitorServerTest(unittest.TestCase):
             server.shutdown()
         self.assertNotIn("ConnectionResetError", errors.getvalue())
         self.assertIn("a real error", errors.getvalue())
+
+    def test_start_makes_no_dns_lookup(self):
+        server_class = runpy.run_path(str(Path(__file__).with_name("monitor-server.py")))["MonitorServer"]
+        with mock.patch("socket.getfqdn", side_effect=AssertionError("DNS lookup")):
+            server_class(("127.0.0.1", 0), None).server_close()
 
     def test_port_in_use_is_refused(self):
         server_class = runpy.run_path(str(Path(__file__).with_name("monitor-server.py")))["MonitorServer"]
