@@ -806,6 +806,29 @@ if [ "$FILTER" = "" ] || case "timeout" in *"$FILTER"*) true ;; *) false ;; esac
               || { ko "timeout-diagnostic :$x"; grep '❌' "$d.out" | tail -1 | sed 's/^/      /'; }
 fi
 
+# Un tour coupé meurt sans publier son coût : il valait 0 $ pour MAX_COST. Estimé aux
+# jetons de son flux, au prix du jeton des appels finis : 2 $ + 1 $ passent 2,90 $.
+if [ "$FILTER" = "" ] || case "cout-tour-coupe" in *"$FILTER"*) true ;; *) false ;; esac; then
+  d="$(setup "cout-tour-coupe")"; x=""
+  ENV="MAX_COST=2.90" MT=3 run_loop "$d" "commit-priced cut-turn commit-test"; got=$?
+  [ "$got" -eq 10 ] || x="$x code=$got"
+  grep -q 'rc=1.*cost_usd=1\.0000 .*cost_estimated=1' "$d/harness/logs/turns.tsv" || x="$x estimation-absente-de-turns.tsv"
+  grep -q '"cost_estimated":1' "$d/harness/logs/events.jsonl" || x="$x estimation-absente-du-journal"
+  grep -q '1\.0000 .* ESTIMATED' "$d.out" || x="$x estimation-tue"
+  # Sans appel fini du même modèle, aucune base : rien d'inventé, l'avertissement reste.
+  d="$(setup "cout-tour-coupe-sans-base")"
+  ENV="MAX_COST=2.90" MT=1 run_loop "$d" "cut-turn"
+  grep -q 'rc=1.*cost_usd=? ' "$d/harness/logs/turns.tsv" || x="$x cout-invente-sans-base"
+  grep -q 'published no dollar cost' "$d.out" || x="$x sans-base-muet"
+  # Un examinateur tué reste une panne : son examen se rejoue, coût estimé ou pas.
+  d="$(setup "cout-examen-coupe")"
+  ENV="AUDIT=1 FAKE_AUDIT_SCENARIOS=cut-turn" MT=1 run_loop "$d" "commit-priced"
+  grep -q 'REVIEW.*cost_estimated=1' "$d/harness/logs/turns.tsv" || x="$x examen-non-estime"
+  [ "$(cat "$d/harness/logs/.fake-audit" 2>/dev/null)" = 2 ] || x="$x examen-non-rejoue"
+  [ -z "$x" ] && ok "cout-tour-coupe (estimé sans double compte, étiqueté, compté par MAX_COST)" \
+              || { ko "cout-tour-coupe :$x"; tail -6 "$d.out" | sed 's/^/      /'; }
+fi
+
 echo "── Crochets du projet avant chaque vérification ──"
 # STOP_APP est documentée « jouée avant toute vérification » : elle doit
 # laisser une trace À CHAQUE vérification. Le témoin vit HORS du dépôt (dans

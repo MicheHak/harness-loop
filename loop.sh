@@ -979,7 +979,8 @@ account_tokens() {   # $1 = code de sortie, $2 = ligne HARNESS_RESULT, $3 = rôl
 # Coût d'UN appel modèle, dans CALL_COST. Un fournisseur qui ne publie pas de
 # dollars (Codex) n'est pas gratuit : l'appel est compté « sans prix », dit à
 # la première occurrence et au bilan. Avant, il valait 0 $ et MAX_COST
-# l'ignorait en silence (#34).
+# l'ignorait en silence (#34). Un appel coupé non plus n'a pas de prix publié :
+# digest.py l'estime s'il en a la base, et le marque `cost_estimated=1`.
 account_cost() {   # $1 = ligne HARNESS_RESULT, $2 = rôle
   CALL_COST="$(printf '%s' "$1" | sed -n 's/.*cost_usd=\([0-9][0-9.]*\).*/\1/p')"
   if [ -n "$CALL_COST" ]; then
@@ -987,6 +988,7 @@ account_cost() {   # $1 = ligne HARNESS_RESULT, $2 = rôle
     # chaque appel faisait dériver le total (0,41 $ contre 0,42 $ au monitor, #30).
     SPENT_RAW="$(awk -v a="${SPENT_RAW:-0}" -v b="$CALL_COST" 'BEGIN{printf "%.6f", a+b}')"
     SPENT="$(awk -v a="$SPENT_RAW" 'BEGIN{printf "%.2f", a}')"
+    case "$1" in *cost_estimated=1*) say "⚠ $2 call cut off before publishing its cost: about $CALL_COST \$ ESTIMATED from its tokens, at the price per token of the latest finished calls — counted in the total" ;; esac
     return 0
   fi
   COST_UNPRICED=$((COST_UNPRICED + 1))
@@ -2310,9 +2312,10 @@ run_audit_one() { # sha fournisseur binaire suffixe
   account_tokens "$rc" "$res" "review ($review_provider)"
   # Une PANNE : l'appel a échoué sans rien publier de consommé (CLI absent, réseau,
   # quota). Un examen payé puis perdu (plafond d'outils, délai) n'en est pas une :
-  # le rejouer le repaierait, sans doute pour le même échec.
+  # le rejouer le repaierait, sans doute pour le même échec. Un coût ESTIMÉ n'est pas
+  # publié : un CLI mort en route reste une panne.
   if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] \
-     && ! printf '%s' "$res" | grep >/dev/null -E '(cost_usd|total_tokens)=[0-9.]*[1-9]'; then audit_outage=1; fi
+     && ! printf '%s\n' "$res" | grep -v 'cost_estimated=1' | grep >/dev/null -E '(cost_usd|total_tokens)=[0-9.]*[1-9]'; then audit_outage=1; fi
   # Une ligne par appel d'examinateur : sans elle, le tableau de bord, qui
   # additionne turns.tsv, taisait le coût et les jetons des examens (#34).
   printf '%s\tT%s\tREVIEW\tmodel=%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" \

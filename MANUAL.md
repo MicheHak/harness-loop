@@ -492,6 +492,12 @@ PowerShell.
   mesure n'est pas publiée arrête la session en le disant au lieu de compter
   silencieusement zéro. Sous un abonnement Codex, les dollars ne sont pas une
   mesure par tour : utiliser `MAX_TOKENS`, `MAX_WALL_MINUTES` et `MAX_TURNS`.
+  Un tour Claude coupé (`TURN_TIMEOUT`, CLI tué) meurt sans publier son coût :
+  il est **estimé**, aux jetons de son flux et au prix du jeton payé par les
+  appels finis du même modèle parmi les 20 derniers de `logs/`. L'estimation est
+  dite dans `loop.log`, marquée `cost_estimated=1` dans `turns.tsv`, et comptée
+  par `MAX_COST` ; sans cette base, l'appel reste « sans prix », comme sous Codex. Un
+  tour interrompu par `--stop-now` ou Ctrl-C n'est pas compté.
   Les trois limites sont vérifiées après le sauvetage et la vérification du
   tour : aucune ne sacrifie le travail en cours.
 - **La facture est bornée** (`MAX_COST`), vérifiée en fin de tour sur un arbre
@@ -1208,7 +1214,7 @@ portent pas s'affiche `n/a` (`null` en JSON), jamais `0` : une campagne ancienne
 | `tasks worked` · `reviewed` · `ticked` | tâches (`task=`) qui ont eu une tentative ; tâches qui ont reçu un verdict (`audit.tsv`) ; le tour `unstable-tests` de la boucle n'est pas une tâche, son coût reste compté ; cases cochées (`n/a` pour une campagne passée : `TODO.md` est celui de la campagne en cours ; `n/a` aussi quand son titre « … » n'est plus celui du sceau, la campagne suivante étant écrite mais pas lancée) |
 | `attempts`, `turns`, `… per task` | une ligne `essaiN` est une tentative ; un tour est un couple (session, `T<n>`) par tâche, car `turn` repart à zéro à chaque session. Les moyennes « par tâche » divisent le total de la campagne par `tasks worked` |
 | `cost` / `tokens`, `execution` / `review` | exécution : les lignes de tentative ; examen : les notes `REVIEW`, une par appel d'examinateur (deux en double examen). `(+N unpriced)` : des appels sans prix publié manquent au total, qui n'est qu'un minimum |
-| `unpriced calls` | appels dont `cost_usd` n'est pas un nombre : Codex, tour coupé, CLI mort sans ligne de bilan |
+| `unpriced calls` | appels dont `cost_usd` n'est pas un nombre : Codex, ou tour coupé sans base pour l'estimer. Un coût estimé (`cost_estimated=1` dans `turns.tsv`) entre dans les totaux |
 | `first-pass CLEAN rate` | parmi les premiers examens d'une tâche (`examen=1/…`), la part rendue `CLEAN` |
 | `review rounds per reviewed task` | examens rendus (`clean` ou `retouches`) par tâche examinée |
 | `fixes per reviewed task` | retouches demandées, toutes rondes cumulées, par tâche examinée |
@@ -1294,7 +1300,7 @@ publié).
 | `kind` | Quand | Champs |
 |---|---|---|
 | `session_start` | préflight passé | `engine`, `project`, `branch`, `provider`, `model`, `audit`, `collab_mode`, `reviewer`, `review_model`, `max_turns`, `max_cost`, `max_tokens`, `max_wall_minutes` |
-| `attempt` | chaque passage de l'agent | `model` (celui passé au CLI : tag `[model:…]` de la tâche, sinon `MODEL`, sinon `default`), `attempt`, `rc`, `duration_s`, et les paires de `HARNESS_RESULT` : `subtype`, `is_error`, `num_turns`, `duration_ms`, `cost_usd`, `cli_session` (la session du CLI), `provider`, `input_tokens`, `cached_tokens`, `output_tokens`, `total_tokens` |
+| `attempt` | chaque passage de l'agent | `model` (celui passé au CLI : tag `[model:…]` de la tâche, sinon `MODEL`, sinon `default`), `attempt`, `rc`, `duration_s`, et les paires de `HARNESS_RESULT` : `subtype`, `is_error`, `num_turns`, `duration_ms`, `cost_usd`, `cli_session` (la session du CLI), `provider`, `input_tokens`, `cached_tokens`, `output_tokens`, `total_tokens`, plus `cost_estimated` (`1`) si `cost_usd` est une estimation |
 | `verify` | chaque vérification de la suite | `duration_s`, `verdict` (`green`, `red`, `flake`), `runs`, `context` |
 | `flake` | rouge puis vert au rejeu | `red_run`, `green_run`, `context` |
 | `review_call` | chaque appel d'un examinateur | `reviewer`, `model` (`default` = celui du CLI), `rc`, et les paires de `HARNESS_RESULT` comme `attempt` |
