@@ -2,8 +2,11 @@
 """Tests locaux, sans accès fournisseur ni dépendance externe."""
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import queue
+import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -91,6 +94,159 @@ class MonitorServerTest(unittest.TestCase):
                 if os.name != "nt":
                     for project in projects:
                         self.assertFalse((project / "logs/monitor.state").exists())
+
+    def test_watch_uses_own_page_and_writes_nothing(self):
+        script = Path(__file__).with_name("monitor-server.py")
+        with tempfile.TemporaryDirectory(prefix="harness-monitor-test-") as temporary:
+            project = Path(temporary).resolve() / "campaign"
+            (project / "logs").mkdir(parents=True)
+            (project / "harness-monitor.html").write_text("old page", encoding="utf-8")
+            (project / "TODO.md").write_text("- [ ] A1", encoding="utf-8")
+            (project / "loop.sh").write_text("campaign engine", encoding="utf-8")
+            (project / "logs/monitor.state").write_text("port=1\n", encoding="utf-8")
+            before = {str(path): path.stat().st_mtime_ns for path in project.rglob("*")}
+            process = subprocess.Popen([sys.executable, str(script), "--watch", str(project)],
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                output = queue.Queue()
+                threading.Thread(target=lambda: output.put(process.stdout.readline()), daemon=True).start()
+                url = output.get(timeout=15).strip()
+                base = url.replace("harness-monitor.html", "")
+                self.assertEqual(urlopen(url, timeout=5).read(), script.with_name("harness-monitor.html").read_bytes())
+                self.assertIn(b"<svg", urlopen(base + "assets/claude.svg", timeout=5).read())
+                self.assertEqual(urlopen(base + "TODO.md", timeout=5).read(), b"- [ ] A1")
+                self.assertFalse(json.load(urlopen(base + "monitor-state.json", timeout=5))["locked"])
+                self.assertEqual(urlopen(base + "loop.sh", timeout=5).read(), b"campaign engine")
+                for escape in ("monitor-server.py", "assets/%2e%2e/monitor-server.py"):
+                    with self.assertRaises(HTTPError) as caught:
+                        urlopen(base + escape, timeout=5)
+                    self.assertEqual(caught.exception.code, 404, escape)
+                    caught.exception.close()
+            finally:
+                process.terminate()
+                process.communicate(timeout=10)
+            after = {str(path): path.stat().st_mtime_ns for path in project.rglob("*")}
+            self.assertEqual(before, after)
+
+    def test_watch_refuses_what_is_not_a_harness_folder(self):
+        script = str(Path(__file__).with_name("monitor-server.py"))
+        with tempfile.TemporaryDirectory(prefix="harness-monitor-test-") as temporary:
+            (Path(temporary) / "TODO.md").write_text("a project", encoding="utf-8")
+            for folder in (temporary, ""):
+                result = subprocess.run([sys.executable, script, "--watch", folder],
+                                        capture_output=True, text=True, timeout=15)
+                self.assertNotEqual(result.returncode, 0, repr(folder))
+                self.assertIn("--watch needs a harness folder", result.stderr)
+
+    def test_large_files_never_stall(self):
+        # Sous Windows, un envoi de plus de 64 Ko se figeait une fois sur trois.
+        script = Path(__file__).with_name("monitor-server.py")
+        with tempfile.TemporaryDirectory(prefix="harness-monitor-test-") as temporary:
+            (Path(temporary) / "TODO.md").write_bytes(b"x" * 131072)
+            (Path(temporary) / "loop.sh").touch()
+            process = subprocess.Popen([sys.executable, str(script), "--watch", temporary],
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                output = queue.Queue()
+                threading.Thread(target=lambda: output.put(process.stdout.readline()), daemon=True).start()
+                url = output.get(timeout=15).strip().replace("harness-monitor.html", "TODO.md")
+                with ThreadPoolExecutor(8) as pool:
+                    sizes = list(pool.map(lambda _: len(urlopen(url, timeout=10).read()), range(80)))
+                self.assertEqual(sizes, [131072] * 80)
+            finally:
+                process.terminate()
+                process.communicate(timeout=10)
+
+    def test_port_in_use_is_refused(self):
+        server_class = runpy.run_path(str(Path(__file__).with_name("monitor-server.py")))["MonitorServer"]
+        with server_class(("127.0.0.1", 0), None) as first:
+            with self.assertRaises(OSError):
+                server_class(("127.0.0.1", first.server_port), None)
+
+    # Un faux loop.sh : ce qui est vérifié ici, c'est ce que le serveur lui demande,
+    # et à qui il obéit. Le vrai moteur est joué par selftest.sh.
+    FAKE_LOOP = """cd "$(dirname "$0")"
+echo "$1 MAX_COST=${MAX_COST:-}" >> calls
+case "$1" in
+  --status) cat status ;;
+  --stop) rm -r .lock ;;
+  --pause) touch .lock/pause; echo "pause requested" ;;
+  --stop-now) rm -r .lock ;;
+  "") [ ! -f broken ] || { echo "❌ project.sh missing"; exit 1; }; mkdir .lock; echo pid=1 > .lock/info ;;
+esac
+"""
+
+    def test_controls_call_the_loop_and_obey_only_the_page(self):
+        script = str(Path(__file__).with_name("monitor-server.py"))
+        with tempfile.TemporaryDirectory(prefix="harness-monitor-test-") as temporary:
+            root = Path(temporary).resolve()
+            (root / "loop.sh").write_text(self.FAKE_LOOP, encoding="utf-8", newline="\n")
+            for name in ("harness-monitor.html", "TODO.md"):
+                (root / name).touch()
+            processes = []
+
+            def open_server(*options):
+                process = subprocess.Popen([sys.executable, script, *options],
+                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                processes.append(process)
+                output = queue.Queue()
+                threading.Thread(target=lambda: output.put(process.stdout.readline()), daemon=True).start()
+                return output.get(timeout=15).strip().replace("/harness-monitor.html", "")
+
+            def post(server, action, body=b"", **headers):
+                request = Request(server + "/control/" + action, data=body, method="POST",
+                                  headers={"Origin": server, **headers})
+                try:
+                    with urlopen(request, timeout=60) as response:
+                        return response.status, json.load(response)["message"]
+                except HTTPError as error:
+                    with error:
+                        return error.code, json.load(error)["message"] if error.code == 409 else ""
+
+            def calls():
+                path = root / "calls"
+                lines = path.read_text().splitlines() if path.exists() else []
+                path.unlink(missing_ok=True)
+                return lines
+
+            try:
+                server, watcher = open_server("--directory", str(root)), open_server("--watch", str(root))
+                self.assertTrue(json.load(urlopen(server + "/monitor-state.json", timeout=5))["controls"])
+                self.assertFalse(json.load(urlopen(watcher + "/monitor-state.json", timeout=5))["controls"])
+                self.assertEqual(post(watcher, "start")[0], 404)
+                self.assertEqual(post(server, "start", Origin="http://evil.example")[0], 403)
+                self.assertEqual(post(server, "start", Host="evil.example")[0], 403)
+                self.assertEqual(post(server, "rescue")[0], 404)
+                for body in (b"[]", b"{", b'{"max_cost": "1"}', b'{"max_cost": 0}', b'{"max_cost": true}', b'{"max_cost": NaN}'):
+                    self.assertEqual(post(server, "start", body)[0], 400, body)
+                self.assertEqual(calls(), [])
+
+                self.assertEqual(post(server, "start", b'{"max_cost": 7.5}')[0], 200)
+                self.assertEqual(calls(), [" MAX_COST=7.5"])
+                self.assertEqual((root / "logs/MAX_COST").read_text(), "7.5\n")
+                (root / "status").write_text("loop ALIVE: PID 1")
+                self.assertEqual(post(server, "start"), (409, "The loop is already running."))
+                self.assertEqual(post(server, "pause"), (200, "pause requested"))
+                self.assertEqual(post(server, "stop")[0], 200)
+                self.assertEqual([line.split()[0] for line in calls()], ["--status", "--pause", "--stop-now"])
+
+                # Une boucle tuée laisse son verrou : le moteur le lève, puis on relance.
+                (root / ".lock").mkdir()
+                (root / "status").write_text("ORPHANED lock: PID 1 not found")
+                self.assertEqual(post(server, "start")[0], 200)
+                self.assertEqual([line.split()[0] for line in calls()], ["--status", "--stop", "MAX_COST="])
+                self.assertFalse((root / "logs/MAX_COST").exists())
+                shutil.rmtree(root / ".lock")
+                (root / "broken").touch()
+                self.assertEqual(post(server, "start"), (409, "❌ project.sh missing"))
+
+                (root / ".lock").mkdir()
+                (root / ".lock/info").write_text("mode=parallel\n")
+                self.assertEqual(post(server, "pause")[0], 404)
+            finally:
+                for process in processes:
+                    process.terminate()
+                    process.communicate(timeout=10)
 
     def test_foreign_host_and_escaping_link_are_refused(self):
         script = str(Path(__file__).with_name("monitor-server.py"))

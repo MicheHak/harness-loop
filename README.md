@@ -3,11 +3,11 @@
 **A portable bash harness that runs a coding agent (Claude Code or Codex) one task per turn — and does not trust it.** After every turn the loop re-runs the test suite itself, checks that nothing was deleted or rewritten to get there, has an independent agent review the diff, and commits. Anything else stops the campaign with an exit code that says why.
 
 [![CI](https://github.com/MicheHak/harness-loop/actions/workflows/harness.yml/badge.svg)](https://github.com/MicheHak/harness-loop/actions/workflows/harness.yml)
-![version](https://img.shields.io/badge/version-2.16.4-blue)
+![version](https://img.shields.io/badge/version-2.17.0-blue)
 ![bash](https://img.shields.io/badge/bash-3.2%2B-4EAA25)
 ![license](https://img.shields.io/badge/license-MIT-lightgrey)
 
-<p align="center"><img src="https://github.com/MicheHak/harness-loop/blob/main/docs/teaser.gif?raw=true" alt="Teaser: the monitor follows a 28-task campaign turn by turn, with the live agent stream and the cost curve under its cap; the loop re-runs the tests, a second agent reviews each commit; then the agent deletes a failing test to go green, and the loop stops the campaign with exit code 3." width="900"><br><sub>The real engine and monitor, driven by a scripted agent on a demo project; sped up.</sub></p>
+<p align="center"><img src="https://github.com/MicheHak/harness-loop/blob/main/docs/teaser.gif?raw=true" alt="Teaser: Start is pressed with a spending limit; a dial fills one segment per task while the loop re-runs the tests itself and a second agent reviews each commit; then the agent deletes a failing test to go green, and the loop stops the campaign with exit code 3." width="900"><br><sub>The real engine and monitor, driven by a scripted agent on a demo project; sped up.</sub></p>
 
 <p align="center"><img src="https://github.com/MicheHak/harness-loop/blob/main/docs/process-map.svg?raw=true" alt="Process map: the agent does one task; the loop verifies the frozen objective, the test suite, the test count and the task list, commits, has an independent agent review the commit, and either starts the next turn or stops with an exit code." width="900"></p>
 
@@ -144,9 +144,11 @@ The full table, with codes 8, 15 and 16, is in [`MANUAL.md`](MANUAL.md).
 
 ## The monitor
 
-`python3 harness/monitor-server.py` serves a local dashboard (127.0.0.1 only, no external resources): turns, cost and tokens, the test suite as the loop sees it, the review queue, and what the agent is doing right now.
+`python3 harness/monitor-server.py` serves a local dashboard (127.0.0.1 only, no external resources). A dial shows the share of tasks done, one segment per task; beside it, the current task and its step, the turn, the model, the cost and a short log. **Start**, **Pause** and **Stop** drive the loop from the page. The test suite as the loop sees it, the review queue, the budget and the live agent stream are under *Details*.
 
-<p align="center"><img src="https://github.com/MicheHak/harness-loop/blob/main/docs/monitor.png?raw=true" alt="The harness monitor at the end of the demo campaign: 3 of 3 tasks, suite green as verified by the loop, guardrails ok." width="900"></p>
+`--watch FOLDER` shows a campaign installed elsewhere, read-only and without the buttons.
+
+<p align="center"><img src="https://github.com/MicheHak/harness-loop/blob/main/docs/monitor.png?raw=true" alt="The harness monitor during a demo campaign: a dial at 33%, 4 of 12 tasks done, the current task under review, turn 5 of 20, $2.30 spent of $25, and a short log." width="900"></p>
 
 ## Logs, alerts and metrics
 
@@ -157,7 +159,7 @@ The full table, with codes 8, 15 and 16, is in [`MANUAL.md`](MANUAL.md).
 
 ## Tested without spending a token
 
-- **`selftest.sh`** runs the engine against `fake-agent.sh` in throwaway git repos: about 250 checks covering the nominal turn, every anti-cheat guardrail, rescue, locks and signals, API and quota incidents for both CLIs, the review, the parallel mode and the monitor. About 4 minutes on Linux; no network, no quota, no trace in any real repository.
+- **`selftest.sh`** runs the engine against `fake-agent.sh` in throwaway git repos: more than 350 checks covering the nominal turn, every anti-cheat guardrail, rescue, locks and signals, API and quota incidents for both CLIs, the review, the parallel mode and the monitor. About 4 minutes on Linux; no network, no quota, no trace in any real repository.
 - **`lint.sh`** enforces the engine's two absolute rules mechanically: *genericity* (the engine never names a host project or its tools) and *portability* (no bash 4 construct, no GNU-only flag without a fallback).
 - **CI** runs both on every push, and runs the bench a second time under a real **bash 3.2**, the version macOS ships.
 - **`evals/review/`** is the one part that does spend tokens, on demand: it measures the reviewer itself — how many seeded defects it catches and how often it flags correct work — on labelled cases, through the engine's real review path. Run it before changing the reviewer's prompt or `AUDIT_MODEL` ([`evals/review/README.md`](evals/review/README.md)); its plumbing is checked for free by the bench.

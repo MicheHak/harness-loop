@@ -4,6 +4,34 @@ All notable changes to the engine. Versions follow [semver](https://semver.org/)
 `VERSION` is bumped whenever the engine's behaviour changes, so a project that
 installed the harness months ago can tell which engine it runs.
 
+## 2.17.0 — a new monitor, with Start, Pause and Stop
+
+A project that upgrades must restart its monitor server: the one already running keeps
+serving the old commands.
+
+### Added
+- **A new screen.** A dial shows the share of tasks done, one segment per task, and the
+  segment being worked on moves. Beside it: the current task and its step (work, tests,
+  review, commit), the turn, the model, the cost against the cap and a short log. Everything
+  the old screen showed is still there, under *Details*.
+- **Start, Pause and Stop buttons.** They call `loop.sh` and nothing else: Start asks for a
+  spending limit and clears the lock of a killed loop, Pause is `--pause`, Stop is
+  `--stop-now` after a confirmation. The loop keeps running when the monitor closes. A request
+  must come from the page itself (`Origin` checked). No buttons during a parallel run.
+- **`monitor-server.py --watch FOLDER`** shows another installation with this copy's page,
+  read-only: it writes nothing there and offers no buttons.
+
+### Changed
+- The end of a session no longer covers the screen: the state, and the reason when it
+  stopped, are shown at the top.
+
+### Fixed
+- **On Windows, a file over 64 KB could hang for about twenty seconds**, and the page with it.
+- **On Windows, `--port N` on a busy port started a second server** that printed its URL while
+  the page stayed that of the first one. It is now refused.
+- **A "tests green" was shown for a sentence that also reported a failure.**
+- A stop asked for by the user is no longer shown as a failed turn.
+
 ## 2.16.4 — the monitor no longer shows a failed campaign in green
 
 ### Fixed

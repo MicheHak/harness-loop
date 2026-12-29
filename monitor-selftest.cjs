@@ -35,14 +35,15 @@ const body  = html.slice(start, html.indexOf(CLOSE, start));
 // déplacé la coupe en amont, et la moitié des fonctions pures disparaissait
 // (« parseTurns is not defined », loin de la vraie cause).
 const pure  = body.slice(0, body.lastIndexOf('/* ====', body.indexOf('\n   RENDU\n')));
-eval(pure + '\nglobalThis.T={parseTurns,parseTodo,parseBugs,parseLoopLog,loopSignals,sniffVerdict,readLive,totalSpent,ctxWindow,costTrack,costChartSvg,taskGrid,taskStats,gridLegend,auditsByTask,escHtml,currentActivityBase,providerInfo,parseRuntime,runtimeHealth,stderrNotice,parseProgress};');
+eval(pure + '\nglobalThis.T={parseTurns,parseTodo,parseBugs,parseLoopLog,loopSignals,sniffVerdict,readLive,totalSpent,ctxWindow,costTrack,costChartSvg,taskGrid,taskStats,gridLegend,auditsByTask,escHtml,currentActivityBase,providerInfo,parseRuntime,runtimeHealth,stderrNotice,parseProgress,greenEntry,actionsFor,taskTitle,modelName,stageOf,workingTask,turnStart,dialSpans,dialSvg,segmentAt,logText};');
 const T = globalThis.T;
 // node monitor-selftest.cjs --sees <loop.log> '<expression on S>': what the monitor
 // reads in a REAL log written by the bench. The fixtures below only prove the
 // regexes match sentences someone typed; this proves they match the engine's.
 if (process.argv[2] === '--sees') {
   const LL = T.parseLoopLog(fs.readFileSync(process.argv[3], 'utf8'));
-  const S = Object.assign({cap: LL.cap, planned: LL.planned, costCap: LL.costCap}, T.loopSignals(LL.rows));
+  const S = Object.assign({cap: LL.cap, planned: LL.planned, costCap: LL.costCap}, T.loopSignals(LL.rows),
+    {stages: [...new Set(LL.rows.map((_, i) => T.stageOf(LL.rows.slice(0, i + 1))))], turnAt: T.turnStart(LL.rows)});
   const seen = !!Function('S', 'return (' + process.argv[4] + ');')(S);
   if (!seen) console.log(JSON.stringify(S));
   process.exit(seen ? 0 : 1);
@@ -69,6 +70,9 @@ chk('stderr : vide sans alerte', E.stderrNotice('', null) === null, null);
 const dotted = T.parseTodo('## Lot A\n- [x] **[T16.1]** fini\n- [ ] **[T16.2]** suivant');
 chk('TODO : sous-tâches identifiées et avancement conservé', dotted.lots[0].tasks[0].id === 'T16.1' && dotted.lots[0].tasks[0].done && dotted.lots[0].tasks[1].id === 'T16.2', dotted);
 chk('journal : sous-tâche identifiée', E.parseProgress('- [T16.1] tests : verts').has('T16.1'), null);
+for (const [entry, green] of [['tests : 12/12 verts', true], ['2 tests rouges avant ; app 512/512, `make check` vert', true], ['tests: 9 passed, 0 failed', true], ['pytest: 9 passed', true],
+    ['bouton vert ajouté — tests : 2 rouges', false], ['bouton vert ajouté', false], ['tests: 2 failed, 9 passed', false], ['suite not green', false], ['', false]])
+  chk(`journal : « ${entry} » ${green ? 'est' : 'n\'est pas'} vert`, T.greenEntry(entry) === green, null);
 const commandStart = {type:'item.started', item:{id:'cmd1', type:'command_execution', command:'run-tests', status:'in_progress'}};
 const commandEnd = {type:'item.completed', item:{...commandStart.item, status:'completed', exit_code:1}};
 const liveStart = T.readLive([commandStart]);
@@ -92,6 +96,11 @@ chk('runtime : état terminal gagne sur le verrou', T.runtimeHealth({state:'fail
 chk('runtime : une limite atteinte est terminale', T.runtimeHealth({state:'limit'}, '999', true, 1000, 20).active === false, null);
 chk('runtime : une limite n\'est pas rendue comme un échec', /R\.state === 'limit'\)\{ cls='stall'/.test(html), null);
 chk('runtime : ancien moteur garde le repli verrou', T.runtimeHealth({}, '', true, 1000, 20).active === true, null);
+const offered = (health, locked, state, allDone) => T.actionsFor({active:false, interrupted:false, ...health}, locked, state, allDone).join();
+chk('boutons : seulement ce qui a un sens maintenant', offered({active:true}, true, 'running') === 'pause,stop'
+    && offered({active:true}, true, 'pausing') === 'stop' && offered({}, false, 'stopped') === 'start'
+    && offered({interrupted:true}, true, 'running') === 'start' && offered({}, false, 'completed', true) === ''
+    && offered({}, true, 'stopped') === '' && offered({}, null, '') === '', null);
 chk('header : badge et logos présents', /id="provider-pill"/.test(html)
     && /assets\/claude\.svg/.test(html) && /assets\/chatgpt\.svg/.test(html), null);
 
@@ -538,13 +547,86 @@ for (const provider of ['claude', 'codex']){
   const {S, render} = context.view;
   const saved = {locked:S.locked, runtimeRaw:S.runtimeRaw, heartbeatRaw:S.heartbeatRaw, loop:S.loop};
   S.loop = '';
-  for (const [title, locked, state] of [['FAILED', false, 'failed'], ['RUN INTERRUPTED', true, 'running']]){
+  for (const [title, locked, state] of [['Failed', false, 'failed'], ['Run interrupted', true, 'running']]){
     S.locked = locked; S.heartbeatRaw = '1';
     S.runtimeRaw = `state=${state}\nexit_code=3\nreason=tests have disappeared\n`;
     render();
-    const got = [nodes.get('veil-title').textContent, nodes.get('veil-card').className];
-    chk(`voile ${title} : jamais vert sans ligne ❌`, got[0] === title && / warn/.test(got[1]), got);
+    const got = [nodes.get('now-title').textContent, nodes.get('now-title').className, nodes.get('dot').className];
+    chk(`fin ${title} : jamais verte sans ligne ❌`, got[0] === title && got[1] === 'warn' && got[2] === 'dot bad', got);
+    const ring = nodes.get('dial-ring').innerHTML;
+    chk(`fin ${title} : le cadran ne bouge plus`, ring.length > 0 && !/sweep|echo/.test(ring), ring);
   }
+  Object.assign(S, saved);
+}
+// Ce que dit l'écran principal, état par état.
+{
+  const {S, render} = context.view;
+  const saved = {...S};
+  const text = id => nodes.get(id).textContent, ring = () => nodes.get('dial-ring').innerHTML;
+  const now = Math.floor(Date.now() / 1000), pad = n => String(n).padStart(2, '0');
+  // L'heure du moteur, sans fuseau, décalée de `hours` par rapport à ce navigateur.
+  const stamp = (sec, hours = 0) => { const d = new Date((sec + hours * 3600) * 1000);
+    return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; };
+  const start = (state, reason, lines, hours = 0) => {
+    S.runtimeRaw = `state=${state}\nsession=S9\nsession_started=${now - 900}\nreason=${reason}\n`;
+    S.loop = `═══ session S9 · P · ${stamp(now - 900, hours)} ═══\n` + lines.map(l => stamp(now - 300, hours) + '\t' + l).join('\n') + '\n';
+  };
+  const turn = '───────────── TURN 3 / 9 · 12:00:00 ─────────────';
+  const live = {type:'assistant', message:{content:[{type:'tool_use', id:'c1', name:'Bash', input:{command:'x'}}]}};
+  Object.assign(S, {scope:'session', ok:true, locked:true, heartbeatRaw:String(now), lastLineAt:Date.now(), live:[live], liveExitCode:null,
+    base:'turn-3-S9', turnStart:null, turnsRaw:'', todoArchive:'', status:'', todo:'## Lot A\n' + Array.from({length:200}, (_, i) => `- [${i < 199 ? 'x' : ' '}] **[T${i+1}]** tâche`).join('\n')});
+
+  start('running', '', [turn]); render();
+  chk('écran : jamais 100 % tant qu\'une tâche reste', text('k-pct') === '99', text('k-pct'));
+  chk('écran : le cadran bouge quand la boucle travaille', /sweep/.test(ring()), null);
+  for (const hours of [0, -6, 5.5]){
+    start('running', '', [turn], hours); render();
+    chk(`écran : durée du tour juste, moteur décalé de ${hours} h`, /^5m0\d$/.test(text('k-live')), text('k-live'));
+  }
+  start('waiting_quota', 'quota, waiting 1800s', [turn, 'ℹ turn 3: code 1, 9s — x', '⚠ quota exhausted (429) — long wait 1800s (1/12)']); render();
+  chk('écran : une attente de quota se dit et ne bouge pas', text('statelabel') === 'waiting' && text('now-note') === 'quota, waiting 1800s' && !/sweep/.test(ring()), text('now-note'));
+  start('running', '', [turn]); S.lastLineAt = Date.now() - 36e5; render();
+  chk('écran : un agent muet ne bouge pas', text('statelabel') === 'silent' && !/sweep/.test(ring()), text('statelabel'));
+  S.lastLineAt = Date.now(); S.liveExitCode = 143;
+  start('failed', 'x', [turn]); render();
+  const alarm = /Turn failed/.test(nodes.get('banners').innerHTML);
+  start('stopped', 'signal received', [turn]); S.locked = false; render();
+  chk('écran : un arrêt demandé n\'est pas une panne', alarm && !/Turn failed/.test(nodes.get('banners').innerHTML) && /^Stopped before/.test(text('now-note')), text('now-note'));
+  start('running', '', ['✔ preflight ok']); S.locked = true; render();
+  chk('écran : préparation d\'une session, ni panne ni tour', !/Turn failed/.test(nodes.get('banners').innerHTML) && /checks the setup/.test(text('now-note')), text('now-note'));
+  Object.assign(S, {controls:true, liveExitCode:null});
+  start('running', '', [turn]); render();
+  chk('écran : boutons d\'une boucle vivante', nodes.get('act-start').hidden && !nodes.get('act-pause').hidden && !nodes.get('act-stop').hidden, null);
+  S.controls = false; render();
+  chk('écran : aucun bouton en lecture seule', nodes.get('act-pause').hidden && nodes.get('act-stop').hidden, null);
+  S.ok = false; render();
+  chk('écran : serveur injoignable, plus rien ne bouge', text('statelabel') === 'offline' && !/sweep/.test(ring()) && nodes.get('stages').hidden, text('statelabel'));
+  S.ok = true; S.live = [live, {type:'result', is_error:false}]; S.turnStart = Date.now() - 4e7;
+  start('running', 'preflight', ['▶ harness engine v2']); render();
+  chk('écran : relance, ni tour ni durée de la session précédente', nodes.get('w-live').hidden && nodes.get('w-turn').hidden, [text('k-live'), text('k-turn')]);
+
+  S.locked = false; S.turnStart = null;
+  start('limit', 'turn limit reached', ['⚠ review DISABLED (AUDIT=0) — nobody checks', turn, '❌ turn limit reached']); render();
+  chk('écran : une limite atteinte n\'est pas un échec', text('now-title') === 'Limit reached' && nodes.get('now-title').className === '' && /^<div class="banner warn">Session limit/.test(nodes.get('banners').innerHTML), nodes.get('banners').innerHTML);
+  start('stopped', 'pause requested', [turn, '❌ suite RED after this turn (1/2)', '✔ suite green']); render();
+  chk('écran : une pause ne ressort pas un vieil échec', nodes.get('now-title').className === '' && !/suite RED/.test(nodes.get('banners').innerHTML), nodes.get('banners').innerHTML);
+  start('failed', 'tests gone', ['⚠⚠ DISALLOWED empty: the agent runs WITHOUT any tool refusal', turn, '❌ tests gone']); render();
+  const failed = nodes.get('banners').innerHTML;
+  chk('écran : le motif d\'arrêt en première alerte, une seule fois', /^<div class="banner err">Terminal engine failure/.test(failed) && !/Loop stopped/.test(failed), failed);
+
+  // 3 tâches faites en 6 tours : il en reste 1, donc 2 tours, même si la session n'en a joué qu'un.
+  S.todo = '- [x] **[T1]** a\n- [x] **[T2]** b\n- [x] **[T3]** c\n- [ ] **[T4]** d';
+  start('running', '', [turn]);
+  S.turnsRaw = [5,4,3,2,1].map(d => `${stamp(now - d * 86400)}\tT1\tattempt1\t9s\trc=0\tcost_usd=1`).concat(`${stamp(now - 60)}\tT1\tattempt1\t9s\trc=0\tcost_usd=1`).join('\n');
+  render();
+  chk('prévision : rythme de toute la campagne', /^1\/3 turns/.test(text('rib-note')), text('rib-note'));
+
+  let writes = 0;
+  const feed = nodes.get('feed'), kept = feed.innerHTML;
+  Object.defineProperty(feed, 'innerHTML', {configurable:true, get:() => kept, set(){ writes++; }});
+  render();
+  chk('écran : un contenu inchangé n\'est pas réécrit', writes === 0, writes);
+  Object.defineProperty(feed, 'innerHTML', {configurable:true, writable:true, value:kept});
   Object.assign(S, saved);
 }
 chk('KPI : deux rangées repliées ne se touchent pas', /\.kpis\{[^}]*;gap:[1-9]\d*px 0[;}]/.test(html), html.match(/\.kpis\{[^}]*\}/));
@@ -560,6 +642,62 @@ chk('KPI : deux rangées repliées ne se touchent pas', /\.kpis\{[^}]*;gap:[1-9]
   const html = [...nodes.values()].map(n => n.innerHTML || '').join('\n');
   chk('données hostiles : aucune balise injectée depuis turns.tsv', !/<img/i.test(html), html.match(/.{0,40}<img.{0,40}/i));
   S.turnsRaw = '';
+}
+
+// ── Le cadran ──────────────────────────────────────────────────────────────
+{
+  const row = msg => T.parseLoopLog('2026-09-09 12:00:00\t' + msg).rows[0];
+  const rowsOf = (...msgs) => msgs.map(row);
+  chk('titre : coupé à la première ponctuation', T.taskTitle('Trier la grande `liste` (rapide) : par date. Suite') === 'Trier la grande liste', T.taskTitle('Trier la grande `liste` (rapide) : par date. Suite'));
+  chk('titre : un simple préfixe ne suffit pas', T.taskTitle('Panier : ajout, retrait et total. Une tâche') === 'Panier : ajout, retrait et total', T.taskTitle('Panier : ajout, retrait et total. Une tâche'));
+  chk('titre : une adresse n\'est pas une ponctuation', T.taskTitle('Ouvrir /page/:id dans le menu') === 'Ouvrir /page/:id dans le menu', null);
+  chk('titre : ni étiquette du moteur ni coupe sur « cf. »', T.taskTitle('[model:haiku] Créer le service cf. la spec, puis') === 'Créer le service cf. la spec, puis', T.taskTitle('[model:haiku] Créer le service cf. la spec, puis'));
+  chk('titre : borné', T.taskTitle('mot '.repeat(100)).length <= 91, null);
+  chk('modèle : nom lisible', T.modelName('claude-opus-5-6[1m]') === 'Claude Opus 5.6' && T.modelName('claude-opus-4-20250514') === 'Claude Opus 4' && T.modelName('gpt-x') === 'gpt-x', T.modelName('claude-opus-5-6[1m]'));
+
+  // Les phrases viennent d'un vrai loop.log : si le moteur les change, l'étape se fige.
+  const log = ['───────────── TURN 4 / 9 · 12:00:00 ─────────────', 'ℹ turn 4: code 0, 60s — subtype=success', '… verifying the test suite (TEST_CMD)',
+    '✔ suite green (verified by the loop, not by the agent) — 90 s', '… reviewing the turn (claude · model: x)', '⚠ REVIEW of T1: 1 fix(es) — review 1/3', '✔ commit: a1b2c3d Add the form'];
+  const stages = log.map((_, i) => T.stageOf(rowsOf(...log.slice(0, i + 1))));
+  chk('étape : suit la boucle', stages.join() === '0,1,1,1,2,2,3', stages);
+
+  const tasks = [{id:'A1', done:true}, {id:'A2', done:true}, {id:'A3', done:false}];
+  const turn = '───── TURN 5 / 9 · 12:00:00 ─────';
+  const id = (rows, turns, stage) => (T.workingTask(tasks, rows, turns, stage) || {}).id || '';
+  chk('en travaux : première case vide', id(rowsOf('ℹ status: 2/3 task(s) ticked, 9 test(s)', turn), [], 0) === 'A3', null);
+  chk('en travaux : un tour de retouches garde la tâche examinée', id(rowsOf('ℹ status: 2/3 task(s) ticked, 9 test(s)', 'ℹ FIX turn: 1 fix(es) from the review of A2 (review 1/3, fixes 1)', turn), [], 0) === 'A2', null);
+  chk('en travaux : tâche cochée pendant le tour', id(rowsOf('ℹ status: 1/3 task(s) ticked, 9 test(s)', turn), [], 0) === 'A2', null);
+  chk('en travaux : pendant les tests, la tâche du tour', id(rowsOf(turn), [{task:'A2'}], 1) === 'A2', null);
+
+  for (const sizes of [[1], [4], [4, 5, 3], [20, 30, 46], Array(40).fill(5)]){
+    const spans = T.dialSpans(sizes), n = sizes.reduce((a, b) => a + b, 0);
+    chk(`cadran : ${n} tâche(s), segments ordonnés sans chevauchement`, spans.length === n
+      && spans.every(([a, b], i) => b > a && (!i || a >= spans[i-1][1])) && spans[n-1][1] <= 360, spans.slice(-2));
+  }
+  chk('en travaux : un tour relancé garde sa tâche', id(rowsOf('ℹ FIX turn: 1 fix(es) from the review of A2 (review 1/3, fixes 1)', turn, '⚠ transient API error — this turn does NOT count; retrying in 60s', '───── TURN 5 / 9 · attempt 2 · 12:09:00 ─────'), [], 0) === 'A2', null);
+  chk('en travaux : premier tour, tâche cochée avant la fin', id(rowsOf('▶ harness P — /p — 3 task(s), 1 ticked, 9 test(s) — branch "main"', turn), [], 0) === 'A2', null);
+  chk('en travaux : examen dû rejoué au démarrage', id(rowsOf('▶ harness P — /p — 3 task(s), 2 ticked, 9 test(s) — branch "main"', '▶ review OWED: A1 was committed without a review (previous session stopped)'), [], 2) === 'A1', null);
+  const bare = [{id:'', text:'un', done:true}, {id:'', text:'deux', done:false}];
+  chk('en travaux : retouches sans numéro de tâche', T.workingTask(bare, rowsOf('ℹ FIX turn: 1 fix(es) from the review (review 1/3, fixes 1)', turn), [], 0) === bare[0], null);
+  chk('étape : une attente de quota n\'est pas des tests', T.stageOf(rowsOf(log[0], 'ℹ turn 4: code 1, 9s — subtype=error', '⚠ quota exhausted (429 / window limit) — long wait 1800s (1/12) rather than giving up')) === 0, null);
+  const crowd = T.dialSpans([400]);
+  chk('cadran : à 400 tâches, chaque centre désigne son segment', crowd.every(([a, b], i) => {
+    const rad = ((a + b) / 2 - 90) * Math.PI / 180;
+    return T.segmentAt(crowd, .44 * Math.cos(rad), .44 * Math.sin(rad)) === i;
+  }), null);
+  const gridTasks = tasks.map(t => ({...t, text:'x'}));
+  const grid = T.taskGrid([{name:'L', tasks: gridTasks}], null, null, gridTasks[1]);
+  chk('grille : même tâche en travaux que le cadran, une seule', (grid.match(/class="cell now"/g) || []).length === 1 && /cell now" data-id="A2"/.test(grid), grid);
+  const four = T.dialSpans([4]), states = ['done', 'now', 'todo', 'todo'];
+  chk('cadran : anime la tâche en travaux si la boucle vit', /sweep/.test(T.dialSvg(four, states, 'live')) && !/sweep|echo/.test(T.dialSvg(four, states, '')), null);
+  chk('cadran : numéros avec peu de tâches seulement', /class="num now"/.test(T.dialSvg(four, states, '')) && !/<text/.test(T.dialSvg(T.dialSpans([96]), [], '')), null);
+  chk('cadran : aucun segment, aucun tracé invalide', !/NaN|undefined/.test(T.dialSvg(T.dialSpans([]), [], 'live')), null);
+  chk('cadran : survol', T.segmentAt(four, .3, -.3) === 0 && T.segmentAt(four, -.3, -.3) === 3 && T.segmentAt(four, 0, 0) === -1, null);
+
+  const said = msg => T.logText(row(msg).msg);
+  chk('journal : attentes et fichiers', said('⚠ quota exhausted (429 / window limit) — long wait 1800s (1/12) rather than giving up') === 'Quota reached, waiting 30 min' && said('⚠ REVIEW of the task: 2 fix(es) — review 1/3') === 'Review of the task asks for 2 fixes' && said(' M src/a.js') === '' && said('ℹ DECLARED drop') === 'DECLARED drop', said('⚠ quota exhausted (429 / window limit) — long wait 1800s (1/12) rather than giving up'));
+  chk('journal : phrases claires', said(log[0]) === 'Turn 4 starts' && said(log[5]) === 'Review of T1 asks for 1 fix' && said(log[6]) === 'Committed: Add the form', said(log[5]));
+  chk('journal : bruit tu, phrase inconnue gardée', said('⚠ prepared context: 1 bytes > 2') === '' && said('⚠ egress refused this turn — host(s) outside ALLOWED_HOSTS: a.com:443 (x)') === 'Network blocked: a.com' && said('  ↳ also this turn: b2c3d4e Tidy up') === 'Committed: Tidy up' && said('❌ tests have disappeared') === 'tests have disappeared', null);
 }
 
 async function networkChecks(){
