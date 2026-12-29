@@ -397,7 +397,7 @@ QUOTA_RETRY_MAX="${QUOTA_RETRY_MAX:-12}"
 
 # Les listes de project.sh sont des chaînes (surchargeables par l'environnement)
 # converties ici en tableaux — un chemin à espaces reste donc à éviter.
-# shellcheck disable=SC2206 — découpage sur les espaces voulu
+# shellcheck disable=SC2206 # découpage sur les espaces voulu
 PROTECTED=(${PROTECTED_FILES})
 # shellcheck disable=SC2206
 BOM_FILES=(${BOM_REQUIRED_FILES})
@@ -850,7 +850,7 @@ stop_agent_tree() {
         # d'abord, sa descendance dans le même instant — personne n'a le temps
         # de se réveiller pour lancer la commande suivante.
         kill -"$signal" "$child" 2>/dev/null || true
-        # shellcheck disable=SC2046 — découpage voulu : une liste de PID
+        # shellcheck disable=SC2046 # découpage voulu : une liste de PID
         [ -z "$tree" ] || kill -KILL $(printf '%s\n' "$tree" | awk '{print $1}') 2>/dev/null || true
         # 128 = « processus introuvable » : la racine est déjà tombée sous le
         # signal ci-dessus, ce n'est pas un refus. Un vrai refus (1, accès
@@ -1099,7 +1099,7 @@ esac
 build_deny() {   # $1 = outils séparés par des espaces, $2 = motifs séparés par « | »
   local p oldifs
   DENY_OUT=()
-  # shellcheck disable=SC2206 — la denylist doit être éclatée en mots
+  # shellcheck disable=SC2206 # la denylist doit être éclatée en mots
   [ -n "$1" ] && DENY_OUT=(--disallowedTools $1)
   if [ -n "$2" ]; then
     [ "${#DENY_OUT[@]}" -eq 0 ] && DENY_OUT=(--disallowedTools)
@@ -1284,7 +1284,7 @@ say_engine_drift() {   # $1 = liste des fichiers, $2 = contexte
   say "       bash <source>/init.sh --export \"\$PWD/$H\""
 }
 
-# shellcheck disable=SC2016 — le script est écrit pour le shell de vérification
+# shellcheck disable=SC2016 # le script est écrit pour le shell de vérification
 verify_script() {   # $1 = TEST_CMD → le script que ce shell exécute
   # Bash déroule son trap EXIT même quand il meurt de SIGHUP/INT/TERM, et `$?`
   # y vaut le code de la commande PRÉCÉDENTE : un shell tué attestait « 0 »
@@ -1831,7 +1831,7 @@ lock_alive() {
   kill -0 "$p" 2>/dev/null && return 0
   w="$(lock_info winpid)"
   if [ -n "$w" ] && command -v tasklist >/dev/null 2>&1; then
-    tasklist //FI "PID eq $w" //NH 2>/dev/null | grep >/dev/null -e "[[:space:]]$w[[:space:]]" && return 2
+    tasklist //FI "PID eq $w" //NH 2>/dev/null | grep >/dev/null -e "[[:space:]]${w}[[:space:]]" && return 2
   fi
   return 1
 }
@@ -2951,7 +2951,7 @@ egress_start() {
   [ -n "$ALLOWED_HOSTS" ] || return 0
   local i=0 port v
   rm -f "$H/logs/egress.port"
-  # shellcheck disable=SC2086 — une liste d'hôtes
+  # shellcheck disable=SC2086 # une liste d'hôtes
   "$PYTHON" "$H/egress-proxy.py" --port-file "$H/logs/egress.port" --log "$H/logs/egress.log" \
     --watch "$H/.lock" $ALLOWED_HOSTS </dev/null >/dev/null 2>>"$H/logs/egress.err" &
   EGRESS_PID=$!
@@ -3443,7 +3443,7 @@ case "${1:-}" in
         pid=*) p="${line#pid=}"; case "$p" in ''|*[!0-9]*) ;; *) kill -0 "$p" 2>/dev/null && alive="$alive $p" ;; esac ;;
         winpid=*) w="${line#winpid=}"
           case "$w" in ''|*[!0-9]*) ;; *)
-            command -v tasklist >/dev/null 2>&1 && tasklist //FI "PID eq $w" //NH 2>/dev/null | grep >/dev/null -e "[[:space:]]$w[[:space:]]" && alive="$alive win:$w" ;;
+            command -v tasklist >/dev/null 2>&1 && tasklist //FI "PID eq $w" //NH 2>/dev/null | grep >/dev/null -e "[[:space:]]${w}[[:space:]]" && alive="$alive win:$w" ;;
           esac ;;
       esac
     done < "$H/logs/stop-unconfirmed"

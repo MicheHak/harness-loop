@@ -1,0 +1,11 @@
+# Une seule PR par semaine pour toutes les actions. Elle ne touche pas la copie livrée dans
+# le kit : recopier le workflow dans `ci/github-actions.yml` avant de fusionner.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
