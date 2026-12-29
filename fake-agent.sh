@@ -120,16 +120,17 @@ done >> "$(dirname "$STATE")/$ARGV"
 [ -n "$STDIN_PROMPT" ] && printf '<PROMPT_STDIN>\n' >> "$(dirname "$STATE")/$ARGV"
 n=$(cat "$STATE" 2>/dev/null || echo 0)
 n=$((n + 1)); echo "$n" > "$STATE"
-# Ce que l'environnement de l'appel PORTE — la présence, jamais une valeur. Et
+# Ce que l'environnement de l'appel PORTE — la présence, jamais une valeur (sauf le
+# poste, HARNESS_SLOT, qui n'est pas un secret). Et
 # ce qu'un agent trouverait chez la boucle elle-même (/proc/<pid>/environ).
 loopenv=na
 lpid="$(sed -n 's/^pid=//p' harness/.lock/info 2>/dev/null | head -1 | tr -d '\r')"
 if [ -n "$lpid" ] && [ -r "/proc/$lpid/environ" ]; then
   if tr '\0' '\n' < "/proc/$lpid/environ" | grep -q '^ANTHROPIC_API_KEY=.'; then loopenv=key; else loopenv=clean; fi
 fi
-printf '%s n=%s ANTHROPIC_API_KEY=%s HARNESS_ANTHROPIC_API_KEY=%s HTTPS_PROXY=%s loopenv=%s ACCEPTANCE_CMD=%s\n' \
+printf '%s n=%s ANTHROPIC_API_KEY=%s HARNESS_ANTHROPIC_API_KEY=%s HTTPS_PROXY=%s loopenv=%s ACCEPTANCE_CMD=%s HARNESS_SLOT=%s\n' \
   "$([ "$is_audit" -eq 1 ] && echo audit || echo turn)" "$n" "${ANTHROPIC_API_KEY:+set}" \
-  "${HARNESS_ANTHROPIC_API_KEY:+set}" "${HTTPS_PROXY:+set}" "$loopenv" "${ACCEPTANCE_CMD:+set}" >> "$(dirname "$STATE")/.fake-env"
+  "${HARNESS_ANTHROPIC_API_KEY:+set}" "${HTTPS_PROXY:+set}" "$loopenv" "${ACCEPTANCE_CMD:+set}" "${HARNESS_SLOT:-}" >> "$(dirname "$STATE")/.fake-env"
 
 # shellcheck disable=SC2206
 list=($SCENARIOS)

@@ -994,6 +994,29 @@ ouvrier 2 : worktree ../projet-par-t4, branche par/t4, loop.sh NORMAL ─┤─�
   dans `logs/parallel/tasks/`) fait tout reprendre au prochain lancement — un
   ouvrier arrêté REPART DANS SON WORKTREE, sans toucher au budget de rejeu.
   `--status` montre le chantier, `--clean` le nettoie quand plus rien ne vit.
+- **Le poste** (`HARNESS_SLOT`) : un worktree isole le code, pas les ports, les
+  bases, les conteneurs ni les caches. Chaque ouvrier reçoit donc le plus petit
+  numéro libre, de 1 à N ; la boucle seule et la suite de fusion du chef sont au
+  poste 0. La variable est posée avant la lecture de `project.sh` et exportée : la
+  suite, l'agent et le relecteur la voient. Le moteur n'en fait rien d'autre, c'est
+  au projet d'en tirer ses ports et ses noms :
+
+  ```bash
+  export PORT=$((5000 + HARNESS_SLOT))
+  export TEST_DB="app_test_$HARNESS_SLOT"
+  ```
+
+  Affectation directe, pas `${PORT:-…}` : l'ouvrier hérite de l'environnement du
+  chef et garderait la valeur du poste 0. Le poste est rendu quand la tâche est
+  intégrée, refaite, bloquée ou en échec, et la suivante le reprend AVEC ce que la
+  précédente y a laissé : la suite doit repartir d'une base propre. Un worktree
+  interrompu (`--stop`, pause, coupure) garde le sien à la relance, même avec un N
+  plus petit ; tant qu'il en reste, un nouvel ouvrier peut donc recevoir un numéro
+  au-delà de N. Une tâche en échec définitif garde son worktree mais PAS son
+  poste : une campagne suivante peut réécrire sa base, et une commande lancée à la
+  main dans ce worktree tourne au poste 0, sauf à la préfixer par `HARNESS_SLOT=n`
+  (le numéro reste dans `logs/parallel/tasks/<tâche>` jusqu'au `--clean`).
+  `--status` montre le poste de chaque ouvrier.
 - **Plafonds de campagne** : `MAX_COST`, `MAX_TOKENS` et `MAX_WALL_MINUTES`
   valent pour TOUTE la campagne, ouvriers réunis. Le chef ne lance plus aucun
   ouvrier une fois l'un d'eux atteint (codes 10, 13, 14, le travail intégré
@@ -1025,7 +1048,8 @@ Ce que ça coûte, dit franchement : le quota est multiplié par N ; la
 vérification d'intégration reste séquentielle (si la suite dure 10 minutes, le
 gain plafonne — Amdahl) ; et la suite du projet doit supporter N exécutions
 SIMULTANÉES (une par worktree) — un port fixe, une base partagée ou un
-`STOP_APP` qui tue au nom du processus l'interdisent. Réglages :
+`STOP_APP` qui tue au nom du processus l'interdisent : les tirer de
+`HARNESS_SLOT` (« Le poste », plus haut). Réglages :
 `PARALLEL_MAX` (plafond machine), `WORKER_MAX_TURNS`, `PAR_REPLAY_MAX`,
 `PAR_POLL` — dans `project.sh` ou l'environnement.
 

@@ -149,6 +149,14 @@ control_gate() {
 }
 case "${1:-}" in --check|--status|--stop|--stop-now|--pause|--confirm-stopped) ;; *) control_gate ;; esac
 
+# Le poste : 0 pour la boucle seule, 1 à N chez les ouvriers de parallel.sh, qui le
+# donne par l'environnement. Posé AVANT project.sh, qui en tire ses ports et ses noms ;
+# décimal sans zéro de tête, sinon son arithmétique casserait (`08`) ou mentirait (`010`).
+case "${HARNESS_SLOT:-0}" in
+  *[!0-9]*|????*) echo "⚠ HARNESS_SLOT=\"$HARNESS_SLOT\" is not an integer from 0 to 999: 0 used" >&2; HARNESS_SLOT=0 ;;
+esac
+export HARNESS_SLOT=$((10#${HARNESS_SLOT:-0}))
+
 # ── LE PROJET ── tout ce qui n'est pas générique vit dans project.sh : commandes
 # de test, fichiers gelés, application à arrêter, denylist. Ce fichier-ci ne
 # nomme aucun projet — c'est ce qui rend le harness copiable tel quel.
@@ -555,6 +563,10 @@ provider_args() { # fournisseur rôle ; résultat dans PROVIDER_ARGS
       done
       [ "$own" -eq 1 ] || PROVIDER_ARGS+=( -c 'shell_environment_policy.set={GIT_CONFIG_COUNT="1",GIT_CONFIG_KEY_0="safe.directory",GIT_CONFIG_VALUE_0="*"}' )
     fi
+    # Une politique d'environnement (projet, opérateur) peut filtrer HARNESS_SLOT : on
+    # l'ajoute à `set` par sa clé, sans remplacer la table. Chez un ouvrier seulement :
+    # la boucle seule garde sa ligne de commande.
+    [ "${HARNESS_SLOT:-0}" = 0 ] || PROVIDER_ARGS+=( -c "shell_environment_policy.set.HARNESS_SLOT=\"$HARNESS_SLOT\"" )
     if codex_isolated; then
       PROVIDER_ARGS+=( ${CODEX_ISOLATION_ARGS[@]+"${CODEX_ISOLATION_ARGS[@]}"} )
     fi

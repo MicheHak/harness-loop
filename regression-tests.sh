@@ -1337,6 +1337,8 @@ if [ "$FILTER" = "" ] || case "parallele" in *"$FILTER"*) true ;; *) false ;; es
   [ "$(grep -c '^line of ' "$d/src/partage.txt" 2>/dev/null)" -eq 2 ] || x="$x contributions-perdues"
   [ "$(tr -d '[:space:]' < "$d/harness/status.txt")" = COMPLETE ] || x="$x status"
   [ "$(wt_count "$d")" -eq 1 ] || x="$x worktrees-restants"
+  # Rejouée seule en piste : elle prend le poste 1, pas celui de son premier essai.
+  grep -qx 'slot=1' "$(grep -lx 'replays=1' "$d"/harness/logs/parallel/tasks/* | head -1)" || x="$x poste-du-rejeu"
   [ -z "$x" ] && ok "par-replay (conflit → tâche refaite sur base à jour, les deux contributions présentes)" \
               || { ko "par-replay :$x"; tail -12 "$d.par.out"; }
 
@@ -1348,6 +1350,7 @@ if [ "$FILTER" = "" ] || case "parallele" in *"$FILTER"*) true ;; *) false ;; es
   [ "$got" -eq 20 ] || x="$x code=$got"
   grep -q 'status=failed' "$d"/harness/logs/parallel/tasks/* 2>/dev/null || x="$x aucun-failed"
   [ "$(wt_count "$d")" -eq 2 ] || x="$x chantier-non-conservé"
+  ( cd "$d" && bash ./harness/parallel.sh --status ) | grep 'failed' | grep -q 'slot' && x="$x poste-non-rendu"
   if [ -z "$x" ]; then
     ( cd "$d" && bash ./harness/parallel.sh --clean > "$d.clean.out" 2>&1 ); rc2=$?
     { [ "$rc2" -eq 0 ] && [ "$(wt_count "$d")" -eq 1 ]; } || x="$x clean-rc=$rc2"
@@ -1388,6 +1391,96 @@ if [ "$FILTER" = "" ] || case "parallele" in *"$FILTER"*) true ;; *) false ;; es
   [ "$(wt_count "$d")" -eq 1 ] || x="$x worktrees-restants"
   [ -z "$x" ] && ok "par-stop-reprise (130 après T1, 130 après T2, certification au 3e lancement)" \
               || { ko "par-stop-reprise :$x"; tail -12 "$d.par.out"; }
+
+  # ── Le poste : 1 et 2 pour deux ouvriers, le premier rendu repris par la suivante ──
+  # Le chef hérite d'un poste étranger (7) : ni lui ni sa suite ne doivent le garder.
+  # La suite de T2 attend celle de T3 : T3 part donc pendant que T2 vole encore.
+  d="$(setup par-postes)"; x=""
+  printf 'export PORT=$((5000 + HARNESS_SLOT))\n' >> "$d/harness/project.sh"
+  par_todo "$d" '- [ ] **[T1]** [P] première' '- [ ] **[T2]** [P] deuxième' '- [ ] **[T3]** [P] troisième'
+  ( cd "$d" && git commit -qam 'banc : port tiré du poste' ) >/dev/null 2>&1
+  ENV="HARNESS_SLOT=7 AUDIT=1" \
+  PAR_TEST_CMD='w="$(basename "$PWD")"; echo "$w $HARNESS_SLOT $PORT" >> ../par-postes.suite
+    case "$w" in
+      *-par-t3) touch ../par-postes.t3 ;;
+      *-par-t2) i=0; until [ -e ../par-postes.t3 ] || [ "$i" -ge 240 ]; do sleep 1; i=$((i+1)); done ;;
+      par-postes) [ -e ../par-postes.status ] || bash harness/parallel.sh --status > ../par-postes.status ;;
+    esac
+    bash run-tests.sh' \
+    run_par "$d" 2 'commit-task complete'; got=$?
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  [ "$(sort -u "$d.suite" | tr '\n' ';')" = 'par-postes 0 5000;par-postes-par-t1 1 5001;par-postes-par-t2 2 5002;par-postes-par-t3 1 5001;' ] \
+    || x="$x suite=$(sort -u "$d.suite" | tr '\n' ';')"
+  for t in T1:1 T2:2 T3:1; do
+    for role in turn audit; do   # l'agent et le relecteur, dans l'environnement de leur appel
+      grep "^$role " "$d/harness/logs/parallel/logs/${t%:*}-r0/.fake-env" 2>/dev/null | grep -q " HARNESS_SLOT=${t#*:}\$" \
+        || x="$x $role-$t"
+    done
+    grep -qx "slot=${t#*:}" "$d/harness/logs/parallel/tasks/${t%:*}" || x="$x etat-$t"
+  done
+  grep -q '^  \[T1\] running · slot 1$' "$d.status" && grep -q '^  \[T2\] running · slot 2$' "$d.status" || x="$x status"
+  ( cd "$d" && bash ./harness/parallel.sh --status ) | grep -q 'slot' && x="$x poste-non-rendu"
+  [ -z "$x" ] && ok "par-postes (1 et 2, repris après intégration ; suite, agent, relecteur ; chef au poste 0)" \
+              || { ko "par-postes :$x"; cat "$d.status"; tail -8 "$d.par.out"; }
+
+  # ── --stop puis relance : chaque ouvrier garde son poste, même au-delà du nouveau N ──
+  # Entre les deux, l'état de T1 perd son poste (écrit par une version antérieure) et T2
+  # prend le 1 : T1 doit recevoir le 2, sans doublon, et T3 garder le 3 avec N=2.
+  d="$(setup par-postes-reprise)"; x=""
+  cat > "$d/harness/slow.sh" <<'EOS'
+#!/usr/bin/env bash
+if [ "${1:-}" = -p ]; then
+  base=../par-postes-reprise
+  echo "$(basename "$PWD") $HARNESS_SLOT" >> "$base.agent"
+  if [ ! -e "$base.resumed" ]; then
+    touch "$base.up$HARNESS_SLOT"; i=0
+    until [ -e "$base.up1" ] && [ -e "$base.up2" ] && [ -e "$base.up3" ] || [ "$i" -ge 240 ]; do sleep 1; i=$((i+1)); done
+    touch "$base/harness/logs/parallel/stop"
+    until [ -e harness/.lock/stop ] || [ "$i" -ge 240 ]; do sleep 1; i=$((i+1)); done
+  fi
+fi
+exec ./harness/fake-agent.sh "$@"
+EOS
+  chmod +x "$d/harness/slow.sh"
+  ( cd "$d" && git add -A && git commit -qm 'banc : agent lent' ) >/dev/null 2>&1
+  par_todo "$d" '- [ ] **[T1]** [P] première' '- [ ] **[T2]** [P] deuxième' '- [ ] **[T3]** [P] troisième'
+  ENV="AGENT_BIN=./harness/slow.sh" run_par "$d" 3 'nothing commit-task complete'; got1=$?
+  [ "$got1" -eq 130 ] || x="$x arret=$got1"
+  ( cd "$d" && bash ./harness/parallel.sh --status > "$d.status" )
+  for i in 1 2 3; do grep -q "^  \[T$i\] stopped · slot $i\$" "$d.status" || x="$x poste-T$i-a-l-arret"; done
+  sed -i.bak '/^slot=/d' "$d/harness/logs/parallel/tasks/T1"; sed -i.bak 's/^slot=.*/slot=1/' "$d/harness/logs/parallel/tasks/T2"
+  rm -f "$d"/harness/logs/parallel/tasks/*.bak; touch "$d.resumed"; : > "$d.agent"
+  ENV="AGENT_BIN=./harness/slow.sh" run_par "$d" 2 'nothing commit-task complete'; got2=$?
+  [ "$got2" -eq 0 ] || x="$x reprise=$got2"
+  for t in t1:2 t2:1 t3:3; do
+    [ "$(grep -- "-par-${t%:*} " "$d.agent" | sort -u)" = "par-postes-reprise-par-${t%:*} ${t#*:}" ] || x="$x repris-$t"
+  done
+  [ -z "$x" ] && ok "par-postes-reprise (poste gardé après --stop, état ancien sans doublon, N réduit)" \
+              || { ko "par-postes-reprise :$x"; cat "$d.status" "$d.agent"; tail -12 "$d.par.out"; }
+
+  # ── La boucle seule : poste 0, et une valeur illisible ne casse pas l'arithmétique du projet ──
+  d="$(setup poste-boucle)"; x=""
+  printf 'echo "$((5000 + HARNESS_SLOT))" > "../poste-boucle.port"\n' >> "$d/harness/project.sh"
+  for v in :5000 2:5002 08:5008 a.b:5000 -1:5000 99999999999999999999:5000; do
+    rm -f "$d.port"
+    ( cd "$d" && { [ -z "${v%:*}" ] || export HARNESS_SLOT="${v%:*}"; }; bash ./harness/loop.sh --status > "$d.out" 2>&1 )
+    [ "$(cat "$d.port" 2>/dev/null)" = "${v#*:}" ] || x="$x ${v%:*}→$(cat "$d.port" 2>/dev/null)"
+  done
+  grep -q 'HARNESS_SLOT="99999999999999999999" is not an integer' "$d.out" || x="$x valeur-ecartee-sans-le-dire"
+  [ -z "$x" ] && ok "poste-boucle (0 par défaut, valeur illisible ramenée à 0)" || { ko "poste-boucle :$x"; tail -4 "$d.out"; }
+
+  # ── Codex peut filtrer l'environnement de ses commandes : le poste y est posé par -c,
+  # à côté d'une politique du projet et sans la remplacer ──
+  d="$(setup poste-codex)"; x=""
+  printf 'CODEX_EXTRA_ARGS=(-c %s)\n' "'shell_environment_policy.inherit=\"core\"'" >> "$d/harness/project.sh"
+  ( cd "$d" && git add harness/project.sh && git commit -qm 'banc : environnement filtré' ) >/dev/null 2>&1
+  ENV="AGENT_PROVIDER=codex FAKE_STREAM_PROVIDER=codex AUDIT=1 HARNESS_SLOT=3" MT=1 run_loop "$d" parent-ready; got=$?
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  for f in .fake-argv .fake-argv-audit; do
+    grep -qxF 'shell_environment_policy.set.HARNESS_SLOT="3"' "$d/harness/logs/$f" || x="$x $f"
+  done
+  grep -qxF 'shell_environment_policy.inherit="core"' "$d/harness/logs/.fake-argv" || x="$x politique-du-projet-perdue"
+  [ -z "$x" ] && ok "poste-codex (agent et relecteur, environnement filtré compris)" || { ko "poste-codex :$x"; tail -4 "$d.out"; }
 
   # ── Refus : une case sans identifiant, ou un arbre sale ──
   d="$(setup par-refus)"

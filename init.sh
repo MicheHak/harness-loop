@@ -819,7 +819,8 @@ AUDIT_MAX_ROUNDS="\${AUDIT_MAX_ROUNDS:-3}"
 # protection de la machine (N suites de tests simultanées) et du quota
 # (N agents à la fois). ⚠ La suite doit supporter plusieurs exécutions
 # SIMULTANÉES (une par worktree, plus l'intégration) : un port fixe, une base
-# partagée ou un STOP_APP qui tue large l'interdisent — à régler ici.
+# partagée ou un STOP_APP qui tue large l'interdisent — à régler ici, avec
+# HARNESS_SLOT (1 à N chez les ouvriers, 0 sinon) : export PORT=\$((5000 + HARNESS_SLOT))
 PARALLEL_MAX="\${PARALLEL_MAX:-4}"
 # Tours au plus par ouvrier : large pour UNE tâche et son examen.
 WORKER_MAX_TURNS="\${WORKER_MAX_TURNS:-12}"
