@@ -1074,9 +1074,9 @@ Le harness a vocation à vivre dans son propre dépôt. La seule garantie que le
 moteur marche encore, c'est qu'un humain pense à lancer le banc — autant ne pas
 en dépendre. Le kit livre `ci/github-actions.yml` : sur chaque pull request et sur
 `main`, `ubuntu-latest`, node et python installés, il joue `./lint.sh`
-puis `./selftest.sh`. Le même banc passe sous bash 3.2, sous macOS (sans bloquer), et sous Windows
-(Git Bash), découpé en lots parce qu'il y est lent. Le job `all-green` résume les
-bancs bloquants : c'est le seul contrôle à exiger pour protéger la branche.
+puis `./selftest.sh`. Le même banc passe sous bash 3.2, sous macOS, et sous Windows
+(Git Bash), découpé en lots parce qu'il y est lent. Le job `all-green` résume tous les
+autres : c'est le seul contrôle à exiger pour protéger la branche.
 
 **Il doit être déplacé en `.github/workflows/` à la racine du dépôt DU
 HARNESS** — une Action ne se déclenche pas depuis un sous-dossier, laissé dans

@@ -188,8 +188,12 @@ PY
       bounded_run 0.2 bash -c 'sleep 10; echo leaked' > "$ROOT/$backend.out"; rc=$?
       [ "$rc" -eq 124 ] && [ ! -s "$ROOT/$backend.out" ] || exit 1
       printf 'stdin-intact\n' | bounded_run 2 cat > "$ROOT/$backend.stdin"
-      grep -qx stdin-intact "$ROOT/$backend.stdin"
-    ) && ok "delai-$backend (interruption et stdin conservé)" || ko "delai-$backend"
+      grep -qx stdin-intact "$ROOT/$backend.stdin" || exit 1
+      # Finie tout de suite, la commande rend la main tout de suite : un chien de
+      # garde oublié tient la sortie ouverte, et l'appelant attend la borne (#70).
+      begun="$(date +%s)"; quick="$(bounded_run 20 echo done)"
+      [ "$quick" = done ] && [ "$(( $(date +%s) - begun ))" -lt 15 ]
+    ) && ok "delai-$backend (interruption, stdin conservé, retour immédiat)" || ko "delai-$backend"
   done
 fi
 

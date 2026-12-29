@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
 """Tests locaux, sans accès fournisseur ni dépendance externe."""
+import io
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stderr
 from pathlib import Path
 import queue
 import runpy
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
@@ -156,6 +161,39 @@ class MonitorServerTest(unittest.TestCase):
             finally:
                 process.terminate()
                 process.communicate(timeout=10)
+
+    def test_dropped_connection_is_quiet_but_errors_are_not(self):
+        server_class = runpy.run_path(str(Path(__file__).with_name("monitor-server.py")))["MonitorServer"]
+        dropped, failed = threading.Event(), threading.Event()
+
+        def handler(connection, *_):
+            try:
+                connection.settimeout(10)
+                connection.recv(1)
+            except ConnectionError:
+                dropped.set()
+                raise
+            failed.set()
+            raise ValueError("a real error")
+
+        errors = io.StringIO()
+        with redirect_stderr(errors), server_class(("127.0.0.1", 0), handler) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            for seen, reset in ((dropped, True), (failed, False)):
+                client = socket.create_connection(server.server_address, timeout=5)
+                if reset:  # SO_LINGER à zéro : fermer envoie un RST, comme un client tué.
+                    client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh" if os.name == "nt" else "ii", 1, 0))
+                else:
+                    client.sendall(b"x")
+                client.close()
+                self.assertTrue(seen.wait(10))
+            # Le fil de la requête écrit sa trace après `seen`, et rien ne l'attend.
+            deadline = time.monotonic() + 10
+            while "a real error" not in errors.getvalue() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            server.shutdown()
+        self.assertNotIn("ConnectionResetError", errors.getvalue())
+        self.assertIn("a real error", errors.getvalue())
 
     def test_port_in_use_is_refused(self):
         server_class = runpy.run_path(str(Path(__file__).with_name("monitor-server.py")))["MonitorServer"]

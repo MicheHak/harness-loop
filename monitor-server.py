@@ -115,6 +115,11 @@ class MonitorServer(ThreadingHTTPServer):
     # La page ouvre une dizaine de connexions d'un coup ; la file par défaut est de 5.
     request_queue_size = 64
 
+    def handle_error(self, request, client_address):
+        # Un onglet fermé en pleine requête n'est pas une panne (#71).
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
+
 
 class MonitorHandler(SimpleHTTPRequestHandler):
     # --watch : dossier d'où viennent la page et ses logos, quand les données

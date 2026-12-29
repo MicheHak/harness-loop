@@ -154,11 +154,8 @@ jobs:
             echo "code $rc · $(( $(date +%s) - s )) s · $1"; [ "$rc" -eq 0 ] || { cat "$OUT/$1.txt"; exit 1; }' _ {}
 
   # Le vrai macOS : bash 3.2 ET les outils BSD, que l'image bash:3.2 remplace par ceux de GNU.
-  # NON BLOQUANT, et absent de `all-green`, tant que `bounded_run` s'y fige sans `timeout`
-  # ni `gtimeout`. Une fois corrigé : retirer `continue-on-error`, l'ajouter à `needs`.
   banc-macos:
     runs-on: macos-latest
-    continue-on-error: true
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
@@ -191,7 +188,7 @@ jobs:
   # un échec ferait SAUTER ce job, et GitHub compte un job sauté comme vert.
   all-green:
     if: always()
-    needs: [banc, banc-bash-3-2, banc-windows]
+    needs: [banc, banc-bash-3-2, banc-windows, banc-macos]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

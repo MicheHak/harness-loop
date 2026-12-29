@@ -424,8 +424,9 @@ fi
 
 # Sous-shell : les traps locaux ne remplacent jamais ceux de la campagne.
 # Le fd 3 conserve stdin, que Bash déconnecterait sur une commande asynchrone.
+# Pas de `local` : bash 3.2 les a déjà détruits quand le trap EXIT s'exécute (#70).
 bounded_run() (
-  local seconds="$1" child="" timer="" marker rc
+  seconds="$1" child="" timer="" marker="" rc=0
   shift
   if [ "${#TIMEOUT_CMD[@]}" -gt 0 ] && [ "$(type -t "$1")" != function ]; then
     "${TIMEOUT_CMD[0]}" -k 2 "$seconds" "$@"
