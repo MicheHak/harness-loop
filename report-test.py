@@ -100,6 +100,20 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(m["tasks"]["T3"]["review"]["cost_usd"], 0.05)
         self.assertIsNone(m["tasks"]["T2"]["review"]["cost_usd"])
 
+    def test_where_the_time_goes(self):
+        m = json.loads(run(str(self.harness), "--json")[1])[0]
+        # The parallel worker's rows count; an AUDIT row covers its REVIEW calls, a REVIEW
+        # row without one (review unavailable) counts for itself.
+        self.assertEqual((m["agent_s"], m["verify_s"], m["review_s"]), (39, 15, 7))
+        self.assertEqual(m["time_share"], {"agent": 0.6393, "verify": 0.2459, "review": 0.1148})
+        text = run(str(self.harness))[1].splitlines()
+        for label, cell in (("agent time", "39 s, 64%"), ("verify time", "15 s, 25% (3 runs)"), ("review time", "7 s, 11%")):
+            row = next(line for line in text if line.startswith(label))
+            self.assertTrue(row.endswith(cell), row)
+        # an engine that timed no verification: a share would be invented
+        old = json.loads(run(str(self.old), "--json")[1])[0]
+        self.assertEqual((old["agent_s"], old["review_s"], old["time_share"]), (9, None, None))
+
     def test_unstable_test_turn_is_not_a_task(self):
         with open(str(self.harness / "logs" / "turns.tsv"), "a", encoding="utf-8") as stream:
             stream.write("2026-01-03 08:01:00\tT1\tessai1\t9s\trc=0\t" + RESULT.format("0.40", "anthropic", 40)

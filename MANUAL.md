@@ -520,6 +520,15 @@ PowerShell.
   commit et l'attestation de fin restent inchangées. Avant chaque run : `STOP_APP` puis
   `project_preverify()` de `project.sh`, les crochets d'assainissement du
   projet (best-effort).
+- **Une suite qui s'allonge se dit** : quand une vérification dépasse
+  `VERIFY_SLOW_FACTOR` fois (défaut 2, `0` = coupé, à régler dans `project.sh`) la
+  durée médiane des vérifications précédentes de la campagne, la boucle écrit
+  `⚠ SLOW SUITE` dans `loop.log` et le monitor l'affiche en bandeau jusqu'à la
+  vérification suivante. La comparaison se fait par passe : une suite rejouée
+  dure le double sans avoir ralenti. Les vérifications rouges et la suite
+  d'acceptation n'entrent pas dans la médiane ; il en faut trois, et une passe
+  d'au moins 30 s, pour alerter. En chantier parallèle, un ouvrier n'a que ses
+  propres mesures (rarement trois) : l'alerte y est donc rare.
 - **`--archive-done`** déplace les lots (`## `) intégralement cochés de
   `TODO.md` vers `TODO-archive.md` — chaque tour repaie la lecture du TODO, et
   les cases cochées d'une campagne enchaînée sont de l'histoire. Entre deux
@@ -1005,7 +1014,9 @@ ouvrier 2 : worktree ../projet-par-t4, branche par/t4, loop.sh NORMAL ─┤─�
   d'une campagne d'avant au même identifiant y prennent leur date en suffixe), et
   ses lignes rejoignent `turns.tsv`, `audit.tsv` et `events.jsonl` du chef : le monitor voit
   les tours, le coût, les jetons et les examens de la campagne. La fin du chef
-  affiche le total (`ℹ campaign total: …`) et rappelle les flakes, les siens et
+  affiche le total (`ℹ campaign total: …`), le temps par poste (`ℹ campaign time: …`,
+  temps cumulé des ouvriers, pas du chantier ; la suite que le chef rejoue à chaque
+  intégration n'y est pas, il ne la note pas) et rappelle les flakes, les siens et
   ceux des ouvriers. Il écrit aussi `logs/runtime.state` et `logs/heartbeat`, comme
   `loop.sh` : `loop.sh --status` et le monitor montrent l'état et le coût du chantier.
 - **Fichiers de contrôle** (cf. `CONTROL_FILES`) : l'ouvrier qui les modifie sort
@@ -1172,6 +1183,9 @@ Rien d'autre dans le flux ne dit la fenêtre d'un modèle, et la supposer mène 
 des chiffres faux : mesuré sur 40 tours réels, un modèle sans suffixe a atteint
 **235 069 jetons**, soit 117 % d'une borne à 200 k qu'on avait crue sûre.
 
+À côté du coût, **« last check »** donne la durée de la dernière vérification de la
+suite par la boucle, rejeu compris.
+
 « Turn » affiche **`3 / 8`** — le tour courant sur le plafond demandé à
 la session (lu dans l'en-tête de tour de `loop.log`) : sans le second nombre, on
 ne sait pas s'il reste un tour ou trente. Quand la boucle rend la main, l'animation
@@ -1213,7 +1227,8 @@ portent pas s'affiche `n/a` (`null` en JSON), jamais `0` : une campagne ancienne
 | `fixes per reviewed task` | retouches demandées, toutes rondes cumulées, par tâche examinée |
 | `unavailable reviews` | verdicts `indisponible` : des tours que personne n'a examinés |
 | `tasks that hit AUDIT_MAX_ROUNDS` | verdicts `retouches` au dernier rang permis (`examen=3/3`) : le reste est parti dans `BUGS.md` |
-| `flakes`, `verify time` | notes `FLAKE` ; durée cumulée des notes `VERIFY` et nombre de runs |
+| `flakes` | notes `FLAKE` |
+| `agent time`, `verify time`, `review time` | temps cumulé de chaque poste et sa part des trois : durée des lignes de tentative ; des notes `VERIFY` (et nombre de runs) ; des examens (`duree=` de la note `AUDIT`, ou de l'appel `REVIEW` quand l'examen, indisponible, n'a pas de note `AUDIT`). Les attentes de quota n'y sont pas. Pas de part sans note `VERIFY` |
 | `quota waits` | notes `QUOTA` et attente cumulée annoncée |
 | `declared test drops`, `commits without test` | notes `TESTS-DROP` et `SANS-TEST` |
 | `stops on request` | lignes `ARRET` (`--stop`) |
@@ -1580,7 +1595,8 @@ configuration `sandbox_workspace_write.writable_roots`, compatible avec
 `exec resume`, et ne sont jamais ajoutées au reviewer en lecture seule.
 Les options passées doivent être acceptées par la version du CLI installée.
 
-`--status` dit où en est la campagne (tâches, prochaine case, tests, coût, dernier
+`--status` dit où en est la campagne (tâches, prochaine case, tests, coût, temps passé
+par l'agent, la vérification et la relecture avec leur part, dernier
 arrêt, ce qui reste à trancher) sans rien écrire ni lancer : jouable pendant qu'une
 boucle tourne.
 

@@ -69,6 +69,11 @@ def ratio(a, b):
     return round(a / b, 4) if a is not None and b else None
 
 
+def seconds(kv):
+    """La durée d'une note, ou 0 : `duree=12s`, sinon celle que le CLI publie."""
+    return number(kv.get("duree", "").rstrip("s")) or (number(kv.get("duration_ms")) or 0) / 1000
+
+
 def sealed_title(logs):
     """La campagne que porte le sceau de loop.sh (seal_check), ou None si rien n'est scellé."""
     for row in read_rows(os.path.join(logs, "gel.sha")) or []:
@@ -136,12 +141,16 @@ def campaign(path, logs, turns, audits, current=True):
     turn_keys = set()
     attempts = stops = flakes = quota_waits = quota_s = drops = sans_test = 0
     verify_notes = verify_s = verify_runs = 0
+    agent_s = review_s = calls_s = 0
+    reviewed_once = False
     session = task = None
     for c in turns or []:
         if len(c) >= 6 and c[4].startswith("rc=") and c[2] != "ARRET":
             kv = dict(KV.findall(c[5]))
             session, task = kv.get("campaign_session"), kv.get("task")
             attempts += 1
+            agent_s += int(number(c[3].rstrip("s")) or 0)
+            review_s, calls_s = review_s + calls_s, 0
             # `turn` repart de 0 à chaque session, et deux ouvriers parallèles
             # peuvent partager la même session (à la minute) : la tâche départage.
             turn_keys.add((session, c[1], task))
@@ -160,10 +169,17 @@ def campaign(path, logs, turns, audits, current=True):
         if tag == "REVIEW":
             kv = dict(KV.findall(text))
             add_call(review, kv)
+            reviewed_once = True
+            calls_s += seconds(kv)
             key = "{} ({})".format(kv.get("model", "?"), kv.get("provider", "?"))
             add_call(by_review_model.setdefault(key, bucket()), kv)
             if task in per_task:
                 add_call(per_task[task]["review"], kv)
+        elif tag == "AUDIT":
+            # L'examen entier, attentes comprises : il remplace ses appels REVIEW. Ceux qu'aucun
+            # AUDIT ne suit (examen indisponible) comptent pour eux-mêmes.
+            reviewed_once = True
+            review_s, calls_s = review_s + (seconds(dict(KV.findall(text))) or calls_s), 0
         elif tag == "VERIFY":
             kv = dict(KV.findall(text))
             verify_notes += 1
@@ -182,6 +198,8 @@ def campaign(path, logs, turns, audits, current=True):
         elif tag == "SANS-TEST":
             sans_test += 1
 
+    review_s = int(review_s + calls_s)
+    spent_s = agent_s + verify_s + review_s
     tasks = len(set(per_task) - {UNSTABLE_TASK})
     # Un numéro de tour qui sert deux tâches dans la même minute : deux ouvriers, donc deux sessions.
     same_turn = {}
@@ -198,6 +216,10 @@ def campaign(path, logs, turns, audits, current=True):
          "execution": summary(execution), "review": summary(review),
          "stops_on_request": stops, "flakes": flakes,
          "verify_s": verify_s if verify_notes else None, "verify_runs": verify_runs if verify_notes else None,
+         "agent_s": agent_s if attempts else None, "review_s": review_s if reviewed_once else None,
+         # Sans vérification mesurée (moteur ancien), une part serait inventée.
+         "time_share": {"agent": ratio(agent_s, spent_s), "verify": ratio(verify_s, spent_s),
+                        "review": ratio(review_s, spent_s)} if verify_notes else None,
          "quota_waits": quota_waits, "quota_wait_s": quota_s,
          "declared_test_drops": drops, "commits_without_test": sans_test,
          "by_provider": {k: summary(v) for k, v in sorted(by_provider.items())},
@@ -259,6 +281,17 @@ def calls(part):
     return "{} calls, cost {}, tokens {}".format(part["calls"], usd(part), tok(part))
 
 
+def span(m, key):
+    """« 17 min 42 s, 36% » : le temps cumulé d'un poste et sa part."""
+    s = m[key + "_s"]
+    if s is None:
+        return "n/a"
+    text = ("{} s".format(s) if s < 60 else "{} min {} s".format(s // 60, s % 60) if s < 3600
+            else "{} h {} min".format(s // 3600, s % 3600 // 60))
+    share = (m["time_share"] or {}).get(key)
+    return text if share is None else "{}, {:.0%}".format(text, share)
+
+
 ROWS = [
     ("sessions", lambda m: show(m["sessions"])),
     ("tasks worked (task= on attempt rows)", lambda m: show(m["tasks_worked"])),
@@ -285,7 +318,9 @@ ROWS = [
     ("unavailable reviews", lambda m: show(m["unavailable_reviews"])),
     ("tasks that hit AUDIT_MAX_ROUNDS", lambda m: show(m["tasks_hit_max_rounds"])),
     ("flakes", lambda m: show(m["flakes"])),
-    ("verify time", lambda m: "n/a" if m["verify_s"] is None else "{} s ({} runs)".format(m["verify_s"], m["verify_runs"])),
+    ("agent time", lambda m: span(m, "agent")),
+    ("verify time", lambda m: span(m, "verify") + ("" if m["verify_s"] is None else " ({} runs)".format(m["verify_runs"]))),
+    ("review time", lambda m: span(m, "review")),
     ("quota waits", lambda m: "{} ({} s)".format(m["quota_waits"], m["quota_wait_s"])),
     ("declared test drops", lambda m: show(m["declared_test_drops"])),
     ("commits without test (SANS-TEST)", lambda m: show(m["commits_without_test"])),

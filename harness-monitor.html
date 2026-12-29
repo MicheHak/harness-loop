@@ -142,6 +142,7 @@
   dialog small{color:var(--dim)}
   dialog .actions{justify-content:flex-end;margin-top:22px}
   .cost{margin-left:auto;color:var(--dim)}
+  .cost:not([hidden])~.cost{margin-left:0}
   .cost b{font-size:26px;font-weight:600;letter-spacing:-.02em;color:var(--fg)}
 
   .banners{display:flex;flex-direction:column;gap:8px}
@@ -310,6 +311,7 @@
     <button class="action" id="act-pause" type="button" title="Finish this turn, check it, save it, then stop" hidden><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1 0h3v10H1zM6 0h3v10H6z"/></svg><span id="act-pause-label">Pause</span></button>
     <button class="action" id="act-stop" type="button" title="Cut the agent off now" hidden><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M0 0h10v10H0z"/></svg><span id="act-stop-label">Stop</span></button>
   </span>
+  <span class="cost" id="w-verify" title="Duration of the last verification of the test suite by the loop" hidden>last check <b id="k-verify"></b></span>
   <span class="cost" id="w-spent" hidden><b id="k-spent"></b> <span id="k-cap"></span></span>
 </header>
 
@@ -1145,7 +1147,7 @@ function parseLoopLog(raw, history = false){
       jamais relue) et chantiers laissés rouges.
 --------------------------------------------------------------------------- */
 function loopSignals(rows){
-  const S = {guards: [], suite: null, suiteAt: null, rescues: 0, resumes: 0, flakes: 0,
+  const S = {guards: [], suite: null, suiteAt: null, slowSuite: null, rescues: 0, resumes: 0, flakes: 0,
              retries: 0, redLeft: 0, stop: null, tests: null, spent: null,
              audits: 0, auditFixes: 0, auditGiveUp: 0, auditOff: false, auditDown: 0};
   for (const r of rows){
@@ -1160,6 +1162,11 @@ function loopSignals(rows){
       S.guards.push({k:'warn', t:"Neither <code>timeout</code> nor <code>gtimeout</code>: a stuck turn will not be interrupted."});
     else if (/^⚠ .* not found — traces kept raw/.test(m))
       S.guards.push({k:'warn', t:"Python missing: traces stay raw (<code>.jsonl</code>), the readable digest is not produced."});
+
+    // L'état de la DERNIÈRE vérification : la suivante, revenue à la normale, l'efface.
+    const slow = m.match(/^⚠ SLOW SUITE: (.*)/);
+    if (slow) S.slowSuite = slow[1];
+    else if (/^… verification \(/.test(m)) S.slowSuite = null;
 
     if (/^✔ suite green \(verified by the loop/.test(m)) { S.suite = true;  S.suiteAt = r.at; }
     else if (/^❌ suite RED after this turn/.test(m)) { S.suite = false; S.suiteAt = r.at; }
@@ -1642,6 +1649,7 @@ const LOG_TEXT = [
   [/^… reviewing the turn/,                     () => 'Review running'],
   [/^❌ suite RED/,                              () => 'Tests red'],
   [/^⚠ FLAKE:/,                                 () => 'Tests red, then green on a second run'],
+  [/^⚠ SLOW SUITE: \d+ s per run, ([\d.]+) times/, m => `Tests slow: ${m[1]}× the usual time`],
   [/^⚠ quota exhausted.* wait (\d+)s/,          m => `Quota reached, waiting ${Math.round(m[1] / 60)} min`],
   [/^⚠ transient API error.* in (\d+)s/,        m => `API error, trying again in ${m[1]}s`],
   [/^⚠ review unavailable/,                     () => 'Review unavailable for this turn'],
@@ -1788,6 +1796,8 @@ function render(){
   // dans loop.log. Le seul « 3 » ne disait pas s'il restait un tour ou trente.
   kpi('turn',  turnNo ? turnNo + (LL.cap ? ' / ' + LL.cap : '') : null);
   kpi('spent', spent ? '$' + spent.toFixed(2) : null);
+  const lastCheck = (notes.filter(n => n.tag === 'VERIFY').pop() || {note: ''}).note.match(/^duree=(\d+)s/);
+  kpi('verify', lastCheck ? secs(+lastCheck[1]) : null);
   // Le plafond peut changer en cours de session (MAX_COST) : runtime.state est le plus frais.
   const costCap = +R.max_cost_usd || LL.costCap || 0;
   $('k-cap').textContent = S.scope === 'campaign' ? 'whole campaign' : costCap ? 'of $' + costCap : '';
@@ -1849,6 +1859,8 @@ function render(){
   if (spent >= CONFIG.budgetAlert) B.push(['err', `Budget: ${spent.toFixed(2)} $ total, threshold at ${CONFIG.budgetAlert} $.`]);
   if (SIG.suite === false)
     B.push(['err', `Test suite <b>RED</b> after the last turn (checked by the loop at ${esc(SIG.suiteAt||'')}). The next turn must fix it before any new task; on the second failure in a row the campaign stops.`]);
+  if (SIG.slowSuite)
+    B.push(['warn', `Test suite <b>slowing down</b>: ${esc(SIG.slowSuite)}. Every task pays for it at least once.`]);
   if (SIG.rescues)
     B.push(['warn', `${SIG.rescues} <b>rescue</b> commit(s): the loop itself committed the work of a cut-off turn. The tests were green, but <b>nobody reviewed the task</b> — the task may be ticked wrongly. The debt is recorded in <code>BUGS.md</code>.`]);
   // Un examen ABANDONNÉ est la seule sortie de l'assèchement qui laisse du

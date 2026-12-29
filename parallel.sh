@@ -147,12 +147,12 @@ eval "$(sed -n '/^tests_declarations()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^campaign_name()/p; /^seal_field()/p; /^seal_is_current()/,/^}/p; /^seal_check()/,/^}/p; /^prot_sha()/,/; }$/p' "$H/loop.sh")"
 eval "$(sed -n '/^on_exit_hook()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^review_missing_gate()/,/^}/p; /^audit_reopen()/,/^}/p' "$H/loop.sh")"
-eval "$(sed -n '/^flake_reminder()/,/^}/p' "$H/loop.sh")"
+eval "$(sed -n '/^flake_reminder()/,/^}/p; /^campaign_time()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^campaign_signals()/,/^}/p; /^ignored_code()/,/^}/p; /^collect_why()/p' "$H/loop.sh")"
 eval "$(sed -n '/^blocker_entry()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^pause_requested()/p; /^stop_requested()/p; /^runtime_write()/,/^}/p; /^heartbeat_start()/,/^}/p; /^detect_provider()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^cmd_words()/p; /^cmd_scripts()/,/^}/p; /^control_name()/,/^}/p; /^control_init()/,/^}/p; /^control_sums()/p' "$H/loop.sh")"
-for fn in control_gate cmd_words cmd_scripts control_name control_sums control_init stop_agent_tree bounded_run verify_script test_count dirty tests_declarations campaign_name seal_field seal_is_current seal_check prot_sha on_exit_hook review_missing_gate audit_reopen flake_reminder campaign_signals ignored_code collect_why blocker_entry pause_requested stop_requested runtime_write heartbeat_start detect_provider; do
+for fn in control_gate cmd_words cmd_scripts control_name control_sums control_init stop_agent_tree bounded_run verify_script test_count dirty tests_declarations campaign_name seal_field seal_is_current seal_check prot_sha on_exit_hook review_missing_gate audit_reopen flake_reminder campaign_time campaign_signals ignored_code collect_why blocker_entry pause_requested stop_requested runtime_write heartbeat_start detect_provider; do
   [ "$(type -t "$fn")" = function ] || {
     echo "❌ cannot extract \"$fn\" from $H/loop.sh (engine modified?) — re-run ./$H/lint.sh" >&2
     exit 1
@@ -516,7 +516,7 @@ BUDGET_STOP=0; BUDGET_REASON=""; WORKER_CAPS=""
 STOPPING=0
 # Le crochet de fin une seule fois, ici : les ouvriers le taisent (HARNESS_NO_ON_EXIT).
 on_exit() {
-  local rc=$? phase=failed
+  local rc=$? phase=failed spent_time
   trap '' INT TERM   # cf. loop.sh : un signal pendant le ménage sauterait le verrou
   case "$rc" in
     0) phase=stopped; [ "$(tr -d '[:space:]' < "$H/status.txt" 2>/dev/null)" = COMPLETE ] && phase=completed ;;
@@ -524,6 +524,8 @@ on_exit() {
     10|13|14) phase=limit ;;   # cf. die, dans loop.sh
   esac
   par_state "$phase" "${PAR_REASON:-parallel run $phase}" "$rc"
+  spent_time="$(campaign_time)"
+  [ -z "$spent_time" ] || say "ℹ campaign time: $spent_time"
   on_exit_hook "$PDIR/parallel.log" "$rc" "$phase" "${PAR_REASON:-parallel run $phase}"
   [ -z "${HEARTBEAT_PID:-}" ] || stop_agent_tree "$HEARTBEAT_PID" KILL
   rm -rf "$H/.lock" 2>/dev/null

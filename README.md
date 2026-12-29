@@ -152,7 +152,7 @@ The full table, with codes 8, 15 and 16, is in [`MANUAL.md`](MANUAL.md).
 
 ## Logs, alerts and metrics
 
-- **`loop.sh --status`** — tasks done and next, tests, spend, last stop and what is left to settle; read-only, safe while a loop runs.
+- **`loop.sh --status`** — tasks done and next, tests, spend, how the time splits between agent, verification and review, last stop and what is left to settle; read-only, safe while a loop runs.
 - **`logs/events.jsonl`** — one JSON object per event (attempt, verify, review call, review verdict, quota, stop, session start and end), with the campaign session, turn, task, execution and review model, cost and tokens, and an ISO timestamp with its UTC offset. Versioned (`v`), so a log pipeline can ingest it as is. `turns.tsv` stays for the monitor.
 - **`project_on_exit`** — a hook in `project.sh`, called once when a session ends, with the exit code, phase (`completed`, `stopped`, `limit`, `failed`), reason, campaign and session: the place for a webhook, so a campaign that stops at 3 a.m. tells someone. Bounded by a timeout; it never changes the exit code.
 - **`report.py`** — reads `turns.tsv` and `audit.tsv` of one or more campaigns, past ones included, and prints cost and tokens per task, first-pass review rate, review rounds and fixes per task, unavailable reviews, flakes, quota waits: side by side (campaigns run one after the other in the same project get a column each), to compare two campaigns that differ by model or prompt.

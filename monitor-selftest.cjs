@@ -327,6 +327,12 @@ const SIGF = T.loopSignals(T.parseLoopLog([
   '2026-08-03 10:00:01\t⚠ FLAKE: suite red on run 1, green on run 2 (turn 3) — keep an eye on the health of the test suite',
 ].join('\n')).rows);
 chk('SIG : 1 flake', SIGF.flakes === 1, SIGF.flakes);
+const slowRun = '⚠ SLOW SUITE: 90 s per run, 3.0 times the median of this campaign (30 s over 4 verifications) — alert above 2 times (VERIFY_SLOW_FACTOR)';
+const slowLog = ['═══ session x ═══', '2026-08-03 10:00:00\t… verification (turn 3) — full re-run(s) if red: 1', '2026-08-03 10:00:01\t' + slowRun];
+const SIGS = T.loopSignals(T.parseLoopLog(slowLog.join('\n')).rows);
+chk('SIG : suite qui s\'allonge signalée', /^90 s per run, 3\.0 times/.test(SIGS.slowSuite), SIGS.slowSuite);
+const SIGN = T.loopSignals(T.parseLoopLog([...slowLog, slowLog[1]].join('\n')).rows);
+chk('SIG : la vérification suivante efface l\'alerte de lenteur', SIGN.slowSuite === null, SIGN.slowSuite);
 const SIGG = T.loopSignals(T.parseLoopLog([
   '═══ session x ═══',
   '2026-08-03 09:00:01\tℹ neither timeout nor gtimeout — Bash watchdog active',
@@ -540,6 +546,20 @@ for (const provider of ['claude', 'codex']){
   S.runtimeRaw = 'state=running\nrole=execution\nprovider=claude\ntokens=1500\ntokens_unmeasured=0\n';
   render();
   chk('KPI jetons : rien d\'ajouté sans appel non mesuré', !/\?/.test(nodes.get('k-tokens').textContent), nodes.get('k-tokens').textContent);
+}
+
+// La durée de la dernière vérification, à côté du coût ; rien tant qu'aucune n'est notée.
+{
+  const {S, render} = context.view;
+  const saved = {turnsRaw:S.turnsRaw, loop:S.loop};
+  S.loop = ''; S.turnsRaw = '';
+  render();
+  chk('dernière vérification : absente, rien d\'affiché', nodes.get('w-verify').hidden === true, nodes.get('w-verify'));
+  S.turnsRaw = '2026-08-03 10:00:00\tT1\tVERIFY\tduree=140s verdict=vert runs=1 contexte=turn-1\n'
+             + '2026-08-03 11:00:00\tT2\tVERIFY\tduree=1062s verdict=flake runs=2 contexte=turn-2\n';
+  render();
+  chk('dernière vérification : sa durée est affichée', nodes.get('k-verify').textContent === '17m42' && nodes.get('w-verify').hidden === false, nodes.get('k-verify'));
+  Object.assign(S, saved);
 }
 
 // Une fin en échec n'est jamais verte, même quand loop.log n'a pas (encore) sa ligne ❌.
