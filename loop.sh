@@ -1361,7 +1361,8 @@ VERIFY_DUR=""; VERIFY_TREE=""; VERIFY_FLAKED=""   # le journal, si la dernière 
 work_tree_sha() {
   local index
   index="$(git rev-parse --absolute-git-dir 2>/dev/null)/index" || return 0
-  cp "$index" "$index.harness.$$" 2>/dev/null \
+  # -p : une date neuve ferait manquer à git un fichier modifié dans la même seconde, à taille égale.
+  cp -p "$index" "$index.harness.$$" 2>/dev/null \
     && GIT_INDEX_FILE="$index.harness.$$" git add -A >/dev/null 2>&1 \
     && GIT_INDEX_FILE="$index.harness.$$" git write-tree 2>/dev/null
   rm -f "$index.harness.$$"
@@ -1375,9 +1376,11 @@ verify_suite() {   # $1 = contexte (tour N, sauvetage, complete) ; $2 = acceptan
   n=$((10#$n))
   say "… verification ($1) — full re-run(s) if red: $n"
   control_arm   # la suite exécute du code écrit par l'agent
-  VERIFY_TREE=""; [ -n "${2:-}" ] || VERIFY_TREE="$(work_tree_sha)"
+  VERIFY_TREE=""
   t_all="$(date +%s)"
   while :; do
+    # À chaque passage : un passage rouge a pu écrire ce qui rend le suivant vert.
+    [ -n "${2:-}" ] || VERIFY_TREE="$(work_tree_sha)"
     t0="$(date +%s)"
     if tests_pass "$1 · run $i" "${2:-}"; then
       verdict=vert

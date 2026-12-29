@@ -1731,6 +1731,23 @@ if [ "$FILTER" = "" ] || case "review-green" in *"$FILTER"*) true ;; *) false ;;
   grep -q 'contenu DIFFÉRENT' "$p" || x="$x ecart-tu"
   grep -q 'rejouer la suite telle quelle' "$p" || x="$x rejeu-interdit"
   verdict "review-green-elsewhere (commit différent de l'arbre vérifié : dit, suite rejouable)" "$x" "$d"
+  # Le deuxième passage de la suite est rouge et écrit un fichier suivi ; le rejeu est vert sur
+  # ce contenu-là. Examen dû : il n'est pas dans le commit relu. Sauvetage : il vient d'y entrer.
+  red_writes='n=$(cat harness/logs/runs 2>/dev/null || echo 0); echo $((n + 1)) > harness/logs/runs; [ "$n" -ne 1 ] || { echo GEN >> NOTES.md; false; } && bash run-tests.sh'
+  d="$(setup review-green-rerun-owed)"; x=""
+  ctl_run "$d" "commit-test" AUDIT=1 FAKE_AUDIT_SCENARIOS="audit-crash" API_RETRY_MAX=0 TEST_CMD="$red_writes"
+  ctl_run "$d" "commit-test nothing" AUDIT=1 TEST_CMD="$red_writes"
+  p="$(told_prompt "$d" 0)"
+  grep -q 'FLAKE: suite red on run 1, green on run 2 (owed review)' "$d.out" || x="$x pas-de-rejeu"
+  grep -q 'commit relu.* : VERTE' "$p" && x="$x vert-invente"
+  grep -q 'contenu DIFFÉRENT' "$p" || x="$x ecart-tu"
+  verdict "review-green-rerun-owed (vert au rejeu sur un contenu non commité : pas annoncé)" "$x" "$d"
+  d="$(setup review-green-rerun-rescue)"; x=""
+  ctl_run "$d" "dirty-green" AUDIT=1 TEST_CMD="$red_writes"
+  grep -q 'FLAKE: suite red on run 1, green on run 2 (rescue)' "$d.out" || x="$x pas-de-rejeu"
+  git -C "$d" show HEAD:NOTES.md | grep >/dev/null -x GEN || x="$x ecriture-hors-du-commit"
+  told_green "$(told_prompt "$d" 1)" "$(git -C "$d" rev-parse --short HEAD~1)" 1 ' au rejeu, après un rouge' || x="$x vert-tu"
+  verdict "review-green-rerun-rescue (vert au rejeu sur le contenu commité ensuite : annoncé)" "$x" "$d"
 fi
 
 if [ "$FILTER" = "" ] || case "unstable-tests" in *"$FILTER"*) true ;; *) false ;; esac; then
