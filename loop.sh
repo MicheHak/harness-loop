@@ -302,6 +302,8 @@ MAX_WALL_MINUTES="${MAX_WALL_MINUTES:-120}"
 # (idem MAX_TURNS) — lu en tête du tour suivant, appliqué, consommé (cf. hot_settings).
 # Rejeux d'une vérification ROUGE avant de la compter (cf. verify_suite).
 VERIFY_RETRIES="${VERIFY_RETRIES:-1}"
+# Alerte quand une vérification dépasse N fois la durée médiane de la campagne. 0 = jamais.
+VERIFY_SLOW_FACTOR="${VERIFY_SLOW_FACTOR:-2}"
 # La suite d'acceptation CACHÉE : jouée au seul COMPLETE, jamais citée à l'agent
 # ni à l'examinateur ; vide = coupée. Hors de l'environnement des enfants, sinon
 # l'agent la lirait dans le sien.
@@ -1343,6 +1345,23 @@ tests_pass()  {   # $1 = étiquette du run ; $2 = acceptance : ACCEPTANCE_CMD, d
   fi
   return 0
 }
+# Une suite qui s'allonge un peu à chaque tâche ne se voit pas d'un tour à l'autre (vécu : de
+# 2 min 20 à 17 min 42 en cinq jours, sans un mot). Comparée PAR PASSE : une suite rejouée dure
+# le double sans avoir ralenti. Hors médiane : un rouge (il s'arrête souvent tôt) et la suite
+# d'acceptation (une autre suite). Sous trois mesures ou sous 30 s, l'écart ne prouve rien.
+verify_slow_alert() {   # $1 = durée totale (s), $2 = nombre de passes
+  local slow
+  slow="$(awk -F '\t' -v total="$1" -v runs="$2" -v factor="$VERIFY_SLOW_FACTOR" '
+    $3 == "CAMPAIGN" { n = 0 }
+    $3 == "VERIFY" { split($4, f, /[ =]/); if (f[4] != "rouge" && f[8] != "acceptance" && f[6] > 0) d[++n] = f[2] / f[6] }
+    END {
+      for (i = 2; i <= n; i++) for (j = i; j > 1 && d[j-1] > d[j]; j--) { t = d[j]; d[j] = d[j-1]; d[j-1] = t }
+      if (n < 3 || factor + 0 <= 0) exit
+      median = n % 2 ? d[(n+1)/2] : (d[n/2] + d[n/2+1]) / 2; last = total / runs
+      if (last >= 30 && last > factor * median) printf "%d s per run, %.1f times the median of this campaign (%d s over %d verifications) — alert above %s times", last, last / (median ? median : 1), median, n, factor
+    }' "$H/logs/turns.tsv" 2>/dev/null)"
+  [ -z "$slow" ] || say "⚠ SLOW SUITE: $slow (VERIFY_SLOW_FACTOR)"
+}
 # Une suite rouge se REJOUE avant de compter : un flake (worker zombie, verrou
 # résiduel, port occupé) ne survit pas à deux runs, une vraie régression échoue
 # les deux. `VERIFY_RETRIES=0` restaure l'ancien comportement. Le « rouge au
@@ -1386,6 +1405,7 @@ verify_suite() {   # $1 = contexte (tour N, sauvetage, complete) ; $2 = acceptan
   done
   t0=$(( $(date +%s) - t0 )); t_all=$(( $(date +%s) - t_all ))
   VERIFY_DUR="$t0 s"; [ "$i" -gt 1 ] && VERIFY_DUR="$VERIFY_DUR, $t_all s in $i runs"
+  [ "${2:-}" = acceptance ] || verify_slow_alert "$t_all" "$i"   # avant la note : la médiane est celle d'avant
   [ -d "$H/logs" ] && printf '%s\tT%s\tVERIFY\tduree=%ss verdict=%s runs=%s contexte=%s\n' \
     "$(date '+%Y-%m-%d %H:%M:%S')" "${turn:-0}" "$t_all" "$verdict" "$i" "$(printf '%s' "$1" | tr ' ' '-')" >> "$H/logs/turns.tsv"
   local verdict_en="${verdict/vert/green}"   # le journal structuré parle anglais
@@ -1410,6 +1430,22 @@ flake_reminder() {
   else
     say "⚠ $n flake(s) in this campaign (suite red, then green on the re-run): this green may not hold on the next run — see the FLAKE lines of $H/logs/turns.tsv"
   fi
+}
+# Où est passé le temps de la campagne, cumulé depuis turns.tsv (mêmes règles que report.py).
+# L'AUDIT couvre ses appels REVIEW et les remplace ; un REVIEW sans AUDIT est un examen
+# indisponible, dont le temps est perdu quand même. Rien n'est affiché sans mesure.
+campaign_time() {
+  awk -F '\t' '
+    function value(key,  kv) { if (!match(" " $4, " " key "=[0-9]+")) return 0
+                              split(substr(" " $4, RSTART, RLENGTH), kv, "="); return kv[2] + 0 }
+    function span(s) { return s < 60 ? sprintf("%d s", s) : s < 3600 ? sprintf("%d min %d s", s/60, s%60) : sprintf("%d h %d min", s/3600, s%3600/60) }
+    function add(name, s) { if (s > 0) out = out (out == "" ? "" : " · ") name " " span(s) (verified ? sprintf(" (%.0f%%)", 100 * s / (agent + verify + review)) : "") }
+    $3 == "CAMPAIGN" { agent = verify = review = calls = verified = 0 }
+    $3 ~ /^essai/    { agent += $4; review += calls; calls = 0 }
+    $3 == "VERIFY"   { verify += value("duree"); verified = 1 }
+    $3 == "REVIEW"   { s = value("duree"); calls += s ? s : value("duration_ms") / 1000 }
+    $3 == "AUDIT"    { s = value("duree"); review += s ? s : calls; calls = 0 }
+    END { review += calls; add("agent turns", agent); add("verification", verify); add("review", review); print out }' "$H/logs/turns.tsv" 2>/dev/null
 }
 head_sha()    { git rev-parse HEAD 2>/dev/null || echo none; }
 # Sans liste, `sha256` lirait stdin et la boucle se figerait : on rend une
@@ -2270,7 +2306,7 @@ unstable_gate() {
 # Lance UN examinateur et renseigne `audit_state`, `audit_n`, `audit_cost` et
 # `audit_base`. Le wrapper suivant agrège un ou deux avis selon COLLAB_MODE.
 run_audit_one() { # sha fournisseur binaire suffixe
-  local abase rc vd res used masked review_provider="$2" review_bin="$3" suffix="$4" review_model review_head review_branch review_dirty=0
+  local abase rc vd res used masked call_t0 review_provider="$2" review_bin="$3" suffix="$4" review_model review_head review_branch review_dirty=0
   review_model="$(review_model_for "$review_provider")"
   abase="$H/logs/audit-$turn-$SESSION${suffix:+-$suffix}"
   audit_state=indisponible; audit_n=0; audit_cost=0; audit_base="$abase"; audit_outage=0
@@ -2295,9 +2331,10 @@ run_audit_one() { # sha fournisseur binaire suffixe
   runtime_set running review "$review_provider review of turn $turn" "$review_provider"
   # Pas de `--debug-file` ici : 57 Ko de couche API par appel, pour un agent qui
   # lit et rend trois lignes. Le .jsonl suffit à tout reconstituer.
+  call_t0="$(date +%s)"
   agent_run audit "$abase.prompt.md" "$abase.jsonl" "$abase.err" \
     "$abase.debug.log" "$review_model" "" "$review_provider" "$review_bin"
-  rc=$?
+  rc=$?; call_t0=$(( $(date +%s) - call_t0 ))
   digest "$abase"
   # Le modèle en tête du compte rendu : c'est là qu'on enquête sur un examen.
   { printf 'reviewer: %s · model: %s\n' "$review_provider" "${review_model:-CLI default}"; cat "$abase.log" 2>/dev/null; } > "$abase.log.tmp" \
@@ -2313,8 +2350,9 @@ run_audit_one() { # sha fournisseur binaire suffixe
      && ! printf '%s' "$res" | grep >/dev/null -E '(cost_usd|total_tokens)=[0-9.]*[1-9]'; then audit_outage=1; fi
   # Une ligne par appel d'examinateur : sans elle, le tableau de bord, qui
   # additionne turns.tsv, taisait le coût et les jetons des examens (#34).
-  printf '%s\tT%s\tREVIEW\tmodel=%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" \
-    "${review_model:-default}" "${res:-—}" >> "$H/logs/turns.tsv"
+  # Sa durée : un examen perdu (délai dépassé) n'a ni bilan ni ligne AUDIT pour la dire.
+  printf '%s\tT%s\tREVIEW\tmodel=%s %s duree=%ss\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" \
+    "${review_model:-default}" "${res:-—}" "$call_t0" >> "$H/logs/turns.tsv"
   event review_call task="${audit_task:-}" reviewer="$review_provider" model="${review_model:-default}" rc="$rc" result="$res"
   runtime_write
 
@@ -3236,7 +3274,7 @@ preflight() {
     provider_preflight "$REVIEW_PROVIDER_RESOLVED" "$REVIEW_AGENT_BIN_RESOLVED" audit
   fi
   provider_preflight "$PROVIDER" "$AGENT_BIN" execution
-  for t in "$MAX_TURNS" "$MAX_COST" "$MAX_TOKENS" "$MAX_WALL_MINUTES" "$HEARTBEAT_INTERVAL"; do
+  for t in "$MAX_TURNS" "$MAX_COST" "$MAX_TOKENS" "$MAX_WALL_MINUTES" "$HEARTBEAT_INTERVAL" "$VERIFY_SLOW_FACTOR"; do
     awk -v n="$t" 'BEGIN{exit !(n ~ /^[0-9]+([.][0-9]+)?$/)}' || die "invalid budget: \"$t\" must be a positive number or zero"
   done
   if [ "$ALLOW_UNLIMITED" != 1 ] && ! awk -v c="$MAX_COST" -v t="$MAX_TOKENS" -v w="$MAX_WALL_MINUTES" 'BEGIN{exit !(c+0>0 || t+0>0 || w+0>0)}'; then
@@ -3403,7 +3441,7 @@ preflight() {
 # Où en est la campagne, en lecture seule : ni verrou, ni journal, ni préflight, donc
 # jouable pendant qu'une boucle tourne (#39).
 status_report() {
-  local f owed missing unstable
+  local f owed missing unstable spent_time
   field() { sed -n "s/^$1=//p" "$H/logs/runtime.state" 2>/dev/null | head -1 | tr -d '\r'; }
   printf 'campaign:   %s — %s\n' "$(campaign_name)" "$(cat "$H/status.txt" 2>/dev/null)"
   if [ -d "$H/.lock" ]; then printf 'loop:       %s\n' "$(lock_describe)"
@@ -3413,6 +3451,8 @@ status_report() {
     printf 'last state: %s%s — %s\n' "$(field state)" "$([ -z "$(field exit_code)" ] || printf ' (exit code %s)' "$(field exit_code)")" "$(field reason)"
     printf 'spent:      %s $, %s tokens (session %s)\n' "$(field cost_usd)" "$(field tokens)" "$(field session)"
   fi
+  spent_time="$(campaign_time)"
+  [ -z "$spent_time" ] || printf 'time:       %s\n' "$spent_time"
   printf 'tasks:      %s/%s ticked%s\n' "$(todo_done)" "$(todo_count)" \
     "$(awk '/^[[:space:]]*-[[:space:]]*\[ \]/ { sub(/^[[:space:]]*-[[:space:]]*\[ \][[:space:]]*/, ""); print ", next: " substr($0, 1, 100); exit }' "$H/TODO.md" 2>/dev/null)"
   [ ! -s "$H/logs/tests.count" ] || printf 'tests:      %s at the last verified count%s\n' "$(head -1 "$H/logs/tests.count")" \
@@ -3576,7 +3616,7 @@ on_exit_hook() {   # journal code phase motif — n'échoue jamais
 # À la sortie, quelle qu'elle soit : rendre le verrou, et ne pas perdre un examen
 # en attente (cf. audit_flush) — codes 6 et 10, tout `die`, un signal.
 on_exit() {
-  local rc=$?
+  local rc=$? spent_time
   # Le ménage ne se laisse pas interrompre. Un TERM qui arrive PENDANT ce trap
   # (c'est le cas de `--stop-now` : il tue l'agent, puis signale le chef) part
   # dans on_signal, qui sort en 130 — et bash ne rejoue pas un trap EXIT déjà
@@ -3613,6 +3653,11 @@ on_exit() {
     RUNTIME_PROVIDER="$PROVIDER"
   fi
   runtime_write
+  # `turn` n'existe qu'une fois le préflight passé : un refus de démarrer n'a rien dépensé.
+  if [ -n "${turn:-}" ]; then
+    spent_time="$(campaign_time)"
+    [ -z "$spent_time" ] || say "ℹ campaign time: $spent_time"
+  fi
   event session_end exit_code="$rc" phase="$RUNTIME_PHASE" reason="$RUNTIME_REASON" cost_usd="${SPENT_RAW:-0}" \
     tokens="${TOKENS:-0}" unpriced_calls="${COST_UNPRICED:-0}" unmeasured_calls="${TOKENS_UNMEASURED:-0}" \
     reviews="${REVIEWS_RUN:-0}" reviews_unavailable="${REVIEWS_UNAVAILABLE:-0}"

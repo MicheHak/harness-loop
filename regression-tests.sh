@@ -1472,6 +1472,21 @@ if [ "$FILTER" = "" ] || case "parallele" in *"$FILTER"*) true ;; *) false ;; es
                 || { ko "par-verify-retries-$v :$x"; tail -6 "$d.par.out"; }
   done
 
+  # ── Le temps des ouvriers compte dans celui de la campagne : leurs lignes suivent, examens compris ──
+  d="$(setup par-time)"; x=""
+  par_todo "$d" '- [ ] **[T1]** [P] première' '- [ ] **[T2]** [P] deuxième'
+  ENV="AUDIT=1" PAR_TEST_CMD='sleep 1; bash run-tests.sh' run_par "$d" 2 'commit-task complete'; got=$?
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  worker_s="$(cat "$d"/harness/logs/parallel/logs/T[12]-r0/turns.tsv | awk -F '\t' '$3 == "VERIFY" { sub(/^duree=/, "", $4); s += $4 } END { print s + 0 }')"
+  for tag in VERIFY AUDIT; do
+    got="$(awk -F '\t' -v tag="$tag" '$3 == tag' "$d/harness/logs/turns.tsv" | grep -c .)"
+    { [ "$got" -ge 2 ] && [ "$got" = "$(cat "$d"/harness/logs/parallel/logs/T[12]-r0/turns.tsv | awk -F '\t' -v tag="$tag" '$3 == tag' | grep -c .)" ]; } || x="$x lignes-$tag=$got"
+  done
+  shown="$worker_s s"; [ "$worker_s" -lt 60 ] || shown="$((worker_s / 60)) min $((worker_s % 60)) s"
+  grep -q "^ℹ campaign time: agent turns .* · verification $shown (.*%) · review " "$d.par.out" || x="$x temps ($shown)"
+  [ -z "$x" ] && ok "par-time (vérifications et examens des ouvriers comptés dans le temps de la campagne)" \
+              || { ko "par-time :$x"; tail -8 "$d.par.out"; cut -c1-120 "$d/harness/logs/turns.tsv"; }
+
   # ── Les flakes rappelés à la fin : un chez l'ouvrier, un chez le chef, marqueurs HORS du dépôt ──
   d="$(setup par-flake)"; x=""
   par_todo "$d" '- [ ] **[T1]** seule'
@@ -1842,6 +1857,72 @@ if [ "$FILTER" = "" ] || case "operator-view" in *"$FILTER"*) true ;; *) false ;
   [ ! -e "$d/harness/.lock" ] || x="$x verrou"
   [ -z "$x" ] || cat "$d.status"
   verdict "operator-status (--status en lecture seule, limite ≠ échec, option inconnue sans trace)" "$x" "$d"
+
+  # Où passe le temps : la campagne en cours seulement, un examen compté une fois (son AUDIT,
+  # pas ses appels), un examen indisponible compté par son appel.
+  d="$(setup operator-time)"; x=""; mkdir -p "$d/harness/logs"; printf '*\n' > "$d/harness/logs/.gitignore"
+  ( cd "$d" && bash ./harness/loop.sh --status > "$d.status" 2>&1 )
+  grep -q '^time:' "$d.status" && x="$x temps-invente"
+  { row() { printf '2026-01-01 00:00:00\t%s\t%b\n' "$1" "$2"; }
+    row T1 'essai1\t9000s\trc=0\ttask=A1'; row T1 'VERIFY\tduree=9000s verdict=vert runs=1 contexte=turn-1'
+    row T0 'CAMPAIGN\tb\ta'
+    row T1 'essai1\t1880s\trc=1\t— task=T1'; row T1 'essai2\t1000s\trc=0\tduration_ms=999000 task=T1'
+    row T1 'VERIFY\tduree=2160s verdict=flake runs=2 contexte=turn-1'
+    row T1 'REVIEW\tmodel=a duration_ms=400000'; row T1 'REVIEW\tmodel=b duration_ms=300000 duree=310s'
+    row T1 'AUDIT\ttask=T1 examen=1/3 retouches=0 verdict=clean reviewers=a+b duree=800s'
+    row T2 'REVIEW\tmodel=a — duree=160s'
+  } > "$d/harness/logs/turns.tsv"
+  ( cd "$d" && bash ./harness/loop.sh --status > "$d.status" 2>&1 )
+  grep -qx 'time:       agent turns 48 min 0 s (48%) · verification 36 min 0 s (36%) · review 16 min 0 s (16%)' "$d.status" || x="$x parts"
+  ctl_run "$d" "commit-test" AUDIT=1
+  grep -q "$(printf '\tℹ campaign time: agent turns 48 min .* · review 16 min ')" "$d/harness/logs/loop.log" || x="$x fin-de-session"
+  grep -qE "$(printf '\tREVIEW\t')model=default .* duree=[0-9]+s$" "$d/harness/logs/turns.tsv" || x="$x appel-sans-duree"
+  [ -z "$x" ] || cat "$d.status"
+  verdict "operator-time (--status et fin de session : part de l'agent, de la vérification, de la relecture)" "$x" "$d"
+
+  # La suite s'allonge : l'horloge avance de N s par run, sans attendre. Ni la campagne d'avant,
+  # ni un rouge éclair, ni la suite d'acceptation n'entrent dans la médiane (30 s).
+  mkdir -p "$ROOT/clock-bin"; real_date="$(command -v date)"
+  printf '#!/usr/bin/env bash\n[ "$*" = +%%s ] || exec "%s" "$@"\necho $(( $("%s" +%%s) + $(cat "$BENCH_CLOCK" 2>/dev/null || echo 0) ))\n' "$real_date" "$real_date" > "$ROOT/clock-bin/date"
+  chmod +x "$ROOT/clock-bin/date"
+  slow_run() {   # $1 = cas, $2 = s par run
+    d="$(setup "$1")"; mkdir -p "$d/harness/logs"; printf '*\n' > "$d/harness/logs/.gitignore"
+    { for i in 1 2 3 4 5; do printf '2026-01-01 00:00:00\tT1\tVERIFY\tduree=900s verdict=vert runs=1 contexte=turn-1\n'; done
+      printf '2026-01-01 00:00:00\tT0\tCAMPAIGN\tb\ta\n'
+      for i in 1 2 3 4 5; do printf '2026-01-01 00:00:00\tT1\tVERIFY\tduree=1s verdict=rouge runs=1 contexte=turn-1\n'; done
+      printf '2026-01-01 00:00:00\tT1\tVERIFY\tduree=1s verdict=vert runs=1 contexte=acceptance\n%.0s' 1 2 3 4 5
+      printf '2026-01-01 00:00:00\tT1\tVERIFY\tduree=60s verdict=flake runs=2 contexte=turn-1\n%.0s' 1 2 3 4
+    } > "$d/harness/logs/turns.tsv"
+    local step="$2" flaky=""; [ "$1" != slow-suite-rerun ] || { flaky="$d.flaky"; touch "$flaky"; }
+    ctl_run "$d" "commit-test" PATH="$ROOT/clock-bin:$PATH" BENCH_CLOCK="$d.clock" \
+      TEST_CMD="echo \$(( \$(cat '$d.clock' 2>/dev/null || echo 0) + $step )) > '$d.clock'; [ ! -f '$flaky' ] || { rm -f '$flaky'; exit 1; }; bash run-tests.sh"
+  }
+  x=""; slow_run slow-suite 90
+  grep -qE '^⚠ SLOW SUITE: 9[0-9] s per run, 3\.[0-9] times the median of this campaign \(30 s over 4 verifications\)' "$d.out" || x="$x muette"
+  monitor_sees "$d/harness/logs/loop.log" 'S.slowSuite' || x="$x monitor-aveugle"
+  verdict "slow-suite (trois fois la médiane : alerte dans loop.log et au monitor)" "$x" "$d"
+  x=""; slow_run slow-suite-normal 35
+  grep -q 'suite green' "$d.out" || x="$x pas-de-verification"
+  grep -q 'SLOW SUITE' "$d.out" && x="$x fausse-alerte"
+  verdict "slow-suite-normal (durée normale : rien)" "$x" "$d"
+  # Rouge puis verte : deux passes de 35 s, la suite n'a pas ralenti.
+  x=""; slow_run slow-suite-rerun 35
+  grep -qE 'duree=[78][0-9]s verdict=flake runs=2' "$d/harness/logs/turns.tsv" || x="$x non-rejouee"
+  grep -q 'SLOW SUITE' "$d.out" && x="$x fausse-alerte"
+  verdict "slow-suite-rerun (rejouée : la durée par passe compte, pas le total)" "$x" "$d"
+  # Les bornes, sur la fonction seule : seuil réglé ou coupé, trop peu de mesures, suite courte.
+  x=""; mkdir -p "$d.limits/logs"
+  slow_says() {   # $1 = seuil, $2 = durée des mesures, $3 = leur nombre, $4 = durée de la passe
+    ( H="$d.limits"; VERIFY_SLOW_FACTOR="$1"; say() { echo "$*"; }
+      for ((i = 0; i < $3; i++)); do printf '2026-01-01 00:00:00\tT1\tVERIFY\tduree=%ss verdict=vert runs=1 contexte=turn-1\n' "$2"; done > "$H/logs/turns.tsv"
+      eval "$(sed -n '/^verify_slow_alert()/,/^}/p' "$HERE/loop.sh")"; verify_slow_alert "$4" 1 ) | grep >/dev/null 'SLOW SUITE'
+  }
+  slow_says 2 30 3 90 || x="$x muette"
+  slow_says 4 30 3 90 && x="$x seuil-ignore"
+  slow_says 0 30 3 90 && x="$x seuil-0"
+  slow_says 2 30 2 90 && x="$x alerte-sur-deux-mesures"
+  slow_says 2 4 3 20 && x="$x alerte-sur-une-suite-courte"
+  verdict "slow-suite-limits (VERIFY_SLOW_FACTOR, moins de trois mesures, suite de quelques secondes)" "$x" "$d"
 
   d="$(setup operator-causes)"; x=""
   ctl_run "$d" "nothing" COLLECT_CMD='echo "no such module" >&2; exit 2'; got=$?
