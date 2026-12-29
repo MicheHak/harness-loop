@@ -221,6 +221,10 @@ check '\btac\b'                         'tac: GNU only → sed -n 1!G;h;$p'
 # plus rien et le garde-fou qui s'en sert devient muet sans le dire (vécu :
 # todo_ids). grep -E les supporte partout ; dans un regex awk, on écrit x? x?.
 check '(match\(|~ */)[^#]*\{[0-9]+,[0-9]*\}' 'interval {n,m} in an awk regex: BSD awk < 2019 and mawk < 2020 take it literally → [a-z][a-z]?[a-z]?'
+# Le bash 3.2 de macOS, en UTF-8, prend l'octet qui suit pour une lettre du nom : variable
+# inconnue, et `set -u` arrête la boucle. Un bash 3.2 sous Linux ne le montre pas. LC_ALL=C :
+# le motif vise des octets.
+LC_ALL=C check '\$[A-Za-z_][A-Za-z0-9_]*[^[:print:][:space:]]' 'variable glued to a non-ASCII character: macOS bash 3.2 reads it as part of the name → ${v}'
 # `sha256sum` en position de COMMANDE (pas dans un `command -v`, qui est le test
 # de disponibilité légitime) : il faut passer par la fonction sha256() et son
 # repli `shasum`, sinon le harness ne tourne pas sur un Mac.

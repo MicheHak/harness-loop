@@ -4,6 +4,19 @@ All notable changes to the engine. Versions follow [semver](https://semver.org/)
 `VERSION` is bumped whenever the engine's behaviour changes, so a project that
 installed the harness months ago can tell which engine it runs.
 
+## 2.17.1 — the loop no longer hangs on a stock Mac
+
+### Fixed
+- **Without `timeout` or `gtimeout` (a stock Mac), every bounded command waited for its whole
+  time limit**, up to 30 minutes for each verification, even when it finished at once (#70).
+- **On macOS, the loop died when it unticked a task after a rescue, and at the second review
+  of a same turn**: bash 3.2 read the character after `$name` as part of the name. `lint.sh`
+  now refuses that form.
+- Without `timeout`, each bounded command could leave a "Killed: 9" line in the log.
+- **The monitor could take more than 15 seconds to start on macOS**: it looked up a DNS name
+  it never used.
+- The monitor server no longer prints a traceback when a client drops its connection (#71).
+
 ## 2.17.0 — a new monitor, with Start, Pause and Stop
 
 A project that upgrades must restart its monitor server: the one already running keeps

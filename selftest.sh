@@ -791,22 +791,19 @@ fi
 # du second tour coupé. L'agent lent laisse une trace à chaque tour : elle doit être
 # sauvée les DEUX fois, la seconde juste avant l'arrêt.
 if [ "$FILTER" = "" ] || case "timeout" in *"$FILTER"*) true ;; *) false ;; esac; then
-  if command -v timeout >/dev/null 2>&1 || command -v gtimeout >/dev/null 2>&1; then
-    d="$(setup "timeout-diagnostic")"
-    printf '#!/usr/bin/env bash\necho "note laissée par un tour coupé" >> NOTES.md\nsleep 6\nexec ./harness/fake-agent.sh "$@"\n' > "$d/harness/slow.sh"
-    chmod +x "$d/harness/slow.sh"
-    ( cd "$d" && git add -A >/dev/null 2>&1 && git commit -q -m "banc : agent lent" >/dev/null 2>&1 )
-    ( cd "$d" && env AGENT_BIN=./harness/slow.sh FAKE_SCENARIOS="commit-test commit-test" \
-        TURN_TIMEOUT=2 MAX_TURNS=2 RETRY_WAIT=0 bash ./harness/loop.sh > "$d.out" 2>&1 ); got=$?
-    x=""
-    [ "$got" -eq 7 ] || x="$x code=$got"
-    grep '❌' "$d.out" | tail -1 | grep >/dev/null -e 'TURN_TIMEOUT' || x="$x motif-d-arret-faux"
-    [ "$(git -C "$d" log --format=%s | grep -c '^harness: rescue')" -ge 2 ] || x="$x second-tour-non-sauve-avant-l-arret"
-    [ -z "$x" ] && ok "timeout-diagnostic (code 7 nommant TURN_TIMEOUT, les deux tours coupés sauvés)" \
-                || { ko "timeout-diagnostic :$x"; grep '❌' "$d.out" | tail -1 | sed 's/^/      /'; }
-  else
-    SKIP=$((SKIP+1)); printf '  · timeout absent — TURN_TIMEOUT non éprouvé\n'
-  fi
+  # Sans timeout ni gtimeout (un Mac d'origine), c'est le chien de garde Bash qui coupe.
+  d="$(setup "timeout-diagnostic")"
+  printf '#!/usr/bin/env bash\necho "note laissée par un tour coupé" >> NOTES.md\nsleep 6\nexec ./harness/fake-agent.sh "$@"\n' > "$d/harness/slow.sh"
+  chmod +x "$d/harness/slow.sh"
+  ( cd "$d" && git add -A >/dev/null 2>&1 && git commit -q -m "banc : agent lent" >/dev/null 2>&1 )
+  ( cd "$d" && env AGENT_BIN=./harness/slow.sh FAKE_SCENARIOS="commit-test commit-test" \
+      TURN_TIMEOUT=2 MAX_TURNS=2 RETRY_WAIT=0 bash ./harness/loop.sh > "$d.out" 2>&1 ); got=$?
+  x=""
+  [ "$got" -eq 7 ] || x="$x code=$got"
+  grep '❌' "$d.out" | tail -1 | grep >/dev/null -e 'TURN_TIMEOUT' || x="$x motif-d-arret-faux"
+  [ "$(git -C "$d" log --format=%s | grep -c '^harness: rescue')" -ge 2 ] || x="$x second-tour-non-sauve-avant-l-arret"
+  [ -z "$x" ] && ok "timeout-diagnostic (code 7 nommant TURN_TIMEOUT, les deux tours coupés sauvés)" \
+              || { ko "timeout-diagnostic :$x"; grep '❌' "$d.out" | tail -1 | sed 's/^/      /'; }
 fi
 
 echo "── Crochets du projet avant chaque vérification ──"
@@ -2238,6 +2235,7 @@ if [ "$FILTER" = "" ] || case "lint" in *"$FILTER"*) true ;; *) false ;; esac; t
   lint_case "lint-tableau-nu"       1 "echo 'f \"\${ZZZ[@]}\"' >> harness/loop.sh"
   lint_case "lint-sed-i-gnu"        1 "echo 'sed -i s/a/b/ fichier' >> harness/loop.sh"
   lint_case "lint-drapeau-gnu"      1 "echo 'readlink -f \"\$0\"' >> harness/loop.sh"
+  lint_case "lint-variable-collee"  1 "echo 'say \"\$v…\"' >> harness/loop.sh"
   lint_case "lint-case-substitution" 1 "echo 'x=\"\$(case \"\$v\" in a*) echo a ;; esac)\"' >> harness/loop.sh"
 # lint-ignore-end
   # Le nom du DOSSIER du dépôt est déduit lui aussi : un dossier dont le nom

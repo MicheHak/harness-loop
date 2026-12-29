@@ -424,8 +424,9 @@ fi
 
 # Sous-shell : les traps locaux ne remplacent jamais ceux de la campagne.
 # Le fd 3 conserve stdin, que Bash déconnecterait sur une commande asynchrone.
+# Pas de `local` : bash 3.2 les a déjà détruits quand le trap EXIT s'exécute (#70).
 bounded_run() (
-  local seconds="$1" child="" timer="" marker rc
+  seconds="$1" child="" timer="" marker="" rc=0
   shift
   if [ "${#TIMEOUT_CMD[@]}" -gt 0 ] && [ "$(type -t "$1")" != function ]; then
     "${TIMEOUT_CMD[0]}" -k 2 "$seconds" "$@"
@@ -435,7 +436,8 @@ bounded_run() (
   marker="$(mktemp)" || exit 1
   bounded_cleanup() {
     trap - EXIT INT TERM
-    [ -z "$timer" ] || stop_agent_tree "$timer" KILL || true
+    # Attendu ici, sans quoi bash annonce sa mort (« Killed: 9 ») dans le journal.
+    [ -z "$timer" ] || { stop_agent_tree "$timer" KILL && wait "$timer"; } 2>/dev/null || true
     [ -z "$child" ] || stop_agent_tree "$child" KILL || stop_unconfirmed_mark "$child" "bounded_run interrupted: $*"
     rm -f "$marker"
   }
@@ -1691,7 +1693,7 @@ rescue() {   # $1 = étiquette pour le message de commit
       return 0
     fi
     unticked="$(untick_rescued)"
-    [ -n "$unticked" ] && say "⚠ task(s) ticked by the cut-off turn, UNTICKED by the loop: $unticked— the next turn checks the evidence and ticks them again"
+    [ -n "$unticked" ] && say "⚠ task(s) ticked by the cut-off turn, UNTICKED by the loop: ${unticked}— the next turn checks the evidence and ticks them again"
     # « prefix: texte », SANS espace avant les deux-points : un hook commit-msg
     # conventional-commits (`type(scope): desc`) rejette « prefix : texte » —
     # mesuré le 01/08 : 3 sauvetages refusés par le dépôt hôte, travail perdu
@@ -2644,7 +2646,7 @@ audit_conclude() {
     # reprise après coup, `turns.tsv` pour le tableau de bord (qui lit déjà
     # ce fichier et sait ignorer un tag qu'il ne connaît pas).
     audit_round=$((audit_round + 1))
-    audit_hist="${audit_hist:+$audit_hist→}$audit_n"
+    audit_hist="${audit_hist:+${audit_hist}→}$audit_n"
     printf '%s\tT%s\t%s\texamen=%s/%s\tretouches=%s\tverdict=%s\treviewers=%s\tcost_usd=%s\n' \
       "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "$(audit_label)" "$audit_round" \
       "$AUDIT_MAX_ROUNDS" "$audit_n" "$audit_state" "$audit_reviewers" "$audit_cost" >> "$H/logs/audit.tsv"
