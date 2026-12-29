@@ -563,9 +563,10 @@ provider_args() { # fournisseur rôle ; résultat dans PROVIDER_ARGS
       done
       [ "$own" -eq 1 ] || PROVIDER_ARGS+=( -c 'shell_environment_policy.set={GIT_CONFIG_COUNT="1",GIT_CONFIG_KEY_0="safe.directory",GIT_CONFIG_VALUE_0="*"}' )
     fi
-    # Une politique d'environnement (projet, opérateur) peut filtrer HARNESS_SLOT : on
-    # l'ajoute à `set` par sa clé, sans remplacer la table. Chez un ouvrier seulement :
-    # la boucle seule garde sa ligne de commande.
+    # `inherit` ou une exclusion (projet, opérateur) peut retirer HARNESS_SLOT : on l'ajoute à
+    # `set` par sa clé, sans remplacer la table. Une liste d'INCLUSION passe après `set` : c'est
+    # à elle de le nommer (MANUAL.md). Chez un ouvrier seulement : la boucle seule garde sa
+    # ligne de commande.
     [ "${HARNESS_SLOT:-0}" = 0 ] || PROVIDER_ARGS+=( -c "shell_environment_policy.set.HARNESS_SLOT=\"$HARNESS_SLOT\"" )
     if codex_isolated; then
       PROVIDER_ARGS+=( ${CODEX_ISOLATION_ARGS[@]+"${CODEX_ISOLATION_ARGS[@]}"} )

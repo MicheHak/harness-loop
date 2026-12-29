@@ -1013,9 +1013,12 @@ ouvrier 2 : worktree ../projet-par-t4, branche par/t4, loop.sh NORMAL ─┤─�
   interrompu (`--stop`, pause, coupure) garde le sien à la relance, même avec un N
   plus petit ; tant qu'il en reste, un nouvel ouvrier peut donc recevoir un numéro
   au-delà de N. Une tâche en échec définitif garde son worktree mais PAS son
-  poste : une campagne suivante peut réécrire sa base, et une commande lancée à la
-  main dans ce worktree tourne au poste 0, sauf à la préfixer par `HARNESS_SLOT=n`
-  (le numéro reste dans `logs/parallel/tasks/<tâche>` jusqu'au `--clean`).
+  poste : une commande lancée à la main dans ce worktree tourne au poste 0, sauf à
+  la préfixer par `HARNESS_SLOT=n` (le numéro reste dans
+  `logs/parallel/tasks/<tâche>` jusqu'au `--clean`). Avec Codex, une liste
+  d'inclusion de `shell_environment_policy` (`filters` en `include`, ou l'ancien
+  `include_only`) s'applique APRÈS `set`, par lequel le moteur transmet le poste :
+  le projet qui en pose une doit y ajouter `HARNESS_SLOT`.
   `--status` montre le poste de chaque ouvrier.
 - **Plafonds de campagne** : `MAX_COST`, `MAX_TOKENS` et `MAX_WALL_MINUTES`
   valent pour TOUTE la campagne, ouvriers réunis. Le chef ne lance plus aucun
