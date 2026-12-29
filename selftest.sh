@@ -1064,7 +1064,7 @@ if [ "$FILTER" = "" ] || case "examen" in *"$FILTER"*) true ;; *) false ;; esac;
   grep -q 'ABANDONED' "$EXAMEN_DIR.out" || x="$x abandon-non-annonce"
   grep -q 'Inconclusive review' "$EXAMEN_DIR/harness/BUGS.md" 2>/dev/null || x="$x dette-absente-de-BUGS.md"
   grep -q 'fixes 2→2' "$EXAMEN_DIR.out" || x="$x historique-absent"
-  monitor_sees "$EXAMEN_DIR/harness/logs/loop.log" 'S.auditGiveUp === 1 && S.auditFixes >= 1 && S.audits >= 3' || x="$x monitor-aveugle"
+  monitor_sees "$EXAMEN_DIR/harness/logs/loop.log" 'S.auditGiveUp === 1 && S.auditFixes >= 1 && S.audits >= 3 && S.stages.length === 4 && S.turnAt >= 0' || x="$x monitor-aveugle"
   [ -z "$x" ] && ok "examen-plafond (abandon au plafond, dette dans BUGS.md, campagne poursuivie)" \
               || ko "examen-plafond :$x"
 
@@ -2717,6 +2717,52 @@ if [ "$FILTER" = "" ] || case "monitor" in *"$FILTER"*) true ;; *) false ;; esac
 fi
 
 echo
+# Les boutons du monitor contre le VRAI moteur : le serveur lit deux de ses
+# phrases (« ORPHANED lock », « mode=parallel ») et une demande de chaque sorte.
+if [ "$FILTER" = "" ] || case "monitor-boutons" in *"$FILTER"*) true ;; *) false ;; esac; then
+  server_python="$(command -v python3 || command -v python || true)"
+  d="$(setup monitor-boutons)" && cp "$HERE/harness-monitor.html" "$HERE/monitor-server.py" "$d/harness/" \
+    && printf 'MAX_COST=200\n' >> "$d/harness/project.sh" \
+    && git -C "$d" add -A >/dev/null 2>&1 && git -C "$d" commit -q -m "banc : monitor" >/dev/null 2>&1
+  if out="$(cd "$d" && FAKE_SCENARIOS="commit-test commit-test commit-test" AGENT_BIN=./harness/fake-agent.sh RETRY_WAIT=0 \
+    "$server_python" - "$WAIT_BOUND" 2>&1 <<'PY'
+import subprocess, sys, time
+from pathlib import Path
+from urllib.request import Request, urlopen
+bound = int(sys.argv[1])
+harness = Path("harness")
+server = subprocess.Popen([sys.executable, "harness/monitor-server.py"], stdout=subprocess.PIPE, text=True)
+origin = server.stdout.readline().strip().replace("/harness-monitor.html", "")
+def post(action, body=b""):
+    with urlopen(Request(origin + "/control/" + action, data=body, method="POST", headers={"Origin": origin}), timeout=bound) as answer:
+        assert answer.status == 200
+def ended():
+    deadline = time.time() + bound
+    while (harness / ".lock").exists():
+        assert time.time() < deadline, "lock still there"
+        time.sleep(0.5)
+    return dict(line.split("=", 1) for line in (harness / "logs/runtime.state").read_text(encoding="utf-8").splitlines() if "=" in line)
+try:
+    post("start", b'{"max_cost": 7.5}')
+    deadline = time.time() + bound
+    while (harness / "logs/MAX_COST").exists():
+        assert time.time() < deadline, "spending limit never read"
+        time.sleep(0.5)
+    post("pause")
+    state = ended()
+    assert (state["state"], state["exit_code"], float(state["max_cost_usd"])) == ("stopped", "0", 7.5), state
+    (harness / ".lock").mkdir()
+    (harness / ".lock/info").write_text("pid=99999999\n")
+    post("start")
+    post("stop")
+    state = ended()
+    assert (state["state"], state["exit_code"]) == ("stopped", "130"), state
+finally:
+    server.terminate()
+PY
+  )"; then ok "monitor-boutons (démarrer avec un plafond qui prime sur project.sh, pause, verrou orphelin, arrêt)"
+  else ko "monitor-boutons"; printf '%s\n' "$out" | tail -5; tail -5 "$d/harness/logs/loop.log" 2>/dev/null; fi
+fi
 if [ "$FILTER" = "" ] || case "monitor-server" in *"$FILTER"*) true ;; *) false ;; esac; then
   if python3 -c 'import http.server' >/dev/null 2>&1; then server_python=python3; else server_python=python; fi
   if out="$("$server_python" "$HERE/monitor-server-test.py" 2>&1)"; then

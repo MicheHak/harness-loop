@@ -49,7 +49,13 @@ What it does not do: confine the agent. So:
 - give the agent only the credentials the task needs.
 
 The local monitor binds to `127.0.0.1`, refuses foreign `Host` headers, serves
-only files under the harness folder, and loads no external resource.
+only files under the harness folder (with `--watch`, also its own page and
+badges), and loads no external resource.
+
+Its buttons start, pause and stop the loop, and do nothing else. A request must
+carry the page's own `Origin`, so another site open in the browser cannot press
+them. There is no password: any program running on the same machine can, the agent
+included. On a shared machine, use `--watch`, which has no buttons.
 
 ## Reporting a vulnerability
 

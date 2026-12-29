@@ -11,8 +11,9 @@
   HARNESS MONITOR — le tableau de bord de la boucle
 ================================================================================
 
-  IL NE FAIT QUE LIRE. Aucune modification de loop.sh n'est nécessaire : le
-  moteur écrit déjà tout ce dont ce tableau de bord a besoin. Comme le reste du
+  Il lit ce que le moteur écrit déjà. Ses trois boutons (Start, Pause, Stop)
+  passent par monitor-server.py, qui appelle loop.sh ; servi autrement, ou par
+  « --watch », il ne fait que lire. Comme le reste du
   harness, il ne nomme AUCUN projet — il se copie tel quel.
 
   LES SIX SOURCES
@@ -57,7 +58,7 @@
   · Les GARDE-FOUS DÉSACTIVÉS, en tête et en rouge. Un harness dont la denylist
     est vide ou dont le comptage de tests rend 0 tourne sans filet, et rien
     d'autre ne le dit : le moteur l'annonce une fois au démarrage, dans un flot
-    de texte que personne ne lit. C'est le premier écran du tableau de bord.
+    de texte que personne ne lit. Un garde-fou éteint s'affiche au-dessus du cadran.
   · Le VERDICT de la suite rejouée par la BOUCLE après chaque tour — pas ce que
     l'agent en raconte. Vert comme rouge.
   · Coût cumulé et dérive coût/durée (un tour qui coûte plus de N× la médiane
@@ -82,387 +83,312 @@
     2026-08-02 11:02:10 ⇥ T28 ⇥ AUDIT ⇥ task=B08 examen=1/3 retouches=4 verdict=retouches
 
   RÉGLAGES : objet CONFIG en haut du <script>.
-  THÈME    : les 12 variables de :root en haut du <style>. Le fond est un
-             bleu-nuit (#0B0E14) et non un noir pur — les hairlines et le texte
-             secondaire restent lisibles sans halo. Les couleurs sont
-             SÉMANTIQUES : vert = ok, ambre = attention, corail = échec,
-             bleuet = coût et messages. Ne les recycle pas pour décorer.
+  THÈME    : les variables de :root en haut du <style>. Fond blanc, encre noire ;
+             l'orange est réservé à ce qui TRAVAILLE. Les autres couleurs sont
+             SÉMANTIQUES : vert = ok, ambre = attention, rouge = échec,
+             bleu = coût et messages. Ne les recycle pas pour décorer.
+
+  L'ÉCRAN  : un cadran, un segment par tâche. À côté, la tâche en travaux,
+             l'étape, le tour, le modèle et un journal court. Tout le reste est
+             replié sous « Details ».
 ================================================================================
 -->
 
 <style>
-  /* ── jetons ─────────────────────────────────────────────────────────────
-     Fond bleu-nuit plutôt que noir : les hairlines et le texte dim restent
-     lisibles sans halo. Palette SÉMANTIQUE (4 teintes), pas un accent unique :
-     sur un tableau de bord la couleur doit porter du sens, pas de la marque. */
+  /* ── jetons ── palette sémantique : l'orange (--now) ne sert QU'À ce qui
+     travaille, pour qu'un coup d'œil suffise. */
   :root{
-    --bg:#0B0E14; --surface:#11151E; --raised:#161B26;
-    --line:#212837; --line-soft:#191F2B;
-    --fg:#E6EAF2; --dim:#8A93A6; --faint:#525B6E;
-    --ok:#4FB286; --warn:#D9A441; --err:#E0645C; --info:#7A8CE0;
+    --bg:#FFFFFF; --raised:#F5F6F7;
+    --line:#E3E5E8; --line-soft:#ECEEF0;
+    --fg:#14161A; --dim:#5B616B; --faint:#6B717B;
+    --now:#FF5A1F; --ok:#1A7A50; --warn:#B45309; --err:#D3122A; --info:#3B5BDB;
     --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
-    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    --sans:"Segoe UI Variable Text","Segoe UI",-apple-system,BlinkMacSystemFont,Roboto,Helvetica,Arial,sans-serif;
   }
-  *{box-sizing:border-box}
+  *{box-sizing:border-box;min-width:0}
   html,body{margin:0;padding:0;background:var(--bg)}
-  body{
-    color:var(--fg);font-family:var(--sans);
-    -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;
-    padding-bottom:calc(20px + env(safe-area-inset-bottom));
-  }
-  /* chiffres à chasse fixe : sinon les KPI tremblent à chaque poll */
-  .m,.pmeta,.kpi,.lbl,.colname,.ev,.tool,.pname,.state-label,footer,.tid,.vd{
-    font-family:var(--mono);font-variant-numeric:tabular-nums;
-  }
-  ::selection{background:rgba(122,140,224,.3)}
-  ::-webkit-scrollbar{width:8px;height:8px}
-  ::-webkit-scrollbar-thumb{background:var(--line);border-radius:4px}
-  ::-webkit-scrollbar-track{background:transparent}
+  body{color:var(--fg);font:15px/1.45 var(--sans);font-variant-numeric:tabular-nums;
+       -webkit-font-smoothing:antialiased;padding-bottom:env(safe-area-inset-bottom)}
+  /* Un KPI sans source ne s'affiche pas « — » : il DISPARAÎT. L'absence se lit
+     comme une absence, un tiret se lirait comme une panne. */
+  [hidden]{display:none !important}
+  :focus-visible{outline:3px solid var(--now);outline-offset:3px;border-radius:4px}
+  h1,h2{margin:0;font-weight:600}
+  code{font-family:var(--mono);font-size:.92em;overflow-wrap:anywhere}
+  .pmeta{font-size:13px;color:var(--faint)}
 
-  /* ── en-tête ──────────────────────────────────────────────────────────── */
-  header{
-    position:sticky;top:0;z-index:10;padding:16px 22px 13px;
-    background:rgba(11,14,20,.82);backdrop-filter:blur(14px) saturate(1.3);
-    border-bottom:1px solid var(--line);
-  }
-  .hrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-  .dot{width:7px;height:7px;border-radius:50%;background:var(--faint);flex:0 0 auto}
-  .dot.run{background:var(--ok);box-shadow:0 0 0 3px rgba(79,178,134,.15),0 0 12px rgba(79,178,134,.5);animation:pulse 2.4s ease-in-out infinite}
-  .dot.stall{background:var(--warn);box-shadow:0 0 0 3px rgba(217,164,65,.14)}
-  .dot.bad{background:var(--err);box-shadow:0 0 0 3px rgba(207,95,95,.14)}
-  .dot.done{background:var(--info);box-shadow:0 0 0 3px rgba(122,140,224,.14)}
-  @keyframes pulse{50%{box-shadow:0 0 0 6px rgba(79,178,134,0),0 0 16px rgba(79,178,134,.7)}}
-  h1{font-family:var(--mono);font-size:14px;font-weight:500;margin:0;letter-spacing:-.005em;color:var(--fg)}
-  .state-label{font-size:10px;letter-spacing:.16em;text-transform:uppercase;color:var(--dim)}
-  .spacer{flex:1 1 auto}
-  .provider-pill{display:flex;align-items:center;gap:8px;min-height:32px;padding:4px 9px 4px 6px;
-    border:1px solid var(--line);border-radius:7px;background:rgba(255,255,255,.035)}
-  .provider-pill[hidden]{display:none}
-  .provider-pill img{width:22px;height:22px;object-fit:contain;border-radius:5px;flex:0 0 auto}
-  .provider-pill img.openai{filter:invert(1)}
-  .provider-pill span{display:flex;flex-direction:column;gap:2px;line-height:1}
-  .provider-pill strong{font-family:var(--mono);font-size:10px;font-weight:600;color:var(--fg)}
-  .provider-pill small{font-family:var(--mono);font-size:8px;letter-spacing:.13em;text-transform:uppercase;color:var(--faint)}
-
-  .kpis{display:flex;flex-wrap:wrap;margin-top:14px;gap:14px 0}
-  .kpi{padding:0 20px 0 0;margin-right:20px;border-right:1px solid var(--line-soft);line-height:1}
-  .kpi:last-child{border-right:0;margin-right:0;padding-right:0}
-  .kpi b{display:block;font-size:19px;font-weight:500;letter-spacing:-.02em;color:var(--fg)}
-  .kpi span{display:block;margin-top:6px;font-size:9px;letter-spacing:.14em;text-transform:uppercase;color:var(--faint)}
-  .kpi.bad b{color:var(--err)} .kpi.warn b{color:var(--warn)} .kpi.cost b{color:var(--info)}
-
-  .banners{margin-top:13px;display:flex;flex-direction:column;gap:6px}
-  .banner{
-    padding:9px 12px;border-radius:4px;font-family:var(--sans);font-size:12.5px;line-height:1.5;
-    background:var(--raised);border:1px solid var(--line);border-left:2px solid var(--faint);color:var(--dim);
-  }
-  .banner.warn{border-left-color:var(--warn);color:#E8C177;background:rgba(217,164,65,.06)}
-  .banner.err{border-left-color:var(--err);color:#EE9089;background:rgba(224,100,92,.07)}
-  .banner.ok{border-left-color:var(--ok);color:#7FC49B;background:rgba(90,180,130,.06)}
-  .banner code{font-family:var(--mono);font-size:11.5px;color:inherit;
-               background:rgba(255,255,255,.05);padding:1px 4px;border-radius:3px}
-
-  /* ── rubans + timeline ────────────────────────────────────────────────── */
-  .ribbons{padding:20px 22px 0}
-  .lbl{font-size:9px;letter-spacing:.16em;text-transform:uppercase;color:var(--faint);
-       display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin:0 0 9px}
-  .ribbon{display:flex;align-items:flex-end;gap:2px;overflow-x:auto;overflow-y:hidden;
-          border-bottom:1px solid var(--line);scrollbar-width:thin}
-  .ribbon.dur{height:54px} .ribbon.cost{height:24px}
-  .bar{flex:0 0 8px;min-height:2px;border-radius:2px 2px 0 0;background:var(--ok);
-       transition:opacity .15s}
-  .ribbon:hover .bar{opacity:.4} .ribbon .bar:hover{opacity:1}
-  .bar.err{background:var(--err)} .bar.maxturns{background:var(--warn)}
-  .bar.c{background:var(--info);opacity:.75}
-  .bar.retry{background-image:repeating-linear-gradient(45deg,rgba(11,14,20,.55) 0 2px,transparent 2px 4px)}
-  .bar.live{background:var(--warn);animation:breathe 2s ease-in-out infinite}
-  .bar.ghost{background:var(--faint);opacity:.22}
-  .ribbon:hover .bar.ghost{opacity:.15} .ribbon .bar.ghost:hover{opacity:.6}
+  /* ── écran principal ── */
+  .screen{min-height:calc(100vh - 57px);padding:26px clamp(16px,4vw,48px) 28px;display:flex;flex-direction:column;gap:20px}
+  header{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px}
+  h1{font-size:18px}
+  .state-label{color:var(--dim)}
+  .state-label::first-letter{text-transform:uppercase}
+  .state{display:inline-flex;align-items:center;gap:8px}
+  .dot{width:9px;height:9px;border-radius:50%;background:#9AA0A9;flex:none}
+  .dot.run{background:var(--now)} .dot.stall{background:#E0A100} .dot.bad{background:var(--err)} .dot.done{background:var(--ok)}
+  body.running .dot.run{animation:breathe 1.8s ease-in-out infinite}
   @keyframes breathe{50%{opacity:.45}}
+  .actions{display:flex;gap:8px}
+  .action{display:inline-flex;align-items:center;gap:8px;min-height:36px;padding:0 15px;border:1px solid var(--line);border-radius:18px;background:var(--bg);font-size:14px;font-weight:600}
+  .action:hover:not(:disabled){background:var(--raised)} .action:disabled{color:var(--dim);cursor:default}
+  .action.main{border-color:var(--fg);background:var(--fg);color:#fff} .action.main:hover:not(:disabled){background:#33373F} .action.main:disabled{color:#fff;opacity:.6}
+  .action.danger{border-color:var(--err);background:var(--err);color:#fff} .action.danger:hover{background:#A90D20}
+  .action svg{width:11px;height:11px;fill:currentColor}
+  dialog{width:min(420px,calc(100vw - 32px));padding:26px;border:0;border-radius:16px;color:var(--fg);box-shadow:0 20px 60px rgba(20,22,26,.25)}
+  dialog::backdrop{background:rgba(20,22,26,.4)}
+  dialog h2{font-size:20px} dialog p{margin:10px 0 0;color:var(--dim)}
+  dialog label{display:block;margin-top:18px;font-size:14px}
+  dialog input{display:block;width:100%;margin:6px 0;padding:9px 12px;border:1px solid var(--faint);border-radius:8px;font:inherit}
+  dialog small{color:var(--dim)}
+  dialog .actions{justify-content:flex-end;margin-top:22px}
+  .cost{margin-left:auto;color:var(--dim)}
+  .cost b{font-size:26px;font-weight:600;letter-spacing:-.02em;color:var(--fg)}
 
-  /* ── grille des tâches ──────────────────────────────────────────────────
-     Une case = un ticket, dans l'ordre de TODO.md, groupée par lot. Le FOND
-     porte l'avancement ; l'INTENSITÉ du vert compte les tours d'examen ; le
-     LISERÉ marque ce qui reste à relire. Trois canaux distincts : toutes les
-     cases vertes sont faites, donc la nuance ne peut jamais se disputer l'axe
-     de l'avancement — elle ne dit que ce que la tâche a coûté.
-     La frise d'avant tenait sur une ligne qui débordait à soixante tickets ;
-     la grille passe à la ligne et se lit sans défiler. */
-  .tgrid{display:flex;flex-direction:column;gap:11px}
+  .banners{display:flex;flex-direction:column;gap:8px}
+  .banner{padding:11px 16px;border-radius:12px;background:var(--raised);overflow-wrap:anywhere}
+  .banner.warn{background:#FFF4DF;color:#6B3A00} .banner.err{background:#FDE7E9;color:#8E0A1B} .banner.ok{background:#E4F4EC;color:#0F5637}
+  .banners.fold .banner:nth-child(n+2){display:none}
+  button{font:inherit;color:inherit;cursor:pointer}
+  .link{align-self:flex-start;min-height:32px;padding:0;border:0;background:none;color:var(--dim);text-decoration:underline;text-underline-offset:3px}
+  .link:hover{color:var(--fg)}
+
+  main{flex:1;display:flex;flex-wrap:wrap;align-items:center;gap:36px 64px}
+  .dial-wrap{flex:1 1 380px;display:flex;justify-content:center}
+  /* La hauteur compte aussi : sur un portable, le cadran doit tenir à l'écran. */
+  .dial{position:relative;width:min(100%,600px,max(300px,100vh - 190px));aspect-ratio:1}
+  .dial svg{display:block;width:100%;height:100%;overflow:visible}
+  .seg{fill:none;stroke-width:56} .seg.todo{stroke:var(--line)} .seg.done{stroke:var(--fg)}
+  .seg.now{stroke-width:64;stroke:#FFB499} .live .seg.now{stroke:var(--now)} .failed .seg.now{stroke:var(--err)}
+  .seg.over{stroke:var(--fg);stroke-width:78}
+  .num{font-size:19px;font-weight:600;text-anchor:middle;dominant-baseline:central;fill:var(--dim)}
+  .num.done{fill:#fff} .num.now{fill:var(--fg)} .failed .num.now{fill:#fff}
+  /* Le reflet et l'onde n'existent dans le SVG que si la boucle est vivante
+     (cf. dialSvg) : un segment qui bouge sur une campagne arrêtée mentirait. */
+  .sweep{fill:none;stroke:#FFD9C9;stroke-width:64;stroke-dasharray:30 100;stroke-dashoffset:30;animation:sweep 1.5s linear infinite}
+  .failed .sweep{stroke:#F7A6AF}
+  .echo{fill:none;stroke:var(--now);stroke-width:56;opacity:0;transform-origin:300px 300px;animation:echo 2.4s ease-out infinite}
+  .failed .echo{stroke:var(--err)}
+  .echo.late{animation-delay:1.2s}
+  @keyframes sweep{to{stroke-dashoffset:-100}}
+  @keyframes echo{from{transform:scale(1);opacity:.5}to{transform:scale(1.13);opacity:0}}
+  .hub{position:absolute;inset:19%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;text-align:center;color:var(--dim);pointer-events:none}
+  .pct{font-size:clamp(64px,10vw,124px);line-height:1;font-family:"Segoe UI Variable Display",var(--sans);font-weight:500;letter-spacing:-.05em;color:var(--fg)}
+  .pct:has(#k-pct:empty){visibility:hidden}
+  .pct small{margin-left:.08em;font-size:.45em;letter-spacing:0;color:var(--dim)}
+  .hub strong{font-size:clamp(17px,2vw,22px);line-height:1.2;font-weight:600;color:var(--fg);overflow-wrap:anywhere}
+
+  aside{flex:1 1 320px;max-width:460px;display:flex;flex-direction:column;gap:24px}
+  .now{display:flex;flex-direction:column;gap:12px}
+  .now h2{margin-top:3px;font-size:26px;line-height:1.18;letter-spacing:-.02em;overflow-wrap:anywhere}
+  .now h2.warn{color:var(--err)} .now h2.check{color:var(--warn)}
+  .now-id,.now-note{color:var(--dim);overflow-wrap:anywhere}
+  .stages{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;font-size:14px;color:var(--dim)}
+  .stages i{display:block;height:4px;margin-bottom:7px;border-radius:4px;background:var(--line)}
+  .stages .past i{background:var(--fg)} .stages .on{color:var(--fg)} .stages .on i{background:var(--now)}
+  .facts{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px 20px;padding:15px 0;border:solid var(--line);border-width:1px 0;font-size:14px;color:var(--dim)}
+  .facts b,.facts strong{display:block;font-size:17px;font-weight:600;color:var(--fg)}
+  .provider-pill{display:flex;align-items:center;gap:9px}
+  .provider-pill img{width:24px;height:24px;object-fit:contain}
+  .provider-pill small{font-size:14px}
+  .feed{display:flex;flex-direction:column;gap:8px;font-size:14px;color:var(--dim)}
+  .feed div{display:grid;grid-template-columns:62px minmax(0,1fr);gap:10px}
+  .feed time{color:var(--faint)}
+  .feed span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .feed div:first-child span{color:var(--fg)} .feed .rl span{color:var(--warn)} .feed .ko span{color:var(--err)}
+
+  /* ── détails repliés ── */
+  details{border-top:1px solid var(--line)}
+  summary{display:flex;align-items:center;min-height:56px;padding:0 clamp(16px,4vw,48px);font-weight:600;cursor:pointer}
+  summary:focus-visible{outline-offset:-4px}
+  summary::before{content:'';width:8px;height:8px;margin-right:12px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(-45deg)}
+  details[open] summary::before{transform:rotate(45deg)}
+  .more{padding:8px clamp(16px,4vw,48px) 32px;display:flex;flex-direction:column;gap:24px}
+  .kpis{display:flex;flex-wrap:wrap;gap:14px 0}
+  .kpi{padding-right:28px;font-size:14px;color:var(--dim)}
+  .kpi b{display:block;font-size:20px;line-height:1.25;font-weight:600;color:var(--fg)}
+  .kpi.bad b{color:var(--err)} .kpi.warn b{color:var(--warn)}
+  .lbl{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 16px;margin-bottom:9px;font-size:14px;color:var(--dim)}
+  .ribbon{display:flex;align-items:flex-end;gap:2px;height:54px;overflow-x:auto;overflow-y:hidden;border-bottom:1px solid var(--line);scrollbar-width:thin}
+  .bar{flex:0 0 8px;min-height:2px;border-radius:2px 2px 0 0;background:var(--fg)}
+  .bar.err{background:var(--err)} .bar.maxturns{background:#E0A100}
+  .bar.retry{background-image:repeating-linear-gradient(45deg,rgba(255,255,255,.6) 0 2px,transparent 2px 4px)}
+  .bar.live{background:var(--now)} .bar.ghost{background:var(--line)}
+
+  /* Une case = un ticket. Le FOND porte l'avancement, l'INTENSITÉ du vert les
+     tours d'examen, le LISERÉ ce qui reste à relire. */
+  .tgrid{display:flex;flex-direction:column;gap:13px}
   .gl{display:flex;flex-direction:column;gap:6px}
-  .glh{display:flex;justify-content:space-between;align-items:baseline;gap:10px;
-       font-family:var(--mono);font-size:9px;letter-spacing:.14em;text-transform:uppercase;
-       color:var(--faint)}
-  .glh .n{color:var(--dim)} .glh .n.full{color:var(--ok)}
+  .glh{display:flex;justify-content:space-between;gap:10px;font-size:14px;color:var(--dim)}
+  .glh .n,.colname span:last-child{flex:none} .glh .n.full{color:var(--ok)}
   .gc{display:flex;flex-wrap:wrap;gap:4px}
-  .cell{flex:0 0 auto;width:14px;height:14px;border-radius:2px;background:var(--faint);
-        opacity:.32;cursor:help}
+  .cell{flex:none;width:16px;height:16px;border-radius:3px;background:var(--faint);opacity:.28;cursor:help}
   .cell.g1{background:var(--ok);opacity:.34}
   .cell.g2{background:var(--ok);opacity:.56}
   .cell.g3{background:var(--ok);opacity:.78}
   .cell.g4{background:var(--ok);opacity:1}
   .cell.now{background:var(--warn);opacity:1}
   .cell.ko{background:var(--err);opacity:1}
-  /* Le battement ne bat QUE si le verrou est posé — même règle que l'anneau de
-     la carte en cours. Une case qui respire alors que plus rien ne tourne
-     serait un mensonge, et c'est précisément ce qu'un tableau de bord de
-     supervision ne doit jamais faire. */
   body.running .cell.now,body.running .cell.ko{animation:breathe 2s ease-in-out infinite}
   .cell.st{box-shadow:inset 0 -3px 0 var(--warn)}
   .cell.fx{box-shadow:inset 0 -3px 0 var(--err)}
-  /* Pas d'estompage des voisines comme dans les rubans : ici l'opacité PORTE
-     une valeur, la ternir effacerait ce qu'on est en train de lire. */
-  .cell:hover{outline:1.5px solid var(--fg);outline-offset:1.5px}
-  .gtip{position:fixed;z-index:40;max-width:330px;pointer-events:none;display:none;
-        background:var(--raised);border:1px solid var(--line);border-radius:5px;
-        box-shadow:0 10px 30px rgba(0,0,0,.55);padding:10px 12px}
+  .cell:hover{outline:2px solid var(--fg);outline-offset:1px}
+  .gtip{position:fixed;z-index:40;max-width:330px;pointer-events:none;display:none;padding:12px 14px;border-radius:12px;
+        background:var(--fg);color:#fff;font-size:14px;box-shadow:0 10px 30px rgba(0,0,0,.25)}
   .gtip.on{display:block}
-  .gtip .h{display:flex;gap:8px;align-items:baseline;margin-bottom:6px}
-  .gtip .i{font-family:var(--mono);font-size:9.5px;font-weight:600;letter-spacing:.1em;color:var(--dim)}
-  .gtip .s{font-family:var(--mono);font-size:9px;letter-spacing:.16em;text-transform:uppercase}
-  .gtip .l{font-family:var(--mono);font-size:9px;letter-spacing:.14em;text-transform:uppercase;
-           color:var(--faint);margin-left:auto}
-  .gtip .t{font-size:12.5px;line-height:1.5;color:var(--fg)}
-  .gtip .m{margin-top:8px;padding-top:8px;border-top:1px solid var(--line);
-           font-family:var(--mono);font-size:10px;line-height:1.6;color:var(--dim)}
-  .glegend{display:flex;flex-wrap:wrap;gap:8px 16px;margin-top:14px;font-family:var(--mono);
-           font-size:9px;letter-spacing:.13em;text-transform:uppercase;color:var(--faint)}
-  .glegend i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px;vertical-align:0}
-  /* Un KPI sans source ne s'affiche pas « — » : il DISPARAÎT. Un tiret occupe
-     la place d'une mesure et se lit comme une panne ; l'absence se lit comme
-     une absence. C'est ce qui rend l'en-tête juste sur un moteur ancien. */
-  [hidden]{display:none !important}
+  .gtip .h{display:flex;gap:10px;margin-bottom:5px;font-weight:600} .gtip .l{margin-left:auto;font-weight:400;color:#B4B9C1}
+  .gtip .m{margin-top:7px;font-size:13px;color:#B4B9C1}
+  .glegend,.flow-legend{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:12px;font-size:13px;color:var(--dim)}
+  .glegend i,.flow-legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px}
 
-  .flow-wrap{padding:22px 22px 0}
-  .flow{display:flex;gap:1px;height:26px;align-items:stretch;border-radius:4px;
-        overflow:hidden;background:var(--surface);border:1px solid var(--line)}
-  .step{flex:1 1 auto;min-width:2px;background:var(--ok);opacity:.72;transition:opacity .12s}
-  .flow:hover .step{opacity:.3} .flow .step:hover{opacity:1}
-  .step.ko{background:var(--err);opacity:.95}
-  .step.think{background:var(--faint);opacity:.4}
-  .step.say{background:var(--info);opacity:.5}
-  .step.now{background:var(--warn);opacity:1;animation:breathe 1.5s ease-in-out infinite}
-  .flow-legend{display:flex;gap:16px;flex-wrap:wrap;margin-top:9px;font-family:var(--mono);
-               font-size:9px;letter-spacing:.13em;text-transform:uppercase;color:var(--faint)}
-  .flow-legend i{display:inline-block;width:7px;height:7px;border-radius:2px;margin-right:5px;vertical-align:0}
-  /* Témoin d'activité : ambre = un outil tourne, gris = le modèle compose.
-     Même couleur que le segment `.now` du flux — c'est la même information. */
-  .flow-live{display:inline-flex;align-items:center;gap:7px;color:var(--warn)}
-  .flow-live.think{color:var(--dim)}
-  .flow-live b{display:inline-flex;gap:3px}
-  .flow-live b i{width:4px;height:4px;border-radius:50%;background:currentColor;animation:ld 1.2s ease-in-out infinite}
-  .flow-live b i:nth-child(2){animation-delay:.2s}
-  .flow-live b i:nth-child(3){animation-delay:.4s}
-  @keyframes ld{0%,100%{opacity:.2}50%{opacity:1}}
+  .flow{display:flex;gap:1px;height:26px;border-radius:6px;overflow:hidden;background:var(--raised)}
+  .step{flex:1 1 auto;min-width:2px;background:var(--fg)}
+  .step.ko{background:var(--err)} .step.think{background:#C9CDD3} .step.say{background:var(--info);opacity:.55}
+  .step.now{background:var(--now)}
 
-  /* ── onglets ──────────────────────────────────────────────────────────── */
-  /* Cinq panneaux en grille, c'était cinq boîtes qui défilaient chacune dans
-     son coin — et un flux plafonné à 46vh qu'il fallait aller chercher en bas
-     de page. Un seul panneau à la fois, sur toute la hauteur restante : ce
-     qu'on regarde, on le regarde en entier. */
-  main{padding:0 22px 22px;display:flex;flex-direction:column;min-height:calc(100vh - 150px)}
-  .tabs{display:flex;align-items:center;gap:6px;padding:14px 0 12px;flex-wrap:wrap}
-  button.tab{font-family:var(--mono);font-size:10px;letter-spacing:.12em;text-transform:uppercase;
-             background:none;border:1px solid transparent;border-radius:4px;color:var(--faint);
-             cursor:pointer;padding:5px 10px}
-  button.tab:hover{color:var(--fg)}
-  button.tab.on{color:var(--fg);border-color:var(--line);background:var(--raised)}
-  .pane{display:none;flex:1 1 auto;min-height:0}
-  .pane.on{display:flex;flex-direction:column}
-  .pane.on > .board,.pane.on > .stream,.pane.on > .tools,.pane.on > .chart,
-  .pane.on > .tgrid-wrap{flex:1 1 auto;min-height:0;max-height:none;overflow:auto}
-  .tgrid-wrap{padding:14px}
-  /* Seul panneau qui NE s'''étire pas : la grille est courte par nature, et un
-     cadre vide de six cents pixels sous une légende n'''est pas de la place
-     libre, c'''est du vide encadré. Les autres onglets, eux, ont de quoi le
-     remplir. */
-  .pane.on#pane-tasks{flex:0 0 auto}
-  .chart{padding:20px 22px}
-  section.panel{background:var(--surface);border:1px solid var(--line);border-radius:6px;overflow:hidden}
-  .phead{display:flex;justify-content:space-between;align-items:center;gap:10px;
-         padding:11px 14px;border-bottom:1px solid var(--line-soft);background:var(--raised)}
-  .pname{font-size:10px;font-weight:500;letter-spacing:.15em;text-transform:uppercase;color:var(--dim)}
-  .pmeta{font-size:10px;color:var(--faint)}
-  button.ghost{font-family:var(--mono);font-size:10px;letter-spacing:.08em;background:none;
-               border:1px solid var(--line);border-radius:4px;color:var(--dim);cursor:pointer;padding:3px 8px}
-  button.ghost:hover{color:var(--fg);border-color:var(--faint);background:rgba(255,255,255,.03)}
+  .tabs{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+  .tabs label{margin-right:12px;color:var(--dim)}
+  select{min-height:36px;padding:0 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);font:inherit}
+  .tab,button.ghost{min-height:36px;padding:0 13px;border:0;border-radius:999px;background:none;color:var(--dim)}
+  .tab:hover,button.ghost:hover{color:var(--fg)} .tab.on,button.ghost{background:var(--raised);color:var(--fg)}
+  .tab.on{font-weight:600}
+  .pane{display:none} .pane.on{display:block}
+  .phead{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:4px 16px;margin:16px 0 14px}
+  .pname{font-size:18px;font-weight:600}
+  .stream{max-height:60vh;overflow-y:auto}
+  .ev{display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:10px;align-items:baseline;padding:7px 0;border-bottom:1px solid var(--line-soft);font-size:14px}
+  .ev .g,.ev .r{color:var(--faint)} .ev .r{font-size:13px}
+  .ev .d{color:var(--dim);overflow-wrap:anywhere} .ev .d b,.ev.say .d{color:var(--fg)}
+  .ev.ok .g{color:var(--ok)} .ev.ko .d,.ev.ko .d b,.ev.ko .g{color:var(--err)} .ev.rl .d,.ev.rl .g{color:var(--warn)}
+  .vd{margin-left:8px;color:var(--ok)} .vd.ko{color:var(--err)}
 
-  /* ── board ────────────────────────────────────────────────────────────── */
-  .board{display:flex;gap:14px;overflow-x:auto;padding:14px;align-items:flex-start}
-  .col{flex:0 0 238px;min-width:238px}
-  .col.shut{flex:0 0 auto;min-width:0}
-  .colname{font-size:9.5px;font-weight:500;letter-spacing:.13em;text-transform:uppercase;color:var(--dim);
-           display:flex;justify-content:space-between;gap:10px;padding:0 1px 9px;
-           border-bottom:1px solid var(--line-soft);margin-bottom:11px}
-  .col.shut .colname{border-bottom:0;white-space:nowrap;padding:5px 10px;
-                     border:1px solid var(--line-soft);border-radius:4px;margin-bottom:0}
-  .col.shut .colname .n{color:var(--ok)}
+  .board{display:flex;align-items:flex-start;gap:16px;overflow-x:auto;padding-bottom:8px}
+  .col{flex:0 0 min(270px,80vw)} .col.shut{flex:none}
+  .colname{display:flex;justify-content:space-between;gap:12px;margin-bottom:10px;font-weight:600}
+  .col.shut .colname{margin:0;padding:7px 13px;border-radius:999px;background:var(--raised);white-space:nowrap}
+  .col.shut .n{color:var(--ok)}
   .cards{display:flex;flex-direction:column;gap:8px}
-  .task{position:relative;background:var(--raised);border:1px solid var(--line-soft);border-left:2px solid var(--line);
-        border-radius:4px;padding:9px 11px}
-  /* Bilan par tâche, lu dans PROGRESS.md : ✓ = entrée de journal avec tests
-     verts, ⚠ = cochée sans entrée (sauvetage ?) ou sans bilan vert. */
-  .tmark{position:absolute;top:8px;right:10px;font-size:11px;line-height:1;cursor:help}
-  .tmark.ok{color:var(--ok)} .tmark.warn{color:var(--warn)}
-  .task.done:has(.tmark.warn){opacity:.75}
-  .task.cur{border-left-color:var(--warn);background:rgba(217,164,65,.05)}
-  /* Bordure qui tourne autour de la tâche RÉELLEMENT en cours (`.now` = la
-     première non cochée du TODO entier, pas de chaque lot), et seulement quand
-     la boucle tourne pour de bon — le verrou tranche. Une carte qui « charge »
-     alors que plus rien ne tourne serait un mensonge, et c'est précisément ce
-     qu'on ne veut pas d'un tableau de bord de supervision. */
+  .task{position:relative;padding:11px 13px;border-radius:12px;background:var(--raised);font-size:14px}
+  .task.done .tid,.task.done .tt{opacity:.7}
+  .task.now{background:#FFF0EA}
+  /* Bordure qui tourne autour de la tâche en travaux, verrou posé seulement. */
   @property --spin-ang{syntax:'<angle>';initial-value:0deg;inherits:false}
-  /* La carte en cours passe au vert, liseré et teinte compris : garder le bord
-     ambre de `.cur` sous un anneau vert donnerait deux signaux sur un objet. */
-  .task.now{position:relative;border-left-color:var(--ok);background:rgba(79,178,134,.06)}
   body.running .task.now::before{
-    content:'';position:absolute;inset:-1px;border-radius:5px;padding:1px;pointer-events:none;
-    background:conic-gradient(from var(--spin-ang),transparent 0deg,var(--ok) 45deg,
-               #8FE3BE 75deg,var(--ok) 105deg,transparent 150deg,transparent 360deg);
+    content:'';position:absolute;inset:0;border-radius:12px;padding:2px;pointer-events:none;
+    background:conic-gradient(from var(--spin-ang),transparent 0deg,var(--now) 90deg,transparent 180deg);
     -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);
             mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);
     -webkit-mask-composite:xor;mask-composite:exclude;
     animation:spin-border 2.2s linear infinite;
   }
   @keyframes spin-border{to{--spin-ang:360deg}}
-  /* Sans @property (navigateur ancien), l'angle ne s'interpole pas : la bordure
-     reste posée sans tourner. Dégradation acceptable — jamais de disparition. */
-  @media (prefers-reduced-motion:reduce){body.running .task.now::before{animation:none}}
-  .task.done{opacity:.4}
-  .task.done .tt{text-decoration:line-through;text-decoration-thickness:1px;color:var(--dim)}
-  .tid{font-size:9.5px;font-weight:600;color:var(--faint);letter-spacing:.1em}
-  .tmodel{font-size:9.5px;font-weight:600;color:var(--warn);letter-spacing:.05em;margin-top:2px}
-  .tt{font-size:12.5px;line-height:1.5;margin-top:4px;color:var(--fg)}
+  .tmark{position:absolute;top:10px;right:12px;cursor:help}
+  .tmark.ok{color:var(--ok)} .tmark.warn{color:var(--warn)}
+  .tid{font-weight:600} .tmodel{font-size:13px;color:var(--dim)} .tt{overflow-wrap:anywhere}
 
-  /* ── flux ─────────────────────────────────────────────────────────────── */
-  .stream{max-height:46vh;overflow-y:auto}
-  .ev{display:grid;grid-template-columns:14px 1fr auto;gap:9px;align-items:baseline;
-      padding:6px 14px;border-bottom:1px solid var(--line-soft);font-size:11.5px;line-height:1.5}
-  .ev:last-child{border-bottom:0}
-  .ev .g{color:var(--faint);text-align:center}
-  .ev .d{color:var(--dim);overflow-wrap:anywhere}
-  .ev .d b{font-weight:500;color:var(--fg)}
-  .ev .r{color:var(--faint);white-space:nowrap;font-size:10px}
-  .ev.ok .g{color:var(--ok)}
-  .ev.ko{background:rgba(224,100,92,.07)} .ev.ko .d,.ev.ko .d b,.ev.ko .g{color:var(--err)}
-  .ev.sys .d{color:var(--faint)}
-  .ev.rl{background:rgba(217,164,65,.08)} .ev.rl .d,.ev.rl .g{color:var(--warn)}
-  .ev.say{background:rgba(122,140,224,.05)}
-  .ev.say .d{color:var(--fg);font-family:var(--sans);font-size:12.5px;line-height:1.55}
-  .ev.say .g{color:var(--info)}
-  .ev.think .d{color:var(--faint);font-style:italic}
-  .vd{font-size:9.5px;padding:1px 5px;margin-left:7px;border:1px solid var(--ok);
-      color:var(--ok);border-radius:3px;white-space:nowrap}
-  .vd.ko{border-color:var(--err);color:var(--err)}
-  @media (max-width:620px){.ev{grid-template-columns:14px 1fr}.ev .r{grid-column:2}}
+  .tools{display:flex;flex-direction:column;gap:10px;max-width:620px}
+  .tool{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px}
+  .tool .n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .tool .track{grid-column:1/-1;height:4px;border-radius:4px;background:var(--line);overflow:hidden}
+  .tool .fill{display:block;height:100%;background:var(--fg)}
+  #budget{overflow-x:auto} #budget svg{min-width:640px}
+  footer{font-size:13px;color:var(--faint);overflow-wrap:anywhere}
 
-  /* ── outils ───────────────────────────────────────────────────────────── */
-  .tools{padding:14px;display:flex;flex-direction:column;gap:9px}
-  .tool{display:grid;grid-template-columns:1fr 32px;gap:8px;align-items:center;font-size:11.5px;color:var(--dim)}
-  .tool .n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg)}
-  .tool .c{text-align:right;color:var(--faint)}
-  .tool .track{grid-column:1/-1;height:2px;background:var(--line);border-radius:2px;overflow:hidden}
-  .tool .fill{height:100%;background:var(--info);opacity:.8}
-
-  footer{padding:0 22px;font-size:9.5px;color:var(--faint);display:flex;gap:14px;flex-wrap:wrap}
-  :focus-visible{outline:2px solid var(--info);outline-offset:2px;border-radius:2px}
   @media (max-width:620px){
-    header{padding:14px 16px 11px} .ribbons,.flow-wrap{padding-left:16px;padding-right:16px}
-    main{padding:16px;gap:14px} footer{padding:0 16px}
-    .kpi{padding-right:14px;margin-right:14px} .kpi b{font-size:17px}
-    .col{flex:0 0 80vw;min-width:80vw}
+    .ev{grid-template-columns:16px minmax(0,1fr)} .ev .r{grid-column:2}
   }
   @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
-
-  /* Voile de fin — le SEUL élément modal du tableau de bord, et le seul qui
-     interrompe : la fin d'une session est l'unique moment où il n'y a plus rien
-     à surveiller, et où continuer à regarder des KPI figés fait perdre du temps. */
-  .veil{position:fixed;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;
-        background:rgba(11,14,20,.84);cursor:pointer}
-  .veil[hidden]{display:none}
-  .veil-card{text-align:center;padding:38px 54px;border:1px solid var(--line);border-radius:14px;
-             background:var(--raised);box-shadow:0 24px 60px rgba(0,0,0,.55);max-width:min(88vw,620px)}
-  .veil-card b{display:block;font:700 58px/1 var(--mono);letter-spacing:.14em;color:var(--ok)}
-  .veil-card.warn b{color:var(--warn)}
-  .veil-card p{margin:16px 0 10px;color:var(--fg);font:13px/1.65 var(--sans)}
 </style>
 </head>
 <body>
 
-<div class="veil" id="veil" hidden>
-  <div class="veil-card" id="veil-card">
-    <b id="veil-title">DONE</b>
-    <p id="veil-sub"></p>
-    <span class="pmeta">click or Esc to close</span>
-  </div>
-</div>
-
+<div class="screen">
 <header>
-  <div class="hrow">
-    <span class="dot" id="dot"></span>
-    <h1 id="runname">harness</h1>
-    <span class="state-label" id="statelabel">connecting…</span>
-    <span class="spacer"></span>
-    <span class="provider-pill" id="provider-pill" hidden>
-      <img id="provider-logo" alt="">
-      <span><strong id="provider-name"></strong><small id="provider-role"></small></span>
-    </span>
-    <span class="pmeta" id="clock"></span>
-  </div>
-  <div class="kpis">
-    <div class="kpi" id="w-turn"><b id="k-turn">—</b><span>turn</span></div>
-    <div class="kpi cost" id="w-spent"><b id="k-spent">—</b><span>total cost</span></div>
-    <div class="kpi" id="w-tokens"><b id="k-tokens">—</b><span>total tokens</span></div>
-    <div class="kpi" id="w-live"><b id="k-live">—</b><span>current turn</span></div>
-    <div class="kpi" id="w-ctx"><b id="k-ctx">—</b><span>agent context</span></div>
-    <div class="kpi" id="w-todo"><b id="k-todo">—</b><span>tasks</span></div>
-    <div class="kpi" id="w-med"><b id="k-med">—</b><span>median duration</span></div>
-    <div class="kpi" id="w-fail"><b id="k-fail">—</b><span>failures</span></div>
-    <div class="kpi" id="w-verdict"><b id="k-verdict">—</b><span>suite (by the loop)</span></div>
-    <div class="kpi" id="w-guards"><b id="k-guards">—</b><span>guardrails</span></div>
-    <div class="kpi" id="w-retry"><b id="k-retry">—</b><span>resumes / API retries</span></div>
-  </div>
-  <div class="banners" id="banners"></div>
+  <h1 id="runname">harness</h1>
+  <span class="state" role="status"><span class="dot" id="dot"></span><span class="state-label" id="statelabel">connecting…</span></span>
+  <span class="actions">
+    <button class="action main" id="act-start" type="button" hidden><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1 0l9 5-9 5z"/></svg><span id="act-start-label">Start</span></button>
+    <button class="action" id="act-pause" type="button" title="Finish this turn, check it, save it, then stop" hidden><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1 0h3v10H1zM6 0h3v10H6z"/></svg><span id="act-pause-label">Pause</span></button>
+    <button class="action" id="act-stop" type="button" title="Cut the agent off now" hidden><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M0 0h10v10H0z"/></svg><span id="act-stop-label">Stop</span></button>
+  </span>
+  <span class="cost" id="w-spent" hidden><b id="k-spent"></b> <span id="k-cap"></span></span>
 </header>
 
-<div class="ribbons">
-  <div id="w-dur">
-    <div class="lbl"><span>duration per turn · striped = API retry · amber = max_turns · grey = forecast</span><span id="rib-note"></span></div>
-    <div class="ribbon dur" id="rib-dur"></div>
-  </div>
-</div>
-
-<div class="flow-wrap" id="w-flow">
-  <div class="lbl"><span>current turn flow · width = time spent</span>
-    <span style="display:inline-flex;gap:14px;align-items:center">
-      <span class="flow-live" id="flow-live" hidden><b><i></i><i></i><i></i></b><span id="flow-live-txt"></span></span>
-      <span id="flow-note"></span>
-    </span></div>
-  <div class="flow" id="flow"></div>
-  <div class="flow-legend">
-    <span><i style="background:var(--ok)"></i>step ok</span>
-    <span><i style="background:var(--err)"></i>failed</span>
-    <span><i style="background:var(--info);opacity:.5"></i>message</span>
-    <span><i style="background:var(--faint);opacity:.4"></i>thinking</span>
-    <span><i style="background:var(--warn)"></i>in progress</span>
-  </div>
-</div>
+<div class="banners fold" id="banners"></div>
+<button class="link" id="more-alerts" type="button" hidden></button>
 
 <main>
+  <div class="dial-wrap"><div class="dial" id="dial" tabindex="0" role="group" aria-label="Tasks, browse with the arrow keys">
+    <svg viewBox="0 0 600 600" role="img" aria-labelledby="k-todo-long"><g id="dial-ring"></g><path class="seg over" id="dial-over" d=""/></svg>
+    <div class="hub" id="hub-rest"><div class="pct"><span id="k-pct"></span><small>%</small></div><span id="k-todo-long"></span></div>
+    <div class="hub" id="hub-over" aria-live="polite" hidden><span id="over-id"></span><strong id="over-title"></strong><span id="over-meta"></span></div>
+  </div></div>
+
+  <aside>
+    <section class="now">
+      <div><div class="now-id" id="now-id"></div><h2 id="now-title"></h2></div>
+      <div class="stages" id="stages"></div>
+      <div class="now-note" id="now-note"></div>
+    </section>
+    <section class="facts">
+      <div id="w-turn" hidden>Turn<b id="k-turn">—</b></div>
+      <div id="w-live" hidden>This turn<b id="k-live">—</b></div>
+      <div class="provider-pill" id="provider-pill" hidden>
+        <img id="provider-logo" alt="">
+        <div><small id="provider-role"></small><strong id="provider-name"></strong></div>
+      </div>
+    </section>
+    <section class="feed" id="feed" aria-label="Log"></section>
+  </aside>
+</main>
+</div>
+
+<details id="details">
+<summary>Details</summary>
+<div class="more">
+  <div class="kpis">
+    <div class="kpi" id="w-todo"><b id="k-todo">—</b><span>tasks</span></div>
+    <div class="kpi" id="w-verdict"><b id="k-verdict">—</b><span>suite (by the loop)</span></div>
+    <div class="kpi" id="w-guards"><b id="k-guards">—</b><span>guardrails</span></div>
+    <div class="kpi" id="w-fail"><b id="k-fail">—</b><span>failures</span></div>
+    <div class="kpi" id="w-med"><b id="k-med">—</b><span>median duration</span></div>
+    <div class="kpi" id="w-tokens"><b id="k-tokens">—</b><span>total tokens</span></div>
+    <div class="kpi" id="w-ctx"><b id="k-ctx">—</b><span>agent context</span></div>
+    <div class="kpi" id="w-retry"><b id="k-retry">—</b><span>resumes / API retries</span></div>
+  </div>
+
+  <div id="w-dur">
+    <div class="lbl"><span>Duration per turn · striped = API retry · amber = max_turns · grey = forecast</span><span id="rib-note"></span></div>
+    <div class="ribbon" id="rib-dur"></div>
+  </div>
+
+  <div id="w-flow">
+    <div class="lbl"><span>Current turn flow · width = time spent</span>
+      <span id="flow-note"></span></div>
+    <div class="flow" id="flow"></div>
+    <div class="flow-legend">
+      <span><i style="background:var(--fg)"></i>step ok</span>
+      <span><i style="background:var(--err)"></i>failed</span>
+      <span><i style="background:var(--info);opacity:.5"></i>message</span>
+      <span><i style="background:#C9CDD3"></i>thinking</span>
+      <span><i style="background:var(--now)"></i>in progress</span>
+    </div>
+  </div>
+
+  <div>
   <nav class="tabs">
-    <label>Statistics <select id="history-scope" class="ghost"><option value="session">current session</option><option value="campaign">whole campaign</option></select></label>
-    <button class="tab on" data-tab="tasks"   type="button">tasks</button>
-    <button class="tab"    data-tab="board"   type="button">batches · todo</button>
-    <button class="tab"    data-tab="review"  type="button">human review</button>
-    <button class="tab"    data-tab="stream"  type="button">live · current turn</button>
-    <button class="tab"    data-tab="tools"   type="button">turn tools</button>
-    <button class="tab"    data-tab="budget"  type="button">budget</button>
-    <button class="tab"    data-tab="looplog" type="button">supervision</button>
+    <label>Statistics <select id="history-scope"><option value="session">current session</option><option value="campaign">whole campaign</option></select></label>
+    <button class="tab on" data-tab="tasks"   type="button">Tasks</button>
+    <button class="tab"    data-tab="board"   type="button">Batches</button>
+    <button class="tab"    data-tab="review"  type="button">Human review</button>
+    <button class="tab"    data-tab="stream"  type="button">Live</button>
+    <button class="tab"    data-tab="tools"   type="button">Tools</button>
+    <button class="tab"    data-tab="budget"  type="button">Budget</button>
+    <button class="tab"    data-tab="looplog" type="button">Supervision</button>
   </nav>
 
-  <section class="panel pane on" id="pane-tasks">
+  <section class="pane on" id="pane-tasks">
     <div class="phead">
-      <span class="pname">tasks</span>
+      <span class="pname">Tasks</span>
       <span class="pmeta" id="rib-todo-note"></span>
     </div>
     <div class="tgrid-wrap">
@@ -471,58 +397,74 @@
     </div>
   </section>
 
-  <section class="panel pane" id="pane-board">
+  <section class="pane" id="pane-board">
     <div class="phead">
-      <span class="pname">batches · TODO.md</span>
+      <span class="pname">Batches · TODO.md</span>
       <span class="pmeta"><button class="ghost" id="toggle-done" type="button">expand finished batches</button></span>
     </div>
     <div class="board" id="board"></div>
   </section>
 
-  <section class="panel pane" id="pane-review">
+  <section class="pane" id="pane-review">
     <div class="phead">
-      <span class="pname">human review</span>
+      <span class="pname">Human review</span>
       <span class="pmeta" id="review-meta"></span>
     </div>
     <div class="stream" id="review"></div>
   </section>
 
-  <section class="panel pane" id="pane-stream">
+  <section class="pane" id="pane-stream">
     <div class="phead">
-      <span class="pname">live · current turn</span>
+      <span class="pname">Live · current turn</span>
       <span class="pmeta" id="live-meta"></span>
     </div>
     <div class="stream" id="stream"></div>
   </section>
 
-  <section class="panel pane" id="pane-tools">
+  <section class="pane" id="pane-tools">
     <div class="phead">
-      <span class="pname">turn tools</span>
+      <span class="pname">Turn tools</span>
       <span class="pmeta" id="tools-meta"></span>
     </div>
     <div class="tools" id="tools"></div>
   </section>
 
-  <section class="panel pane" id="pane-budget">
+  <section class="pane" id="pane-budget">
     <div class="phead">
-      <span class="pname">budget · spent, projected, cap</span>
+      <span class="pname">Budget · spent, projected, cap</span>
       <span class="pmeta" id="budget-meta"></span>
     </div>
     <div class="chart" id="budget"></div>
   </section>
 
-  <section class="panel pane" id="pane-looplog">
+  <section class="pane" id="pane-looplog">
     <div class="phead">
-      <span class="pname">supervision · what the loop decides</span>
+      <span class="pname">Supervision · what the loop decides</span>
       <span class="pmeta" id="loop-meta"></span>
     </div>
     <div class="stream" id="looplog"></div>
   </section>
-</main>
+  </div>
+  <footer><span id="src-info"></span></footer>
+</div>
+</details>
 
 <div class="gtip" id="gtip"></div>
 
-<footer><span id="src-info"></span></footer>
+<dialog id="ask-start" aria-labelledby="ask-start-title"><form method="dialog">
+  <h2 id="ask-start-title">Start the campaign?</h2>
+  <p>The agent works on its own and spends money until it is done, or reaches a limit.</p>
+  <label>Spending limit for this run, in dollars
+    <input id="start-cost" type="number" min="0.01" max="999999" step="any" inputmode="decimal"></label>
+  <small>Empty: the limit set in <code>project.sh</code>.</small>
+  <div class="actions"><button class="action" type="button" onclick="this.closest('dialog').close()">Cancel</button><button class="action main" type="submit" value="start">Start</button></div>
+</form></dialog>
+<dialog id="ask-stop" aria-labelledby="ask-stop-title"><form method="dialog">
+  <h2 id="ask-stop-title">Stop right now?</h2>
+  <p>The agent is cut off in the middle of its turn. Its work so far stays in the folder, unchecked, and the next start picks it up.</p>
+  <p>To let it finish first, use Pause.</p>
+  <div class="actions"><button class="action" type="button" onclick="this.closest('dialog').close()" autofocus>Cancel</button><button class="action danger" type="submit" value="stop">Stop now</button></div>
+</form></dialog>
 
 <script>
 /* ============================================================================
@@ -576,9 +518,16 @@ const S = {
   turnStart: null,         // Last-Modified de turn-N.prompt.md = début du tour
   lastLineAt: null,        // quand on a vu la dernière ligne arriver
   showDone: false,
+  showAlerts: false,
+  controls: false,         // le serveur accepte-t-il Start / Pause / Stop ?
+  action: '',              // commande envoyée, réponse attendue
+  actionError: '',         // refus de la dernière commande
   ok: false,
-  veilKey: null,           // signature de l'arrêt en cours d'affichage
-  veilDismissed: null,     // signature de l'arrêt que l'utilisateur a fermé
+  drawn: {},               // derniers contenus écrits (cf. put) : les réécrire effacerait la sélection et relancerait l'animation
+  segments: [],            // un par tâche {id, title, meta}, pour le survol
+  spans: [],               // leurs angles
+  hover: -1,               // segment montré au centre, -1 = aucun
+  workSegment: -1,         // celui en travaux : le clavier part de là
 };
 
 /* ---------- helpers HTTP ---------------------------------------------------
@@ -979,7 +928,9 @@ function taskStats(rows){
   return by;
 }
 
-function taskGrid(lots, audits, stats){
+/* work : la tâche en travaux selon la boucle, même déjà cochée (tour de
+   retouches). Sans elle, la première case vide. */
+function taskGrid(lots, audits, stats, work){
   const blocs = [];
   let currentSeen = false;
   for (const lot of lots){
@@ -987,20 +938,20 @@ function taskGrid(lots, audits, stats){
     let done = 0;
     for (const t of lot.tasks){
       if (t.done) done++;
-      const now = !t.done && !currentSeen;
+      const now = work ? t === work : !t.done && !currentSeen;
       if (now) currentSeen = true;
       const a = (audits && t.id) ? audits[t.id] : null;
       const s = (stats  && t.id) ? stats[t.id]  : null;
 
       let k, etat;
-      if (t.done){
-        k = 'g' + Math.min(4, Math.max(1, a ? a.rounds : 1));
-        etat = 'done';
-      } else if (now && s && s.lastRc){
+      if (now && s && s.lastRc){
         k = 'ko';
         etat = 'in progress — the last turn failed (rc=' + s.lastRc + ')';
       } else if (now){
         k = 'now';  etat = 'in progress';
+      } else if (t.done){
+        k = 'g' + Math.min(4, Math.max(1, a ? a.rounds : 1));
+        etat = 'done';
       } else {
         k = 'todo'; etat = 'to do';
       }
@@ -1130,6 +1081,15 @@ function parseProgress(raw){
   return map;
 }
 
+/* Une entrée est verte si une MÊME proposition lie les tests au vert (« bouton
+   vert » n'en est pas une) et si rien n'y est resté rouge. « 2 tests rouges
+   avant » raconte la preuve du correctif, pas un échec. */
+function greenEntry(entry){
+  const red = /\b(not|pas|non)\s+(all\s+|tous\s+)?(green|verte?s?|pass(ed|ing)?)\b|\b[1-9]\d*\s+(tests?\s+)?(fail(ed|ing|ures?)?|red|rouges?)\b(?!\s+(avant|before))/i;
+  const green = /(\b(tests?|suite|check|e2e|lint)\b|\d+\/\d+)[^.;—]*\b(verte?s?|green|pass(ed|ing)?)\b|\b(\d+|all)\s+(tests?\s+)?(verts|green|passed)\b/i;
+  return !!entry && !red.test(entry) && green.test(entry);
+}
+
 /* ----------------------------------------------------------------------------
    logs/loop.log — la couche de SUPERVISION, écrite par `say()` dans loop.sh.
    Le .jsonl ne montre que l'agent : ce qu'il lit, écrit, répond. Ce que la
@@ -1165,7 +1125,7 @@ function parseLoopLog(raw, history = false){
     else if (msg.startsWith('⚠')) kind = 'rl';
     else if (msg.startsWith('✔')) kind = 'ok';
     else if (msg.startsWith('─')) kind = 'say';       // en-tête de tour
-    rows.push({at: m[2], kind, msg: msg.replace(/^[─\s]+|[─\s]+$/g, '') || msg});
+    rows.push({at: m[2], ts: m[1] ? m[1] + m[2] : '', kind, msg: msg.replace(/^[─\s]+|[─\s]+$/g, '') || msg});
   }
   return {session, rows, cap, planned, costCap};
 }
@@ -1282,6 +1242,14 @@ function runtimeHealth(runtime, heartbeatRaw, locked, nowSec, staleSec){
   if (fresh) return {active:true, interrupted:false, legacy:false, state:runtime.state || 'running'};
   if (known && locked === true) return {active:false, interrupted:true, legacy:false, state:'interrupted'};
   return {active:locked === true, interrupted:false, legacy:true, state:locked === true ? 'running' : 'unknown'};
+}
+
+/* Les commandes qui ont un sens maintenant. Verrou posé et état terminal : la
+   boucle démarre ou range, aucune n'en a. Une boucle tuée se relance : le
+   serveur fait lever son verrou par le moteur. */
+function actionsFor(health, locked, state, allDone){
+  if (health.active) return state === 'pausing' ? ['stop'] : ['pause', 'stop'];
+  return health.interrupted || (locked === false && !allDone) ? ['start'] : [];
 }
 
 /* Le verdict « ça passe ou pas » ne vit pas dans un champ dédié : il est dans la
@@ -1534,6 +1502,164 @@ function ctxWindow(model){
 }
 
 /* ============================================================================
+   LE CADRAN — un segment par tâche, dans l'ordre de la campagne
+   Tout est pur : on rend des chaînes et des nombres, le banc les éprouve.
+   ========================================================================= */
+/* Une tâche de TODO.md est souvent un paragraphe autoportant. Le titre est ce
+   qui précède la première ponctuation, sauf si c'est un simple préfixe
+   (« Simulateur : … »), et jamais plus de 90 caractères. */
+function taskTitle(text){
+  const clean = String(text || '').replace(/\[[a-z]+:[^\]]*\]|\*\*|`/g, '').replace(/\s+/g, ' ').trim();
+  const stop = [...clean.matchAll(/(?<!\bcf|\bex|\betc)\s*[.:;](?=\s)|\s\(/g)].find(m => m.index >= 15);
+  const head = stop ? clean.slice(0, stop.index) : clean;
+  return head.length <= 90 ? head : head.slice(0, 90).replace(/\s+\S*$/, '') + '…';
+}
+
+function modelName(model){
+  const m = String(model || '').match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2})(?!\d))?/);
+  return m ? `Claude ${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? '.' + m[3] : ''}` : String(model || '');
+}
+
+/* L'étape du tour, lue dans ce que la BOUCLE écrit : la dernière ligne connue
+   gagne. Une phrase reformulée côté moteur laisse l'étape précédente. */
+const STAGES = ['Work', 'Tests', 'Review', 'Commit'];
+function stageOf(rows){
+  for (let i = rows.length - 1; i >= 0; i--){
+    const m = rows[i].msg;
+    // Quota ou panne d'API : l'agent n'a pas fini, son tour va être rejoué.
+    if (/^(TURN \d|⚠ (quota exhausted|transient API error))/.test(m)) return 0;
+    if (/^(ℹ turn \d+: code|… verif|✔ suite green)/.test(m)) return 1;
+    if (/^(… reviewing|[✔⚠] REVIEW of)/.test(m)) return 2;
+    if (/^✔ (commit( by the harness[^:]*)?|rescue committed):/.test(m)) return 3;
+  }
+  return 0;
+}
+
+/* Première ligne du tour courant, -1 avant le premier tour. Un tour relancé
+   (« · attempt 2 », « · session resume 1 ») réécrit son en-tête : même numéro. */
+function turnStart(rows){
+  let first = -1, no = '';
+  for (let i = rows.length - 1; i >= 0; i--){
+    const m = rows[i].msg.match(/^TURN (\d+)/);
+    if (!m) continue;
+    if (no && m[1] !== no) break;
+    no = m[1]; first = i;
+  }
+  return first;
+}
+
+/* La tâche EN TRAVAUX. La première case vide ne suffit pas :
+   · après l'agent, la tâche est déjà cochée → turns.tsv dit laquelle c'était ;
+   · un tour de RETOUCHES reprend la tâche examinée, cochée elle aussi ;
+   · l'agent coche avant d'avoir fini → la case cochée depuis le début du tour. */
+function workingTask(tasks, rows, turns, stage){
+  const byId = id => tasks.find(t => t.id === id);
+  const ticked = tasks.filter(t => t.done);
+  const last = turns[turns.length - 1];
+  const played = stage > 0 && last && last.task && byId(last.task.split('+')[0]);
+  if (played) return played;
+  const start = turnStart(rows);
+  for (let i = start < 0 ? rows.length - 1 : start - 1; i >= 0 && !/^TURN \d/.test(rows[i].msg); i--){
+    const owed = start < 0 && rows[i].msg.match(/^▶ review OWED: (\S+) was/);
+    if (owed && byId(owed[1])) return byId(owed[1]);
+    const fix = rows[i].msg.match(/^ℹ FIX turn: .* from the review(?: of ([^\s+:]+))?/);
+    if (fix) return (fix[1] ? byId(fix[1]) : ticked[ticked.length - 1]) || null;
+    const st = rows[i].msg.match(/^ℹ status: (\d+)\/\d+ task|^▶ harness .*, (\d+) ticked,/);
+    if (st){
+      const since = ticked[+(st[1] || st[2])];
+      if (since) return since;
+      break;
+    }
+  }
+  return tasks.find(t => !t.done) || null;
+}
+
+/* Angles [début, fin] de chaque segment, avec un espace plus large entre lots. */
+function dialSpans(sizes){
+  const n = sizes.reduce((a, b) => a + b, 0), few = n <= 16;
+  const lotGap = sizes.length > 1 ? Math.min(few ? 5 : 2.6, 90 / sizes.length) : 0;
+  const unit = (360 - lotGap * sizes.length) / Math.max(1, n);
+  const gap = few ? 1.8 : Math.min(1.1, unit * .35);
+  const out = [];
+  let a = 0;
+  for (const size of sizes){
+    for (let i = 0; i < size; i++, a += unit) out.push([a + gap / 2, a + unit - gap / 2]);
+    a += lotGap;
+  }
+  return out;
+}
+
+const DIAL_R = 262;
+function dialPoint(deg){
+  const t = (deg - 90) * Math.PI / 180;
+  return (300 + DIAL_R * Math.cos(t)).toFixed(2) + ' ' + (300 + DIAL_R * Math.sin(t)).toFixed(2);
+}
+const dialArc = ([a, b]) => `M${dialPoint(a)}A${DIAL_R} ${DIAL_R} 0 ${b - a > 180 ? 1 : 0} 1 ${dialPoint(b)}`;
+
+/* states : 'done' | 'now' | 'todo'. Un seul tracé par état : cent tâches ne
+   font pas cent éléments. mode : 'live' | 'failed' | 'live failed' | ''. */
+function dialSvg(spans, states, mode){
+  const path = k => spans.filter((_, i) => states[i] === k).map(dialArc).join('');
+  const now = path('now'), moving = /live/.test(mode) && now;
+  const echo = cls => `<path class="echo${cls}" d="${now}"/>`;
+  return `<g class="${mode}">`
+    + ['todo', 'done'].map(k => `<path class="seg ${k}" d="${path(k)}"/>`).join('')
+    + (moving ? echo('') + echo(' late') : '')
+    + `<path class="seg now" d="${now}"/>`
+    + (moving ? `<path class="sweep" pathLength="100" d="${now}"/>` : '')
+    + (spans.length <= 16 ? spans.map((s, i) => {
+        const [x, y] = dialPoint((s[0] + s[1]) / 2).split(' ');
+        return `<text class="num ${states[i]}" x="${x}" y="${y}">${i + 1}</text>`;
+      }).join('') : '')
+    + '</g>';
+}
+
+/* Segment sous le pointeur ; x et y de -0,5 à 0,5 depuis le centre. -1 = aucun. */
+function segmentAt(spans, x, y){
+  if (Math.hypot(x, y) < .32 || Math.hypot(x, y) > .52) return -1;
+  const deg = (Math.atan2(y, x) * 180 / Math.PI + 450) % 360;
+  // Le plus proche, pas le premier : à 150 tâches, la tolérance de 1° déborde
+  // sur les voisins.
+  let best = -1, nearest = 1;
+  spans.forEach(([a, b], i) => {
+    const off = Math.max(a - deg, deg - b);
+    if (off <= nearest){ nearest = off; best = i; }
+  });
+  return best;
+}
+
+/* Une ligne de supervision en clair, pour le journal court. '' = bruit, à
+   taire. Une phrase inconnue passe telle quelle, sans son glyphe : le journal
+   devient moins joli, jamais muet. Le texte entier reste dans « Supervision ». */
+const LOG_TEXT = [
+  [/^⚠ (prepared context|mandatory reading path)|^… verification \(|^ℹ (status:|FIX turn)|^✔ commit by the harness/, () => ''],
+  // Lignes de `git status` recopiées après un tour coupé.
+  [/^([MADRCU]{1,2}|\?\?) \S*[/.]\S*$/,          () => ''],
+  [/^TURN (\d+)/,                               m => `Turn ${m[1]} starts`],
+  [/^ℹ turn \d+: code (\d+)/,                  m => m[1] === '0' ? 'Agent done' : `Agent stopped, code ${m[1]}`],
+  [/^… verifying the test suite/,               () => 'Tests running'],
+  [/^✔ suite green/,                            () => 'Tests green'],
+  [/^… reviewing the turn/,                     () => 'Review running'],
+  [/^❌ suite RED/,                              () => 'Tests red'],
+  [/^⚠ FLAKE:/,                                 () => 'Tests red, then green on a second run'],
+  [/^⚠ quota exhausted.* wait (\d+)s/,          m => `Quota reached, waiting ${Math.round(m[1] / 60)} min`],
+  [/^⚠ transient API error.* in (\d+)s/,        m => `API error, trying again in ${m[1]}s`],
+  [/^⚠ review unavailable/,                     () => 'Review unavailable for this turn'],
+  [/^⚠ REVIEW of (.+?) ABANDONED/,              m => `Review of ${m[1]} given up`],
+  [/^✔ REVIEW of (.+?): CLEAN/,                 m => `Review of ${m[1]} passed`],
+  [/^⚠ REVIEW of (.+?): (\d+) fix/,             m => `Review of ${m[1]} asks for ${m[2]} fix${m[2] === '1' ? '' : 'es'}`],
+  [/^✔ commit: \S+\s+(.*)/,                     m => 'Committed: ' + m[1]],
+  [/^↳ also this turn: \S+\s+(.*)/,             m => 'Committed: ' + m[1]],
+  [/^✔ rescue committed: \S+\s+(.*)/,           m => 'Rescued: ' + m[1]],
+  [/^✔ COMPLETE verified/,                      () => 'Campaign finished, verified by the loop'],
+  [/^⚠ egress refused .*ALLOWED_HOSTS: (.*?) \(/, m => `Network blocked: ${m[1].replace(/:443\b/g, '')}`],
+];
+function logText(msg){
+  for (const [re, say] of LOG_TEXT){ const m = msg.match(re); if (m) return say(m); }
+  return msg.replace(/^([^\p{L}\d]|ℹ)+/u, '');   // « ℹ » est une lettre pour Unicode
+}
+
+/* ============================================================================
    RENDU
    ========================================================================= */
 const $ = id => document.getElementById(id);
@@ -1542,6 +1668,13 @@ const hms = t => t ? new Date(t).toLocaleTimeString('en-GB',{hour12:false}) : ''
 const secs = s => s == null ? '—' : s < 60 ? s + 's' : Math.floor(s/60) + 'm' + String(s%60).padStart(2,'0');
 const ago = t => { const s = Math.round((Date.now()-t)/1000);
   return s < 60 ? s+'s' : s < 3600 ? Math.round(s/60)+'min' : Math.round(s/3600)+'h'; };
+/* N'écrit que ce qui change : réécrire un nœud identique toutes les 3 s
+   efface le texte que l'utilisateur est en train de sélectionner. */
+const put = (id, prop, value) => {
+  if (S.drawn[id + prop] === value) return;
+  S.drawn[id + prop] = value;
+  $(id)[prop] = value;
+};
 const med = a => { if (!a.length) return null; const b=[...a].sort((x,y)=>x-y); return b[Math.floor(b.length/2)]; };
 
 function scopedTurns(raw, loop, scope){
@@ -1576,7 +1709,10 @@ function render(){
   const fails    = turns.filter(t => t.isError || t.rc !== 0).length;
   const maxTurns = turns.filter(t => t.subtype === 'error_max_turns').length;
   const liveSec  = S.turnStart ? Math.round((Date.now() - S.turnStart)/1000) : null;
-  const turnNo   = S.base ? +(S.base.match(/^(?:turn|audit)-(\d+)/)||[])[1] : (turns.length ? turns[turns.length-1].turn : null);
+  // Session relancée, premier tour pas encore ouvert : S.base est encore le
+  // fichier de la session PRÉCÉDENTE, ni son numéro ni sa durée ne valent.
+  const startRow = LL.rows[turnStart(LL.rows)];
+  const turnNo   = LL.rows.length && !startRow ? null : S.base ? +(S.base.match(/^(?:turn|audit)-(\d+)/)||[])[1] : (turns.length ? turns[turns.length-1].turn : null);
   const finished = !!L.result || S.liveExitCode != null;
   const turnTokens = turns.reduce((n,t) => n + t.totalTokens, 0);
   const liveTokens = L.result && L.result.total_tokens ? +L.result.total_tokens : 0;
@@ -1596,24 +1732,25 @@ function render(){
   // Le verrou tranche AVANT l'heuristique d'inactivité : sans lui, « l'agent
   // réfléchit depuis 10 min » et « la campagne est arrêtée depuis 1 h » sont
   // indiscernables — les deux se traduisaient par « silencieux ».
+  const waiting = HEALTH.active && /^waiting_/.test(R.state || '');
   let cls = 'run', label = 'running';
   if (!S.ok){ cls=''; label='offline'; }
   else if (HEALTH.interrupted){ cls='bad'; label='interrupted'; }
   else if (R.state === 'failed'){ cls='bad'; label='failed'; }
   else if (R.state === 'limit'){ cls='stall'; label='limit reached'; }
   else if (certifiedDone){ cls='done'; label='done'; }
-  else if (R.state === 'pausing'){ cls='stall'; label='pause requested · checking before stop'; }
+  else if (R.state === 'pausing'){ cls='stall'; label='pausing · finishes and checks this turn'; }
+  else if (waiting){ cls='stall'; label='waiting'; }
   else if (S.locked === false && !HEALTH.active){ cls=''; label='stopped'; }
   else if (S.lastLineAt && (Date.now()-S.lastLineAt)/60000 > CONFIG.stallMin && !finished){ cls='stall'; label='silent'; }
-  else if (finished){ cls='stall'; label='between turns'; }
   // Le verrou conditionne toute animation « ça travaille » : lui seul distingue
   // une boucle vivante d'une campagne arrêtée depuis une heure.
-  document.body.classList.toggle('running', HEALTH.active);
+  const working = HEALTH.active && S.ok && !waiting;
+  const moving  = working && label !== 'silent';
+  document.body.classList.toggle('running', moving);
   $('dot').className = 'dot ' + cls;
   $('statelabel').textContent = label;
   $('runname').textContent = todo.title ? todo.title.replace(/^TODO\s*[—–-]\s*/,'') : 'harness';
-  $('clock').textContent = hms(Date.now());
-
   const provider = providerInfo(R.role === 'review' ? R.provider : (L.provider || R.provider), L.model);
   const providerPill = $('provider-pill');
   providerPill.hidden = !provider;
@@ -1623,10 +1760,16 @@ function render(){
     const logo = $('provider-logo');
     logo.src = provider.logo;
     logo.alt = `${provider.name} logo`;
-    logo.className = provider.id;
-    $('provider-name').textContent = provider.name;
-    $('provider-role').textContent = `${active ? '' : 'last '}${reviewing ? 'review' : 'execution'}`;
+    $('provider-name').textContent = modelName(L.model) || provider.name;
+    $('provider-role').textContent = !active ? 'Last model' : reviewing ? 'Review' : 'Work';
     providerPill.title = `${provider.name} · ${reviewing ? 'diff review' : 'work on the task'}${L.model ? ` · ${L.model}` : ''}`;
+  }
+
+  const offered = S.controls && S.ok ? actionsFor(HEALTH, S.locked, R.state, certifiedDone && doneTasks === allTasks.length) : [];
+  for (const [name, idle, busy] of [['start', 'Start', 'Starting…'], ['pause', 'Pause', 'Pausing…'], ['stop', 'Stop', 'Stopping…']]){
+    $('act-' + name).hidden = !offered.includes(name) && S.action !== name;
+    $('act-' + name).disabled = !!S.action;
+    $('act-' + name + '-label').textContent = S.action === name ? busy : idle;
   }
 
   /* Un KPI dont la SOURCE n'existe pas disparaît, au lieu d'afficher « — ».
@@ -1641,10 +1784,13 @@ function render(){
     $('k-' + id).textContent = vide ? '—' : val;
   };
 
-  // « T3 / 8 » : le tour courant sur le plafond DEMANDÉ à cette session, lu
-  // dans loop.log. Le seul « T3 » ne disait pas s'il restait un tour ou trente.
-  kpi('turn',  turnNo ? 'T' + turnNo + (LL.cap ? ' / ' + LL.cap : '') : null);
-  kpi('spent', spent ? spent.toFixed(2) + ' $' : null);
+  // « 3 / 8 » : le tour courant sur le plafond DEMANDÉ à cette session, lu
+  // dans loop.log. Le seul « 3 » ne disait pas s'il restait un tour ou trente.
+  kpi('turn',  turnNo ? turnNo + (LL.cap ? ' / ' + LL.cap : '') : null);
+  kpi('spent', spent ? '$' + spent.toFixed(2) : null);
+  // Le plafond peut changer en cours de session (MAX_COST) : runtime.state est le plus frais.
+  const costCap = +R.max_cost_usd || LL.costCap || 0;
+  $('k-cap').textContent = S.scope === 'campaign' ? 'whole campaign' : costCap ? 'of $' + costCap : '';
   const unpriced = turns.reduce((n, t) => n + (t.unpriced || 0), 0);
   if (unpriced > 0){
     const k = $('k-spent');
@@ -1663,7 +1809,17 @@ function render(){
     k.title = unmeasured + ' call(s) without a token measurement: total incomplete';
     $('w-tokens').hidden = false;
   }
-  kpi('live',  finished ? 'done' : (liveSec != null ? secs(liveSec) : null));
+  // Durée du TOUR (agent, tests et examen compris), pas du seul appel en cours.
+  // loop.log est à l'heure du MOTEUR, sans fuseau. L'en-tête de session et
+  // session_started datent le même instant : leur écart, au quart d'heure, est
+  // le décalage avec ce navigateur.
+  const clock   = s => Date.parse(s.replace(' ', 'T'));
+  const began   = LL.session.match(/\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/);
+  const shift   = began && +R.session_started && LL.session.includes(R.session)
+                ? Math.round((R.session_started * 1000 - clock(began[0])) / 9e5) * 9e5 : 0;
+  const turnAt  = startRow && startRow.ts ? clock(startRow.ts) + shift : null;
+  const turnSec = turnAt ? Math.max(0, Math.round((Date.now() - turnAt) / 1000)) : finished ? null : liveSec;
+  kpi('live',  HEALTH.active && turnSec != null ? secs(turnSec) : null);
 
   /* Contexte de l'agent sur SON tour — pas celui de cette page. Un tour qui
      approche du plafond est un tour qui va se faire compacter (ou tomber) : le
@@ -1712,21 +1868,27 @@ function render(){
   if (L.rateLimit) B.push(['warn', `API rate limit hit ${L.rateLimit} time(s) during this turn.`]);
   if (L.apiErr) B.push(['err', 'API error reported by the turn: <code>' + esc(L.apiErr) + '</code>']);
   // Un diagnostic peut accompagner une réussite ou un tour encore actif.
-  const diagnostic = stderrNotice(S.err, L.result, S.liveExitCode);
+  // Tour coupé par un arrêt demandé, ou d'une session précédente : pas une panne.
+  const diagnostic = R.state === 'stopped' || (LL.rows.length && !startRow) ? null : stderrNotice(S.err, L.result, S.liveExitCode);
   if (diagnostic) B.push([diagnostic.kind, esc(diagnostic.label) + ':<br><code>' + esc(diagnostic.text.slice(0,300)) + '</code>']);
+  // L'arrêt passe en tête (unshift, le tri est stable) : replié, le bandeau ne
+  // montre que la première alerte.
   if (HEALTH.interrupted)
-    B.push(['err', `<b>Run interrupted.</b> The lock still exists, but the heartbeat has not been refreshed for more than ${CONFIG.heartbeatStaleSec}s. The process was probably killed abruptly.${R.reason ? ' Last status: ' + esc(R.reason) + '.' : ''}`]);
-  if (R.state === 'failed' && R.reason)
-    B.push(['err', `Terminal engine failure${R.exit_code ? ` (code ${esc(R.exit_code)})` : ''}: ${esc(R.reason)}`]);
+    B.unshift(['err', `<b>Run interrupted.</b> The lock still exists, but the heartbeat has not been refreshed for more than ${CONFIG.heartbeatStaleSec}s. The process was probably killed abruptly.${R.reason ? ' Last status: ' + esc(R.reason) + '.' : ''}`]);
+  const failure = R.state === 'failed' && R.reason;
+  if (failure)
+    B.unshift(['err', `Terminal engine failure${R.exit_code ? ` (code ${esc(R.exit_code)})` : ''}: ${esc(R.reason)}`]);
   // Le MOTIF d'arrêt, plutôt que « relire le code de sortie côté terminal » :
   // la dernière ligne de supervision le dit toujours (die() passe par say()).
   const lastKo = [...LL.rows].reverse().find(r => r.kind === 'ko');
   const lastOk = [...LL.rows].reverse().find(r => /^✔ COMPLETE verified by the harness/.test(r.msg));
   if (S.locked === false && lastOk) B.push(['ok', `Campaign finished: ${esc(lastOk.msg)}`]);
   // Plafond de tours, de coût, de jetons ou de durée : rien n'est cassé, une relance continue (#37).
-  else if (R.state === 'limit') B.push(['warn', `Session limit reached (code ${esc(R.exit_code || '?')}): ${esc(R.reason || '')} — nothing is broken, a restart continues.`]);
-  else if (S.locked === false && lastKo) B.push(['err', `Loop stopped: ${esc(lastKo.msg)}`]);
-  else if (S.locked === false && !certifiedDone && S.turnsRaw)
+  else if (R.state === 'limit') B.unshift(['warn', `Session limit reached (code ${esc(R.exit_code || '?')}): ${esc(R.reason || '')} — nothing is broken, a restart continues.`]);
+  // Arrêt propre : le motif est à côté du cadran, un ❌ réparé depuis n'en est pas un.
+  else if (R.state === 'stopped') ;
+  else if (S.locked === false && lastKo && !failure) B.unshift(['err', `Loop stopped: ${esc(lastKo.msg)}`]);
+  else if (S.locked === false && !certifiedDone && !failure && S.turnsRaw)
     B.push(['warn', 'No <code>.lock</code>: no loop is running any more. The campaign is stopped — read the exit code in the terminal.']);
   if (maxTurns) B.push(['warn', `${maxTurns} turn(s) cut off by <code>--max-turns</code> — work probably not committed, see the rescue in loop.sh.`]);
   const last3 = turns.slice(-3);
@@ -1734,7 +1896,14 @@ function render(){
     B.push(['warn', `Drift: the last 3 turns each cost more than ${CONFIG.driftFactor}× the median (${medCost.toFixed(2)} $). Tasks too big, or the agent is going round in circles.`]);
   if (S.ok && S.lastLineAt && (Date.now()-S.lastLineAt)/60000 > CONFIG.stallMin && !finished)
     B.push(['warn', `No new line for ${ago(S.lastLineAt)} in <code>${esc(S.base||'')}.jsonl</code>.`]);
-  $('banners').innerHTML = B.map(([k,t]) => `<div class="banner ${k}">${t}</div>`).join('');
+  if (S.actionError) B.unshift(['err', esc(S.actionError)]);
+  // Les échecs d'abord.
+  const rank = {err: 0, warn: 1};
+  B.sort((a, b) => (rank[a[0]] ?? 2) - (rank[b[0]] ?? 2));
+  $('banners').className = 'banners' + (S.showAlerts ? '' : ' fold');
+  $('more-alerts').hidden = B.length < 2;
+  $('more-alerts').textContent = S.showAlerts ? 'Show only the first alert' : `${B.length - 1} more alert${B.length > 2 ? 's' : ''}`;
+  put('banners', 'innerHTML', B.map(([k,t]) => `<div class="banner ${k}">${t}</div>`).join(''));
 
   /* --- rubans ----------------------------------------------------------- */
   const maxSec = Math.max(1, ...durations, liveSec || 0);
@@ -1754,7 +1923,11 @@ function render(){
   const liveBar = !finished && liveSec != null ? 1 : 0;
   const nowWidth = bars.length * 10;
   const remain  = Math.max(0, allTasks.length - doneTasks);
-  const pace    = turns.length && doneTasks ? doneTasks / turns.length : 1;
+  // Le rythme se mesure sur TOUTE la campagne : les tâches cochées le sont
+  // depuis son début, pas depuis celui de la session affichée.
+  const history = parseTurns(S.turnsRaw);
+  const played  = history.slice(history.map(r => r.tag).lastIndexOf('CAMPAIGN') + 1).filter(r => r.kind === 'turn').length;
+  const pace    = played && doneTasks ? doneTasks / played : 1;
   const toGo    = remain ? Math.ceil(remain / pace) : 0;
   const estTot  = turns.length + toGo;
   const ghosts  = Math.min(150, Math.max(0, toGo - liveBar));
@@ -1768,16 +1941,82 @@ function render(){
   $('w-dur').hidden = !turns.length;
   $('rib-dur').innerHTML = bars.join('');
   const pctTurn = estTot ? Math.round(100 * turns.length / estTot) : 0;
-  const pctTask = allTasks.length ? Math.round(100 * doneTasks / allTasks.length) : 0;
+  const pctTask = allTasks.length ? Math.floor(100 * doneTasks / allTasks.length) : 0;
   $('rib-note').textContent = !turns.length ? ''
     : remain ? `${turns.length}/${estTot} turns (~${pctTurn}%) · ${doneTasks}/${allTasks.length} tasks (${pctTask}%)`
              : `${turns.length} turns · ${doneTasks}/${allTasks.length} tasks (${pctTask}%)`;
 
-  /* --- grille des tâches : toute la campagne, une case par ticket --------- */
   const AUD = auditsByTask(notes);
   const TST = taskStats([...turns, ...notes]);
-  $('task-grid').innerHTML = taskGrid(allLots, AUD, TST)
-    || '<span class="pmeta">no task in TODO.md</span>';
+
+  /* --- cadran, tâche en travaux et journal court -------------------------- */
+  const stage   = stageOf(LL.rows);
+  const nextTask= allTasks.find(t => !t.done) || null;
+  const work    = (HEALTH.active && workingTask(todo.lots.flatMap(l => l.tasks), LL.rows, turns, stage)) || nextTask;
+  const workLot = work ? allLots.find(l => l.tasks.includes(work)).name : '';
+  const broken  = cls === 'bad' || SIG.suite === false || !!(work && TST[work.id] && TST[work.id].lastRc);
+  S.spans = dialSpans(allLots.map(l => l.tasks.length));
+  const states = allTasks.map(t => t === work ? 'now' : t.done ? 'done' : 'todo');
+  put('dial-ring', 'innerHTML', dialSvg(S.spans, states, [moving ? 'live' : '', broken ? 'failed' : ''].join(' ').trim()));
+  S.workSegment = allTasks.indexOf(work);
+  S.segments = allTasks.map((t, i) => {
+    const s = TST[t.id], a = AUD[t.id];
+    return {id: t.id, title: taskTitle(t.text), meta: [
+      states[i] === 'now' ? (HEALTH.active ? 'In progress' : 'Next') : t.done ? 'Done' : 'To do',
+      s && s.cost ? '$' + s.cost.toFixed(2) : '',
+      a ? `${a.rounds} review${a.rounds > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ')};
+  });
+  put('k-pct', 'textContent', String(pctTask));
+  put('k-todo-long', 'textContent', allTasks.length ? `${doneTasks} of ${allTasks.length} tasks` : 'No task in TODO.md');
+  $('stages').hidden = !working;
+  $('stages').innerHTML = STAGES.map((name, i) => `<div class="${i < stage ? 'past' : i === stage ? 'on' : ''}"><i></i>${name}</div>`).join('');
+
+  /* Entre deux lignes du flux, RIEN ne bouge alors que tout va bien. La DERNIÈRE
+     ligne lue qualifie l'attente : après un tool_use sans résultat, c'est
+     l'outil qui tourne ; sinon c'est le modèle qui compose. */
+  const lastEv = L.rows[L.rows.length - 1];
+  const busy = lastEv && !finished
+    ? (lastEv.kind === 'tool' ? (lastEv.name || 'Tool') + ' running' : 'The agent is thinking') + ' · ' + ago(S.lastLineAt)
+    : 'The agent is starting';
+  /* La fin d'une session doit se VOIR : le titre la dit, et le motif vient de la
+     supervision ou de runtime.state, jamais d'une supposition. */
+  const stopped = !HEALTH.active && (S.locked === false || HEALTH.interrupted || /^(completed|failed|stopped|limit)$/.test(R.state || ''))
+               && (turns.length > 0 || finished || !!R.state);
+  if (stopped){
+    const bits = [];
+    if (SIG.tests != null) bits.push(`${SIG.tests} tests`);
+    if (SIG.auditDown) bits.push(`${SIG.auditDown} turn(s) NOT reviewed`);
+    if (nextTask) bits.push('next: ' + (nextTask.id || taskTitle(nextTask.text)));
+    put('now-id', 'textContent', '');
+    $('now-title').className = certifiedDone ? (SIG.auditDown ? 'check' : '')
+      : HEALTH.interrupted || R.state === 'failed' || (!R.state && lastKo) ? 'warn' : '';
+    put('now-title', 'textContent', certifiedDone ? 'Campaign finished' : HEALTH.interrupted ? 'Run interrupted'
+      : R.state === 'failed' ? 'Failed' : R.state === 'limit' ? 'Limit reached' : 'Session ended');
+    put('now-note', 'textContent', (certifiedDone ? 'Verified by the loop' : R.reason === 'signal received' ? 'Stopped before the end of the turn' : R.reason || 'The loop has handed back control')
+      + (bits.length ? ' · ' + bits.join(' · ') : ''));
+  } else {
+    put('now-id', 'textContent', work ? [work.id, workLot].filter(Boolean).join(' · ') : '');
+    $('now-title').className = '';
+    put('now-title', 'textContent', work ? taskTitle(work.text) : '');
+    put('now-note', 'textContent', !HEALTH.active ? ''
+      : !S.ok ? 'The monitor server does not answer. This is the last known state.'
+      : waiting ? R.reason || 'The loop waits before trying again'
+      : label === 'silent' ? `The agent has written nothing for ${ago(S.lastLineAt)}`
+      : LL.rows.length && !startRow ? 'The loop checks the setup before the first turn'
+      : stage === 0 ? busy
+      : ['', 'The loop runs the whole test suite itself', 'A second agent reads the change', 'The work is saved'][stage]);
+  }
+
+  // Les gestes de l'agent n'intéressent que tant qu'il travaille ; ensuite, la boucle parle.
+  const agentRows = HEALTH.active && !finished ? L.rows.filter(r => r.kind === 'tool' || r.kind === 'say').slice(-3).reverse() : [];
+  put('feed', 'innerHTML', [
+    ...agentRows.map(r => ({at: hms(r.ts), kind: '', text: r.kind === 'tool' ? r.name + ' ' + r.arg : r.arg, full: r.arg})),
+    ...LL.rows.slice(-60).reverse().map(r => ({at: r.at, kind: r.kind, text: logText(r.msg), full: r.msg})).filter(r => r.text)
+  ].slice(0, 9).map(r => `<div class="${r.kind}" title="${esc(r.full)}"><time>${esc(r.at)}</time><span>${esc(r.text)}</span></div>`).join(''));
+
+  /* --- grille des tâches : toute la campagne, une case par ticket --------- */
+  put('task-grid', 'innerHTML', taskGrid(allLots, AUD, TST, work)
+    || '<span class="pmeta">no task in TODO.md</span>');
   /* La légende ne liste que ce que CETTE campagne peut produire : sur un moteur
      qui n'écrit ni l'examen ni `task=`, les nuances et les liserés ne sortiront
      jamais, et une légende qui annonce des états qu'on ne verra pas est pire
@@ -1803,7 +2042,11 @@ function render(){
       + (retouches ? ` · ${retouches} review fix(es) across ${repris} task(s)` : '');
   // Garder le PRÉSENT en vue : coller au bout, c'était juste avant les fantômes ;
   // avec eux, ce serait montrer le futur et cacher le tour en cours.
-  $('rib-dur').scrollLeft = Math.max(0, nowWidth - $('rib-dur').clientWidth + 80);
+  // Une seule fois par tour : sinon le ruban revient sans cesse sous la main.
+  if (S.ribbonAt !== nowWidth && $('rib-dur').clientWidth){
+    S.ribbonAt = nowWidth;
+    $('rib-dur').scrollLeft = Math.max(0, nowWidth - $('rib-dur').clientWidth + 80);
+  }
 
   /* --- budget : dépensé, projeté, plafond -------------------------------- */
   // Le plafond ANNONCÉ par la boucle prime sur le repli de CONFIG : l'un est
@@ -1813,7 +2056,7 @@ function render(){
   // du graphe est « combien pour finir tous les lots », et une campagne tient
   // rarement en une session. Sans TODO lisible, repli sur le plafond de session.
   const sessionCap = LL.cap || LL.planned || 0;
-  const track = costTrack(turns, remain ? estTot : sessionCap, LL.costCap || CONFIG.costCap || 0);
+  const track = costTrack(turns, remain ? estTot : sessionCap, costCap || CONFIG.costCap || 0);
   $('budget').innerHTML = costChartSvg(track, sessionCap);
   $('budget-meta').textContent = turns.length
     ? `${track.spent.toFixed(2)} $ over ${turns.length} turn(s) · ${track.avg.toFixed(2)} $/turn · `
@@ -1824,11 +2067,8 @@ function render(){
     : 'no billed turn in this campaign';
 
   /* --- board des lots : les lots finis sont repliés ---------------------- */
-  // La tâche réellement en cours : la première non cochée du TODO ENTIER
-  // (l'ordre est contractuel, l'agent la prend dans cet ordre). `.cur` marque
-  // la suivante de chaque lot — utile pour lire le board, mais ce n'est pas
-  // « en cours ».
-  const nowTask = allTasks.find(t => !t.done) || null;
+  // La même tâche en travaux que sur le cadran.
+  const nowTask = work;
   // Le modèle du tour en cours, lu sur le reçu `init` du flux de l'agent :
   // affiché sur la carte `.now` SEULEMENT verrou posé et tour non fini — sans
   // ces gardes, on montrerait le modèle d'un tour passé comme s'il tournait.
@@ -1836,7 +2076,6 @@ function render(){
   /* ✓ / ⚠ par carte cochée, d'après PROGRESS.md (cf. parseProgress). Une tâche
      non cochée ne porte rien : son sort n'est pas encore écrit. */
   const prog = parseProgress(S.progress);
-  const greenEntry = e => !!e && /tests?\s*:[^—]*vert/i.test(e);
   const taskWarn = t => t.done && !greenEntry(t.id ? prog.get(t.id) : null);
   const mark = t => {
     if (!t.done) return '';
@@ -1846,7 +2085,7 @@ function render(){
       ? `<span class="tmark ok" title="${esc(e.slice(0,300))}">✓</span>`
       : `<span class="tmark warn" title="Log entry without a green test result: ${esc(e.slice(0,260))}">⚠</span>`;
   };
-  $('board').innerHTML = todo.lots.map(l => {
+  put('board', 'innerHTML', todo.lots.map(l => {
     const d = l.tasks.filter(t => t.done).length;
     const shut = d === l.tasks.length && !S.showDone;
     const short = l.name.replace(/^Lot\s+/,'').split('—')[0].trim();
@@ -1855,17 +2094,15 @@ function render(){
       return `<div class="col shut"><div class="colname"><span>${esc(short)}</span><span class="n">✓${d}</span>${w
         ? `<span style="color:var(--warn)" title="${w} task(s) ticked without a green result in PROGRESS.md — expand to see">⚠${w}</span>` : ''}</div></div>`;
     }
-    // première tâche non cochée du lot = la tâche courante probable
-    const curIdx = l.tasks.findIndex(t => !t.done);
     return `<div class="col">
       <div class="colname"><span>${esc(l.name.replace(/^Lot\s+/,''))}</span><span>${d}/${l.tasks.length}</span></div>
-      <div class="cards">${l.tasks.map((t,i) => `
-        <div class="task${t.done?' done':''}${i===curIdx?' cur':''}${t===nowTask?' now':''}">
+      <div class="cards">${l.tasks.map(t => `
+        <div class="task${t.done?' done':''}${t===nowTask?' now':''}">
           ${mark(t)}${t.id ? `<div class="tid">${esc(t.id)}</div>` : ''}
           ${t===nowTask && nowModel ? `<div class="tmodel" title="model of the current turn (init event of the stream)">⚙ ${esc(nowModel)}</div>` : ''}
           <div class="tt">${esc(t.text.slice(0,150))}${t.text.length>150?'…':''}</div>
         </div>`).join('')}</div></div>`;
-  }).join('') || '<p class="pmeta" style="padding:6px 2px 10px">TODO.md not read.</p>';
+  }).join('') || '<p class="pmeta" style="padding:6px 2px 10px">TODO.md not read.</p>');
 
   /* --- revue humaine ------------------------------------------------------
      Trois choses que rien d'autre ne remonte, et qui demandent un humain :
@@ -1882,8 +2119,10 @@ function render(){
   const audits = notes.filter(n => n.tag === 'AUDIT' && /retouches=[1-9]/.test(n.note || ''))
                       .slice(-12).reverse();
   const rev = [];
+  // Le moteur écrit cette note en français, l'écran est en anglais.
+  const auditNote = s => s.replace('examen=', 'review=').replace('verdict=retouches', 'verdict=fixes').replace('retouches=', 'fixes=').replace('duree=', 'time=');
   for (const n of audits)
-    rev.push(`<div class="ev rl"><span class="g">⚖</span><span class="d">${esc(n.note.slice(0,180))}</span><span class="r">T${n.turn} review</span></div>`);
+    rev.push(`<div class="ev rl"><span class="g">⚖</span><span class="d">${esc(auditNote(n.note).slice(0,180))}</span><span class="r">T${n.turn} review</span></div>`);
   for (const n of signals)
     rev.push(`<div class="ev rl"><span class="g">!</span><span class="d">${esc(n.note.slice(0,180))}</span><span class="r">T${n.turn} ${SIGNALS[n.tag]}</span></div>`);
   for (const n of noTest)
@@ -1899,7 +2138,7 @@ function render(){
     const resc = /sauvetage|rescue/i.test(t);
     rev.push(`<div class="ev ${resc ? 'rl' : 'sys'}"><span class="g">${resc ? '⚑' : '☐'}</span><span class="d">${esc(t.slice(0,200))}</span><span class="r">${resc ? 'rescue' : 'human'}</span></div>`);
   }
-  $('review').innerHTML = rev.join('') || '<p class="pmeta" style="padding:9px 12px">Nothing to review.</p>';
+  put('review', 'innerHTML', rev.join('') || '<p class="pmeta" style="padding:9px 12px">Nothing to review.</p>');
   $('review-meta').textContent =
     `${audits.length} review(s) with fixes · ${noTest.length} without test · ${flaky.length} flake(s) · ${bugs.found.length} defect(s) · ${bugs.todo.length} to do`;
 
@@ -1977,26 +2216,6 @@ function render(){
     ? steps.length + ' step(s) · ' + steps.filter(s => s.k === 'ko').length + ' failed'
     : 'no step';
 
-  /* Témoin d'activité. Entre deux lignes du flux, RIEN ne bouge à l'écran
-     alors que tout va bien — indiscernable d'un blocage. La DERNIÈRE ligne lue
-     qualifie l'attente : après un tool_use dont le résultat n'est pas revenu,
-     c'est l'outil qui tourne ; après tout le reste (résultat, réflexion,
-     message), c'est le modèle qui compose. Verrou posé et tour non fini
-     seulement — un témoin qui « travaille » sur une boucle arrêtée mentirait.
-     Au-delà de stallMin sans ligne neuve, il s'efface : le bandeau
-     « silencieux » prend le relais, et les deux ne doivent pas se contredire. */
-  const lastEv = L.rows[L.rows.length - 1];
-  const flowStale = !S.lastLineAt || (Date.now() - S.lastLineAt) / 60000 > CONFIG.stallMin;
-  if (HEALTH.active && !finished && lastEv && !flowStale){
-    const wait = ' · ' + ago(S.lastLineAt);
-    const busyTool = lastEv.kind === 'tool';
-    $('flow-live-txt').textContent = busyTool
-      ? (lastEv.name || 'tool') + ' running' + wait
-      : 'the agent is thinking' + wait;
-    $('flow-live').className = 'flow-live' + (busyTool ? '' : ' think');
-    $('flow-live').hidden = false;
-  } else $('flow-live').hidden = true;
-
   /* --- flux du tour en cours -------------------------------------------- */
   const stream = $('stream');
   const atBottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 60;
@@ -2024,36 +2243,6 @@ function render(){
 
   $('src-info').textContent = `turns.tsv ${turns.length} turns · ${notes.length} notes · ${S.base||'—'}.jsonl ${(S.offset/1024).toFixed(0)} KB read · poll ${CONFIG.pollMs/1000}s`;
 
-  /* --- voile de fin ------------------------------------------------------- */
-  /* Une session qui se termine ne se VOIT pas : les KPI se figent, le flux
-     s'arrête, et « la boucle a rendu la main » ressemble trait pour trait à
-     « l'agent réfléchit depuis dix minutes ». Le verrou tranche (dossier retiré
-     par le trap de loop.sh) ; le motif affiché vient de la dernière ligne de
-     supervision, jamais d'une supposition. Se referme au clic ou à Échap, et
-     ne revient que sur un NOUVEL arrêt (la clé change avec le nombre de tours
-     joués et de lignes de supervision). */
-  const stopped = !HEALTH.active && (S.locked === false || HEALTH.interrupted || /^(completed|failed|stopped|limit)$/.test(R.state || ''))
-               && (turns.length > 0 || finished || !!R.state);
-  const veilKey = stopped ? turns.length + '·' + LL.rows.length : null;
-  if (stopped && S.veilDismissed !== veilKey){
-    const bits = [`${doneTasks}/${allTasks.length} tasks`];
-    if (SIG.tests != null) bits.push(`${SIG.tests} tests`);
-    if (SIG.spent != null) bits.push(`${SIG.spent} $ this session`);
-    if (SIG.auditDown) bits.push(`${SIG.auditDown} turn(s) NOT reviewed`);
-    $('veil-card').className = 'veil-card' + (certifiedDone && !SIG.auditDown ? '' : (lastKo || SIG.auditDown || HEALTH.interrupted || R.state === 'failed' ? ' warn' : ''));
-    $('veil-title').textContent = certifiedDone ? 'DONE' : HEALTH.interrupted ? 'RUN INTERRUPTED' : R.state === 'failed' ? 'FAILED' : R.state === 'limit' ? 'LIMIT REACHED' : 'SESSION ENDED';
-    $('veil-sub').textContent =
-      (certifiedDone ? 'Campaign finished, claim verified by the loop. '
-            : HEALTH.interrupted ? 'The heartbeat disappeared while the lock stayed in place. '
-            : (R.state === 'failed' || R.state === 'limit') && R.reason ? R.reason + '. '
-            : lastKo ? lastKo.msg + '. '
-                     : 'The loop has handed back control. ') + bits.join(' · ');
-    $('veil').hidden = false;
-    S.veilKey = veilKey;
-  } else if (!stopped){
-    $('veil').hidden = true;
-    S.veilDismissed = null;
-  }
 }
 
 /* ============================================================================
@@ -2068,7 +2257,7 @@ async function pollLock(){
     const state = await conditionalGet('monitor-state.json', true);
     if (state){
       const parsed = JSON.parse(state);
-      S.locked = parsed.locked; S.pausing = parsed.pausing;
+      S.locked = parsed.locked; S.pausing = parsed.pausing; S.controls = !!parsed.controls;
       return;
     }
     const lock = await conditionalGet(CONFIG.lockPath, true);
@@ -2131,9 +2320,10 @@ $('history-scope').addEventListener('change', e => { S.scope = e.target.value; r
     const c = e.target.closest('.cell');
     if (!c) return;
     const at = k => c.getAttribute('data-' + k) || '';
-    const col = c.classList.contains('ko')  ? 'var(--err)'
-              : c.classList.contains('now') ? 'var(--warn)'
-              : /\bg[1-4]\b/.test(c.className) ? 'var(--ok)' : 'var(--faint)';
+    // Versions claires : la carte est sur fond noir.
+    const col = c.classList.contains('ko')  ? '#FF8A95'
+              : c.classList.contains('now') ? '#FFB27A'
+              : /\bg[1-4]\b/.test(c.className) ? '#7FD8AE' : '#B4B9C1';
     const id = at('id'), meta = at('meta');
     tip.innerHTML =
         '<div class="h">'
@@ -2149,9 +2339,18 @@ $('history-scope').addEventListener('change', e => { S.scope = e.target.value; r
   grid.addEventListener('mouseleave', () => tip.classList.remove('on'));
 })();
 
+/* Le suivi des dernières lignes se cale à l'ouverture : cachée, une boîte n'a
+   pas de hauteur et le rendu ne peut pas la faire défiler. */
+function showLatest(){
+  for (const id of ['stream', 'looplog']) $(id).scrollTop = $(id).scrollHeight;
+}
 function showTab(name){
-  for (const b of document.querySelectorAll('.tab'))  b.classList.toggle('on', b.dataset.tab === name);
+  for (const b of document.querySelectorAll('.tab')){
+    b.classList.toggle('on', b.dataset.tab === name);
+    b.setAttribute('aria-pressed', b.dataset.tab === name);
+  }
   for (const p of document.querySelectorAll('.pane')) p.classList.toggle('on', p.id === 'pane-' + name);
+  showLatest();
   try { localStorage.setItem('harness-tab2', name); } catch { /* navigation privée */ }
 }
 for (const b of document.querySelectorAll('.tab'))
@@ -2166,15 +2365,64 @@ $('toggle-done').addEventListener('click', () => {
   render();
 });
 
-/* Le voile se ferme au clic (n'importe où dessus) ou à Échap. On mémorise la
-   signature de l'arrêt fermé, sinon le poll suivant le rouvrirait aussitôt. */
-function dismissVeil(){
-  if ($('veil').hidden) return;
-  S.veilDismissed = S.veilKey;
-  $('veil').hidden = true;
+/* Start / Pause / Stop : le serveur ne fait qu'appeler loop.sh. */
+async function sendAction(name, body = {}){
+  S.action = name; S.actionError = '';
+  render();
+  try {
+    const response = await fetch('control/' + name, {method: 'POST', body: JSON.stringify(body)});
+    if (!response.ok) S.actionError = `${name[0].toUpperCase() + name.slice(1)} refused: ` + (await response.json().catch(() => ({message: 'error ' + response.status}))).message;
+  } catch { S.actionError = 'The monitor server does not answer.'; }
+  S.action = '';
+  await tick();
+  render();
 }
-$('veil').addEventListener('click', dismissVeil);
-document.addEventListener('keydown', e => { if (e.key === 'Escape') dismissVeil(); });
+$('act-pause').addEventListener('click', () => sendAction('pause'));
+$('act-start').addEventListener('click', () => {
+  // La limite de la dernière session : celle de project.sh peut être bien plus haute.
+  $('start-cost').value = +parseRuntime(S.runtimeRaw).max_cost_usd || '';
+  $('ask-start').returnValue = '';
+  $('ask-start').showModal();
+});
+$('act-stop').addEventListener('click', () => { $('ask-stop').returnValue = ''; $('ask-stop').showModal(); });
+$('ask-start').addEventListener('close', e => {
+  if (e.target.returnValue === 'start') sendAction('start', $('start-cost').value ? {max_cost: +$('start-cost').value} : {});
+});
+$('ask-stop').addEventListener('close', e => { if (e.target.returnValue === 'stop') sendAction('stop'); });
+
+$('more-alerts').addEventListener('click', () => { S.showAlerts = !S.showAlerts; render(); });
+
+/* Survol du cadran, ou flèches du clavier : le centre dit la tâche, à la place
+   du pourcentage. */
+function hoverSegment(i){
+  const seg = S.segments[i];
+  S.hover = seg ? i : -1;
+  $('hub-rest').hidden = !!seg;
+  $('hub-over').hidden = !seg;
+  $('dial-over').setAttribute('d', seg ? dialArc(S.spans[i]) : '');
+  if (!seg) return;
+  $('over-id').textContent = seg.id;
+  $('over-title').textContent = seg.title;
+  $('over-meta').textContent = seg.meta;
+}
+$('dial').addEventListener('mousemove', e => {
+  const box = $('dial').getBoundingClientRect();
+  hoverSegment(segmentAt(S.spans, (e.clientX - box.left) / box.width - .5, (e.clientY - box.top) / box.height - .5));
+});
+for (const leave of ['mouseleave', 'blur']) $('dial').addEventListener(leave, () => hoverSegment(-1));
+$('dial').addEventListener('keydown', e => {
+  const step = {ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1}[e.key], n = S.segments.length;
+  if (e.key === 'Escape') hoverSegment(-1);
+  if (!step || !n) return;
+  e.preventDefault();
+  hoverSegment(S.hover < 0 ? Math.max(0, S.workSegment) : (S.hover + step + n) % n);
+});
+
+try { $('details').open = localStorage.getItem('harness-details') === '1'; } catch { /* navigation privée */ }
+$('details').addEventListener('toggle', () => {
+  if ($('details').open) showLatest();
+  try { localStorage.setItem('harness-details', $('details').open ? '1' : ''); } catch { /* idem */ }
+});
 
 tick();
 setInterval(tick, CONFIG.pollMs);

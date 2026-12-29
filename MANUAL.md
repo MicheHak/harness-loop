@@ -1065,7 +1065,7 @@ quand un plafond de tours, de coût, de jetons ou de durée est atteint, `failed
 vraie panne) et un
 `logs/heartbeat` rafraîchi par un petit processus indépendant. Un verrou resté
 après un arrêt brutal mais dont le heartbeat est périmé est affiché
-**INTERRUPTED**, jamais « running ». Les moteurs anciens, qui ne produisent pas
+**interrupted**, jamais « running ». Les moteurs anciens, qui ne produisent pas
 encore ces fichiers, conservent le repli historique sur `.lock/`.
 
 ### En intégration continue
@@ -1104,9 +1104,32 @@ juste sur une suite verte.
 ## Le tableau de bord
 
 `python3 monitor-server.py` **depuis le dossier du harness**, puis ouvrir l'URL
-imprimée. Le port libre est réservé par le système. Le monitor ne fait que lire.
+imprimée. Le port libre est réservé par le système. Après une mise à jour du
+moteur, relancer ce serveur : celui qui tourne garde l'ancien code.
 
-Ce qu'il met en tête, avant même le coût : les **garde-fous inactifs**. Un
+L'écran est un **cadran** : le pourcentage de tâches faites au centre, un segment
+par tâche dans l'ordre de `TODO.md`, celui en travaux animé. À côté : la tâche
+courante et son étape (travail, tests, examen, commit), le tour, le modèle, et un
+journal court ; en haut, l'état et le coût sur le plafond. Le reste — KPI, rubans,
+vues détaillées — est replié sous **Details**.
+
+Trois **boutons** pilotent la boucle ; ils n'appellent que `loop.sh` :
+
+| Bouton | Ce qu'il fait |
+|---|---|
+| **Start** | demande un plafond de dépense pour ce lancement (il prime sur celui de `project.sh`, qui vaut si le champ est vide), lève le verrou d'une boucle tuée, puis lance `loop.sh`. Sa sortie va dans `logs/monitor-start.out` |
+| **Pause** | `--pause` : finit le tour, le vérifie, le sauvegarde, puis s'arrête |
+| **Stop** | `--stop-now`, après confirmation : coupe l'agent ; le prochain lancement reprend le travail laissé |
+
+La boucle survit à la fermeture du
+monitor. Les boutons disparaissent pendant un chantier parallèle, qui a son propre
+arrêt, et si `bash` est introuvable.
+
+`python3 monitor-server.py --watch <autre-projet>/harness` montre une campagne
+installée ailleurs avec la page de cette copie-ci : lecture seule, aucun bouton,
+rien d'écrit dans l'autre dossier.
+
+Ce qui passe avant le cadran : les **garde-fous inactifs**. Un
 harness dont `DISALLOWED` est vide, dont `COLLECT_CMD` est vide ou dont le
 comptage rend 0 tourne sans filet — le moteur l'annonce une fois au démarrage,
 dans un flot que personne ne lit. Une campagne peut se dérouler « parfaitement »
@@ -1118,7 +1141,7 @@ bord suffixe d'un `?` un verdict lu dans le flux de l'agent et non vérifié. Pu
 la dette : commits sans test neuf, commits de **sauvetage** (faits par la boucle,
 tests verts mais tâche jamais relue), défauts trouvés hors tâche.
 
-Trois rubans, trois axes. **Durée par tour** et **coût par tour** racontent la
+Sous **Details**, trois rubans, trois axes. **Durée par tour** et **coût par tour** racontent la
 session ; la **frise des tickets** raconte la campagne : une case par tâche,
 dans l'ordre de `TODO.md`, verte si faite, ambre sur celle du tour, **grise
 tant qu'elle attend**. Les rubans du haut portent bien un prévisionnel gris,
@@ -1131,8 +1154,8 @@ sans cela, `--archive-done` faisait reculer l'avancement affiché, effondrait
 le rythme observé et doublait le prévisionnel — les tâches sorties de
 `TODO.md` restent des tâches faites.
 
-Les cinq vues — batches, human review, live, turn tools, supervision — sont des
-**onglets** : une seule à l'écran, sur toute la hauteur. En grille, chacune
+Les vues — tasks, batches, human review, live, tools, budget, supervision — sont
+des **onglets** : une seule à l'écran, sur toute la hauteur. En grille, chacune
 défilait dans sa boîte et le flux était plafonné à 46 vh, qu'il fallait aller
 chercher en bas de page. L'onglet choisi survit au poll et au rechargement.
 
@@ -1149,16 +1172,15 @@ Rien d'autre dans le flux ne dit la fenêtre d'un modèle, et la supposer mène 
 des chiffres faux : mesuré sur 40 tours réels, un modèle sans suffixe a atteint
 **235 069 jetons**, soit 117 % d'une borne à 200 k qu'on avait crue sûre.
 
-Le KPI « turn » affiche **`T3 / 8`** — le tour courant sur le plafond demandé à
+« Turn » affiche **`3 / 8`** — le tour courant sur le plafond demandé à
 la session (lu dans l'en-tête de tour de `loop.log`) : sans le second nombre, on
-ne sait pas s'il reste un tour ou trente. Et quand le verrou disparaît, un
-**voile central** annonce la fin — `DONE` si la campagne est terminée, sinon
-`SESSION ENDED` avec le motif d'arrêt réel. C'est le seul élément modal, parce
-que c'est le seul moment où il n'y a plus rien à surveiller : autrement, une
-boucle qui a rendu la main ressemble trait pour trait à un agent qui réfléchit.
+ne sait pas s'il reste un tour ou trente. Quand la boucle rend la main, l'animation
+s'arrête, l'état change en haut de l'écran et le **motif d'arrêt réel** prend la
+place de la tâche courante : une boucle arrêtée ne doit pas ressembler à un agent
+qui réfléchit.
 
 Les KPI de coût et les frises affichent par défaut la **session courante**.
-Le sélecteur permet de consulter tout l'historique conservé dans
+Le sélecteur, sous **Details**, permet de consulter tout l'historique conservé dans
 `logs/turns.tsv`, sans déplacer ce fichier entre deux sessions.
 
 ## Le bilan des campagnes — `report.py`
@@ -1563,7 +1585,7 @@ arrêt, ce qui reste à trancher) sans rien écrire ni lancer : jouable pendant 
 boucle tourne.
 
 `--pause` finit le tour courant, vérifie et sauvegarde le travail vérifiable,
-puis s'arrête sans nouveau tour. Le monitor affiche `pausing`. `--stop-now`
+puis s'arrête sans nouveau tour. Le monitor affiche `pausing` (son bouton Pause fait la même demande). `--stop-now`
 interrompt le processus d'agent de cette boucle et la boucle ; le travail reste
 dans l'arbre et peut être repris par `--rescue`. `--stop` laisse l'agent finir puis
 sort en code 130 sans vérifier le tour (une demande par fichier, sans signal) et le nettoyage d'un verrou orphelin. `--help` fonctionne
@@ -1573,7 +1595,7 @@ Le serveur se lance par `python harness/monitor-server.py` (adapter le nom du
 dossier). Il réserve un port libre par le système, affiche l'URL et écrit
 `logs/monitor.state`. Le moteur reprend ce port dans `runtime.state` à sa
 prochaine publication. `--port N` impose un port, sans tenter de le voler s'il
-est occupé. Les accès ordinaires et les 404 attendus ne remplissent plus les logs.
+est occupé ; `--watch DOSSIER` montre une autre installation sans rien y écrire. Les accès ordinaires et les 404 attendus ne remplissent plus les logs.
 Le monitor affiche les statistiques de la session courante par défaut et propose
 « whole campaign ». Les alertes actives restent celles de la session courante.
 Les fichiers optionnels absents sont réessayés avec un délai allant jusqu'à 60 s.
