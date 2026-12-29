@@ -58,7 +58,7 @@ Interprète le code de sortie de `loop.sh` :
 | 13 | plafond de jetons atteint, ou un appel ABOUTI n'a publié aucune mesure (plafond inerte) | relancer avec un plafond ajusté ; un appel coupé ou en échec sans mesure ne vaut pas 13 : il est compté « unmeasured » et affiché (« incomplete total ») |
 | 14 | durée maximale de session atteinte | arrêt propre en fin de tour ; relancer pour continuer |
 | 15 | Git non inscriptible, commit parent refusé, ou panne d'infrastructure répétée (`index.lock` refusé) | vérifier les ACL/worktree et les hooks ; le travail est conservé dans l'arbre |
-| 16 | contexte obligatoire hors budget (`CONTEXT_POLICY=fail`) | résumer les journaux, `--archive-done`, ou relever `CONTEXT_BUDGET` |
+| 16 | contexte obligatoire hors budget (`CONTEXT_POLICY=fail`) | résumer les fichiers que le message nomme, ou relever `CONTEXT_BUDGET` |
 | 17 | l'examinateur a modifié Git ou créé des fichiers | inspecter `git status` et `@@HARNESS@@/logs/review-integrity.block`, résoudre, retirer le marqueur |
 | 18 | arrêt d'un processus NON CONFIRMÉ (délai ou `taskkill` refusé) | lire `@@HARNESS@@/logs/stop-unconfirmed`, éteindre les PID, puis `./@@HARNESS@@/loop.sh --confirm-stopped` ; ni `--rescue` ni relance avant |
 | 19 | l'agent a déclaré sa tâche bloquée (`BLOCKERS_SECTION`) | lire l'entrée dans `@@HARNESS@@/PROGRESS.md`, trancher avec l'utilisateur (pré-requis, contradiction, test faux), retirer l'entrée, commiter, relancer — la boucle refuse de repartir avant |

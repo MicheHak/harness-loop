@@ -1521,31 +1521,33 @@ todo_ids() {   # $1 = cases retenues (défaut « xX » et l'espace : toutes)
   }' "$H/TODO.md" | LC_ALL=C sort -u
 }
 is_complete() { [ "$(tr -d '[:space:]' < "$H/status.txt" 2>/dev/null)" = "COMPLETE" ]; }
-# Les fichiers que CHAQUE tour paie en lecture : la consigne, la campagne, et
-# les CLAUDE.md que le CLI charge de lui-même (racine + dossier du harness).
+# Ce que CHAQUE tour paie en lecture : la consigne, la campagne qu'elle fait lire,
+# et les CLAUDE.md que le CLI charge de lui-même (racine + dossier du harness).
 # Mesure brute en octets — il ne s'agit pas de compter des tokens, mais de
 # voir la DÉRIVE : un journal qui triple se voit très bien en octets.
 ctx_files() { local f
-  # DECISIONS.md en fait partie : la consigne ne l'impose pas explicitement,
-  # mais un fichier dont la raison d'être est « qu'un tour suivant ne défasse
-  # pas un choix délibéré » n'a d'effet QUE relu — et il grossit d'une entrée
-  # par décision. Mesuré sur une campagne de 39 tours : 45 Ko, plus lourd que
-  # TODO.md, et totalement invisible au capteur tant qu'il n'était pas compté.
+  # Sans DECISIONS.md : la consigne n'impose pas de le lire, et le compter arrêtait
+  # une campagne saine en code 16. Un projet qui le fait lire à chaque tour le
+  # déclare dans CONTEXT_FILES.
   for f in "$H/prompt.md" "$H/CLAUDE.md" "$H/SPEC.md" "$H/PROGRESS.md" \
-           "$H/DECISIONS.md" "$H/TODO.md" CLAUDE.md AGENTS.md "$H/AGENTS.md" \
+           "$H/TODO.md" CLAUDE.md AGENTS.md "$H/AGENTS.md" \
            ${CONTEXT_FILES[@]+"${CONTEXT_FILES[@]}"}; do
     [ -f "$f" ] && printf '%s\n' "$f"
   done; return 0; }
+ctx_weight() {   # TODO.md se lit à partir de la première case non cochée (étape 1 de la consigne)
+  if [ "$1" = "$H/TODO.md" ]; then LC_ALL=C sed -n '/^[[:space:]]*-[[:space:]]*\[ \]/,$p' "$1" | wc -c
+  else wc -c < "$1"; fi
+}
 ctx_bytes() { local f t=0
   while IFS= read -r f; do
     [ "$f" != "$H/prompt.md" ] || f="${1:-$f}"
-    t=$((t + $(wc -c < "$f")))
+    t=$((t + $(ctx_weight "$f")))
   done < <(ctx_files | sort -u)
   printf '%s\n' "$t"
 }
 # Les deux plus lourds, pour que l'avertissement dise OÙ résumer.
 ctx_top() { local f
-  while IFS= read -r f; do printf '%s %s\n' "$(wc -c < "$f")" "$f"; done < <(ctx_files | sort -u) \
+  while IFS= read -r f; do printf '%s %s\n' "$(ctx_weight "$f")" "$f"; done < <(ctx_files | sort -u) \
     | sort -rn | head -2 | awk '{printf "%s%s %d KB", s, $2, int($1/1024); s=", "}'; }
 context_check() { # prompt effectivement envoyé ; reviewer sans campagne injectée
   local bytes

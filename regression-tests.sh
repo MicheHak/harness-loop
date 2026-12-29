@@ -1854,3 +1854,31 @@ if [ "$FILTER" = "" ] || case "operator-view" in *"$FILTER"*) true ;; *) false ;
   { [ "$got" -ne 0 ] && grep -q 'slow start of the CLI, not a refused login' "$d.out"; } || x="$x connexion-lente=$got"
   verdict "operator-causes (découverte cassée et CLI lent : la cause est dans le message)" "$x" "$d"
 fi
+
+if [ "$FILTER" = "" ] || case "context-weight" in *"$FILTER"*) true ;; *) false ;; esac; then
+  echo "── Capteur de contexte : ce que la consigne fait lire, rien d'autre ──"
+  # Ni les cases cochées ni DECISIONS.md ne sont à lire (étape 1 de la consigne).
+  d="$(setup context-unread)"; x=""
+  big="$(printf '%90000s' '' | tr ' ' x)"
+  printf '# TODO\n\n- [x] **[T0]** faite\n      %s\n- [ ] **[T1]** première\n- [ ] **[T2]** deuxième\n' "$big" > "$d/harness/TODO.md"
+  printf '%s\n' "$big" >> "$d/harness/DECISIONS.md"
+  git -C "$d" commit -qam "banc : historique lourd" >/dev/null 2>&1
+  ctl_run "$d" "commit-test" CONTEXT_POLICY=fail; got=$?
+  [ "$got" -eq 6 ] || x="$x code=$got"
+  grep -qE 'mandatory reading path|prepared context' "$d.out" && x="$x fausse-alerte"
+  verdict "context-unread (cases cochées et DECISIONS.md lourds : ni alerte ni arrêt)" "$x" "$d"
+
+  for heavy in progress pending listed; do
+    d="$(setup "context-$heavy")"; x=""
+    case "$heavy" in
+      progress) printf '%s\n' "$big" >> "$d/harness/PROGRESS.md" ;;
+      pending) printf '      %s\n' "$big" >> "$d/harness/TODO.md" ;;
+      listed) printf '%s\n' "$big" >> "$d/harness/DECISIONS.md"
+              printf 'CONTEXT_FILES=(harness/DECISIONS.md)\n' >> "$d/harness/project.sh" ;;
+    esac
+    git -C "$d" commit -qam "banc : lecture lourde" >/dev/null 2>&1
+    ctl_run "$d" "commit-test" CONTEXT_POLICY=fail; got=$?
+    { [ "$got" -eq 16 ] && grep -q 'mandatory reading path: 8[0-9] KB' "$d.out" && [ ! -f "$d/harness/logs/.fake-turn" ]; } || x="$x code=$got"
+    verdict "context-$heavy (lecture vraiment trop lourde : arrêt 16 avant l'agent)" "$x" "$d"
+  done
+fi

@@ -526,15 +526,15 @@ PowerShell.
   sessions seulement (le verrou l'interdit pendant), et jamais au prix d'une
   case perdue (total vérifié avant écriture).
 - **Le poids du chemin de lecture est surveillé** : consigne + campagne
-  (`SPEC`, `PROGRESS`, `DECISIONS`, `TODO`) + `CLAUDE.md` sont pesés à chaque
+  (`SPEC`, `PROGRESS`, `TODO` à partir de la première case non cochée, comme la
+  consigne le fait lire) + `CLAUDE.md` et `AGENTS.md` sont pesés à chaque
   tour ; au-delà de `CONTEXT_BUDGET` (60 Ko par défaut, 0 = coupé), la boucle
   nomme les fichiers à résumer. Signal, jamais blocage — des journaux qui
   enflent renchérissent et dégradent chaque tour suivant, et les règles
   « journaux maigres » de la consigne ne se vérifient pas toutes seules.
-  `DECISIONS.md` en fait partie depuis la v1.5.0 : la consigne ne l'impose pas
-  explicitement, mais un fichier dont la raison d'être est « qu'un tour suivant
-  ne défasse pas un choix délibéré » n'a d'effet que relu — mesuré à 45 Ko sur
-  une campagne de 39 tours, plus lourd que `TODO.md`, et jusque-là invisible.
+  `DECISIONS.md` n'est pas compté : la consigne n'impose pas de le lire. Si la
+  tienne le fait lire en entier à chaque tour, ajoute-le :
+  `CONTEXT_FILES=("$H/DECISIONS.md")` dans `project.sh`.
 - **3 tours sans commit ⇒ arrêt** (code 5). `COMPLETE` est re-vérifié par la
   boucle — suite rejouée **et** toutes les cases de `TODO.md` cochées : une
   revendication fausse est rejetée. Le « tout coché » reposait sur la parole de
