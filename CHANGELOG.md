@@ -9,6 +9,10 @@ installed the harness months ago can tell which engine it runs.
 ### Fixed
 - **Without `timeout` or `gtimeout` (a stock Mac), every bounded command waited for its whole
   time limit**, up to 30 minutes for each verification, even when it finished at once (#70).
+- **On macOS, the loop died when it unticked a task after a rescue, and at the second review
+  of a same turn**: bash 3.2 read the character after `$name` as part of the name. `lint.sh`
+  now refuses that form.
+- Without `timeout`, each bounded command could leave a "Killed: 9" line in the log.
 - The monitor server no longer prints a traceback when a client drops its connection (#71).
 
 ## 2.17.0 — a new monitor, with Start, Pause and Stop

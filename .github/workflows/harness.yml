@@ -140,8 +140,8 @@ jobs:
           git config --global init.defaultBranch main
       - name: règles absolues (généricité, portabilité)
         run: ./lint.sh
-      - name: banc, lot ${{ matrix.lot }} sur 8
-        run: |
+      - name: banc, lot ${{ matrix.lot }}
+        run: &lots |
           # Les sections, et les cas joués hors section (en début de ligne). Un cas sans filtre
           # (il lit le dépôt du cas précédent) n'est joué que par les bancs complets, sous Linux.
           sed -n -e 's/^if \[ "$FILTER" = "" \] || case "\([^"]*\)" in .*/\1/p' \
@@ -149,14 +149,20 @@ jobs:
             selftest.sh regression-tests.sh > filters.txt
           [ "$(grep -c . filters.txt)" -ge 50 ] || { echo "liste des filtres illisible"; cat filters.txt; exit 1; }
           export OUT="$RUNNER_TEMP/banc"; mkdir -p "$OUT"
-          awk 'NR % 8 == ${{ matrix.lot }}' filters.txt | xargs -P 4 -I{} bash -c '
+          awk 'NR % ${{ strategy.job-total }} == ${{ strategy.job-index }}' filters.txt | xargs -P 4 -I{} bash -c '
             s=$(date +%s); ./selftest.sh "$1" > "$OUT/$1.txt" 2>&1; rc=$?
             echo "code $rc · $(( $(date +%s) - s )) s · $1"; [ "$rc" -eq 0 ] || { cat "$OUT/$1.txt"; exit 1; }' _ {}
 
   # Le vrai macOS : bash 3.2 ET les outils BSD, que l'image bash:3.2 remplace par ceux de GNU.
+  # Le banc entier y prendrait plus d'une heure : découpé comme sous Windows, en 5 lots au
+  # plus (GitHub ne prête que 5 Mac à la fois).
   banc-macos:
     runs-on: macos-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        lot: [0, 1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -178,10 +184,11 @@ jobs:
       - name: règles absolues (généricité, portabilité)
         run: ./lint.sh
       - name: démo du README
+        if: matrix.lot == 0
         timeout-minutes: 5
         run: *demo
-      - name: banc
-        run: ./selftest.sh
+      - name: banc, lot ${{ matrix.lot }}
+        run: *lots
 
   # Le SEUL contrôle à exiger sur `main` : renommer un job ou changer le nombre de lots ne
   # touche alors pas la règle. Tout nouveau job bloquant s'ajoute à `needs`. Sans `always()`,

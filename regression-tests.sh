@@ -191,9 +191,9 @@ PY
       grep -qx stdin-intact "$ROOT/$backend.stdin" || exit 1
       # Finie tout de suite, la commande rend la main tout de suite : un chien de
       # garde oublié tient la sortie ouverte, et l'appelant attend la borne (#70).
-      begun="$(date +%s)"; quick="$(bounded_run 20 echo done)"
+      begun="$(date +%s)"; quick="$(bounded_run 20 echo done 2>&1)"
       [ "$quick" = done ] && [ "$(( $(date +%s) - begun ))" -lt 15 ]
-    ) && ok "delai-$backend (interruption, stdin conservé, retour immédiat)" || ko "delai-$backend"
+    ) && ok "delai-$backend (interruption, stdin conservé, retour immédiat et silencieux)" || ko "delai-$backend"
   done
 fi
 
