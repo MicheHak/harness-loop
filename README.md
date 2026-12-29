@@ -3,7 +3,7 @@
 **A portable bash harness that runs a coding agent (Claude Code or Codex) one task per turn — and does not trust it.** After every turn the loop re-runs the test suite itself, checks that nothing was deleted or rewritten to get there, has an independent agent review the diff, and commits. Anything else stops the campaign with an exit code that says why.
 
 [![CI](https://github.com/MicheHak/harness-loop/actions/workflows/harness.yml/badge.svg)](https://github.com/MicheHak/harness-loop/actions/workflows/harness.yml)
-![version](https://img.shields.io/badge/version-2.17.0-blue)
+![version](https://img.shields.io/badge/version-2.17.1-blue)
 ![bash](https://img.shields.io/badge/bash-3.2%2B-4EAA25)
 ![license](https://img.shields.io/badge/license-MIT-lightgrey)
 
@@ -161,7 +161,7 @@ The full table, with codes 8, 15 and 16, is in [`MANUAL.md`](MANUAL.md).
 
 - **`selftest.sh`** runs the engine against `fake-agent.sh` in throwaway git repos: more than 350 checks covering the nominal turn, every anti-cheat guardrail, rescue, locks and signals, API and quota incidents for both CLIs, the review, the parallel mode and the monitor. About 4 minutes on Linux; no network, no quota, no trace in any real repository.
 - **`lint.sh`** enforces the engine's two absolute rules mechanically: *genericity* (the engine never names a host project or its tools) and *portability* (no bash 4 construct, no GNU-only flag without a fallback).
-- **CI** runs both on every push, and runs the bench a second time under a real **bash 3.2**, the version macOS ships.
+- **CI** runs both on every pull request, on Linux, on Windows (Git Bash), on Linux again under a real **bash 3.2**, and on **macOS** with its stock bash and BSD tools. macOS does not block a merge, because GitHub often has no Mac free: check it before a release.
 - **`evals/review/`** is the one part that does spend tokens, on demand: it measures the reviewer itself — how many seeded defects it catches and how often it flags correct work — on labelled cases, through the engine's real review path. Run it before changing the reviewer's prompt or `AUDIT_MODEL` ([`evals/review/README.md`](evals/review/README.md)); its plumbing is checked for free by the bench.
 
 ## Design decisions

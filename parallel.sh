@@ -510,7 +510,7 @@ if command -v sha256sum >/dev/null 2>&1; then sha256() { sha256sum "$@"; }
 elif command -v shasum >/dev/null 2>&1; then sha256() { shasum -a 256 "$@"; }
 else sha256() { echo "sha256-indisponible"; }
 fi
-# shellcheck disable=SC2206 — découpage sur les espaces voulu (cf. loop.sh)
+# shellcheck disable=SC2206 # découpage sur les espaces voulu (cf. loop.sh)
 PROTECTED=($PROTECTED_FILES)
 PROT="$(prot_sha)"
 if [ "$PROT" != aucun ] && seal_is_current && [ "$(seal_field sha)" != "$PROT" ]; then
@@ -599,7 +599,7 @@ launch_worker() {   # $1 = id, $2 = worktree, $3 = slug — lance loop.sh et enr
   # plafond de tours est le sien. Sa sortie vit HORS de son dépôt : dedans,
   # elle salirait l'arbre à chaque tour (piège documenté au banc).
   (
-    # shellcheck disable=SC2086 — WORKER_CAPS : des paires clé=valeur sans espace
+    # shellcheck disable=SC2086 # WORKER_CAPS : des paires clé=valeur sans espace
     cd "$2" && env HARNESS_NO_ON_EXIT=1 HARNESS_SLOT="$slot" MAX_TURNS="$WORKER_MAX_TURNS" $WORKER_CAPS bash "./$H/loop.sh" \
       > "$PDIR/worker-$3.out" 2>&1
     printf '%s\n' "$?" > "$PDIR/worker-$3.rc"

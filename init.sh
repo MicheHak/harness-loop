@@ -251,7 +251,7 @@ MANIFEST
   if [ "$mode" = neuf ]; then
     echo "▶ NEW KIT exported — engine v$ver"
     echo "   → $dest"
-    # shellcheck disable=SC2086 — le découpage sur les espaces est voulu
+    # shellcheck disable=SC2086 # le découpage sur les espaces est voulu
     note "✔ $n engine file(s) + $(printf '%s/ ' $ENGINE_DIRS)"
     note "· NO campaign: $CAMPAIGN_FILES"
     note "  and logs/ are never exported — init.sh creates them, in the host."

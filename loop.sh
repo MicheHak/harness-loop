@@ -407,7 +407,7 @@ QUOTA_RETRY_MAX="${QUOTA_RETRY_MAX:-12}"
 
 # Les listes de project.sh sont des chaînes (surchargeables par l'environnement)
 # converties ici en tableaux — un chemin à espaces reste donc à éviter.
-# shellcheck disable=SC2206 — découpage sur les espaces voulu
+# shellcheck disable=SC2206 # découpage sur les espaces voulu
 PROTECTED=(${PROTECTED_FILES})
 # shellcheck disable=SC2206
 BOM_FILES=(${BOM_REQUIRED_FILES})
@@ -434,8 +434,9 @@ fi
 
 # Sous-shell : les traps locaux ne remplacent jamais ceux de la campagne.
 # Le fd 3 conserve stdin, que Bash déconnecterait sur une commande asynchrone.
+# Pas de `local` : bash 3.2 les a déjà détruits quand le trap EXIT s'exécute (#70).
 bounded_run() (
-  local seconds="$1" child="" timer="" marker rc
+  seconds="$1" child="" timer="" marker="" rc=0
   shift
   if [ "${#TIMEOUT_CMD[@]}" -gt 0 ] && [ "$(type -t "$1")" != function ]; then
     "${TIMEOUT_CMD[0]}" -k 2 "$seconds" "$@"
@@ -445,7 +446,8 @@ bounded_run() (
   marker="$(mktemp)" || exit 1
   bounded_cleanup() {
     trap - EXIT INT TERM
-    [ -z "$timer" ] || stop_agent_tree "$timer" KILL || true
+    # Attendu ici, sans quoi bash annonce sa mort (« Killed: 9 ») dans le journal.
+    [ -z "$timer" ] || { stop_agent_tree "$timer" KILL && wait "$timer"; } 2>/dev/null || true
     [ -z "$child" ] || stop_agent_tree "$child" KILL || stop_unconfirmed_mark "$child" "bounded_run interrupted: $*"
     rm -f "$marker"
   }
@@ -865,7 +867,7 @@ stop_agent_tree() {
         # d'abord, sa descendance dans le même instant — personne n'a le temps
         # de se réveiller pour lancer la commande suivante.
         kill -"$signal" "$child" 2>/dev/null || true
-        # shellcheck disable=SC2046 — découpage voulu : une liste de PID
+        # shellcheck disable=SC2046 # découpage voulu : une liste de PID
         [ -z "$tree" ] || kill -KILL $(printf '%s\n' "$tree" | awk '{print $1}') 2>/dev/null || true
         # 128 = « processus introuvable » : la racine est déjà tombée sous le
         # signal ci-dessus, ce n'est pas un refus. Un vrai refus (1, accès
@@ -1114,7 +1116,7 @@ esac
 build_deny() {   # $1 = outils séparés par des espaces, $2 = motifs séparés par « | »
   local p oldifs
   DENY_OUT=()
-  # shellcheck disable=SC2206 — la denylist doit être éclatée en mots
+  # shellcheck disable=SC2206 # la denylist doit être éclatée en mots
   [ -n "$1" ] && DENY_OUT=(--disallowedTools $1)
   if [ -n "$2" ]; then
     [ "${#DENY_OUT[@]}" -eq 0 ] && DENY_OUT=(--disallowedTools)
@@ -1299,7 +1301,7 @@ say_engine_drift() {   # $1 = liste des fichiers, $2 = contexte
   say "       bash <source>/init.sh --export \"\$PWD/$H\""
 }
 
-# shellcheck disable=SC2016 — le script est écrit pour le shell de vérification
+# shellcheck disable=SC2016 # le script est écrit pour le shell de vérification
 verify_script() {   # $1 = TEST_CMD → le script que ce shell exécute
   # Bash déroule son trap EXIT même quand il meurt de SIGHUP/INT/TERM, et `$?`
   # y vaut le code de la commande PRÉCÉDENTE : un shell tué attestait « 0 »
@@ -1755,7 +1757,7 @@ rescue() {   # $1 = étiquette pour le message de commit
       return 0
     fi
     unticked="$(untick_rescued)"
-    [ -n "$unticked" ] && say "⚠ task(s) ticked by the cut-off turn, UNTICKED by the loop: $unticked— the next turn checks the evidence and ticks them again"
+    [ -n "$unticked" ] && say "⚠ task(s) ticked by the cut-off turn, UNTICKED by the loop: ${unticked}— the next turn checks the evidence and ticks them again"
     # « prefix: texte », SANS espace avant les deux-points : un hook commit-msg
     # conventional-commits (`type(scope): desc`) rejette « prefix : texte » —
     # mesuré le 01/08 : 3 sauvetages refusés par le dépôt hôte, travail perdu
@@ -1895,7 +1897,7 @@ lock_alive() {
   kill -0 "$p" 2>/dev/null && return 0
   w="$(lock_info winpid)"
   if [ -n "$w" ] && command -v tasklist >/dev/null 2>&1; then
-    tasklist //FI "PID eq $w" //NH 2>/dev/null | grep >/dev/null -e "[[:space:]]$w[[:space:]]" && return 2
+    tasklist //FI "PID eq $w" //NH 2>/dev/null | grep >/dev/null -e "[[:space:]]${w}[[:space:]]" && return 2
   fi
   return 1
 }
@@ -2721,7 +2723,7 @@ audit_conclude() {
     # reprise après coup, `turns.tsv` pour le tableau de bord (qui lit déjà
     # ce fichier et sait ignorer un tag qu'il ne connaît pas).
     audit_round=$((audit_round + 1))
-    audit_hist="${audit_hist:+$audit_hist→}$audit_n"
+    audit_hist="${audit_hist:+${audit_hist}→}$audit_n"
     printf '%s\tT%s\t%s\texamen=%s/%s\tretouches=%s\tverdict=%s\treviewers=%s\tcost_usd=%s\n' \
       "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "$(audit_label)" "$audit_round" \
       "$AUDIT_MAX_ROUNDS" "$audit_n" "$audit_state" "$audit_reviewers" "$audit_cost" >> "$H/logs/audit.tsv"
@@ -3028,7 +3030,7 @@ egress_start() {
   [ -n "$ALLOWED_HOSTS" ] || return 0
   local i=0 port v
   rm -f "$H/logs/egress.port"
-  # shellcheck disable=SC2086 — une liste d'hôtes
+  # shellcheck disable=SC2086 # une liste d'hôtes
   "$PYTHON" "$H/egress-proxy.py" --port-file "$H/logs/egress.port" --log "$H/logs/egress.log" \
     --watch "$H/.lock" $ALLOWED_HOSTS </dev/null >/dev/null 2>>"$H/logs/egress.err" &
   EGRESS_PID=$!
@@ -3522,7 +3524,7 @@ case "${1:-}" in
         pid=*) p="${line#pid=}"; case "$p" in ''|*[!0-9]*) ;; *) kill -0 "$p" 2>/dev/null && alive="$alive $p" ;; esac ;;
         winpid=*) w="${line#winpid=}"
           case "$w" in ''|*[!0-9]*) ;; *)
-            command -v tasklist >/dev/null 2>&1 && tasklist //FI "PID eq $w" //NH 2>/dev/null | grep >/dev/null -e "[[:space:]]$w[[:space:]]" && alive="$alive win:$w" ;;
+            command -v tasklist >/dev/null 2>&1 && tasklist //FI "PID eq $w" //NH 2>/dev/null | grep >/dev/null -e "[[:space:]]${w}[[:space:]]" && alive="$alive win:$w" ;;
           esac ;;
       esac
     done < "$H/logs/stop-unconfirmed"
