@@ -148,7 +148,7 @@ The full table, with codes 8, 15 and 16, is in [`MANUAL.md`](MANUAL.md).
 
 `--watch FOLDER` shows a campaign installed elsewhere, read-only and without the buttons.
 
-<p align="center"><img src="https://github.com/MicheHak/harness-loop/blob/main/docs/monitor.png?raw=true" alt="The harness monitor during a demo campaign: a dial at 33%, 4 of 12 tasks done, the current task under review, turn 5 of 20, $2.30 spent of $25, and a short log." width="900"></p>
+<p align="center"><img src="https://github.com/MicheHak/harness-loop/blob/main/docs/monitor.gif?raw=true" alt="The harness monitor during a demo campaign of 48 tasks: the dial fills one segment per task, from 0 to 68%, while the current task moves through work, tests, review and commit, and the turn, the cost and a short log update." width="900"></p>
 
 ## Logs, alerts and metrics
 
