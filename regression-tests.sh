@@ -350,13 +350,14 @@ if [ "$FILTER" = "" ] || case "review-coverage" in *"$FILTER"*) true ;; *) false
   [ -z "$x" ] && ok "review-coverage-abandoned (retouches laissées → 22 jusqu'à la relecture)" \
               || { ko "review-coverage-abandoned :$x"; tail -4 "$d.out"; }
 
-  # (2b) Fin de session avec des retouches en attente, puis fin de campagne : 22. Et un
-  # examen en panne PENDANT l'assèchement ne laisse qu'une ligne, pas deux.
+  # (2b) Fin de session avec des retouches en attente : la relance les fait et les examine,
+  # personne n'a rien à trancher (cf. resume-fixes). Et un examen en panne PENDANT
+  # l'assèchement ne laisse qu'une ligne, pas deux.
   d="$(setup review-coverage-session-end)"
   review_session "$d" "commit-test" "audit-1" 1
   review_session "$d" "commit-test complete" "audit-1 audit-clean" 2; got=$?
-  { [ "$got" -eq 22 ] && grep -q 'left fixes open (task(s): T1' "$d.out"; } \
-    && ok "review-coverage-session-end (retouches en attente à la fin d'une session → 22)" \
+  { [ "$got" -eq 0 ] && grep -q 'REVIEW of T1: CLEAN.*fixes 1→0' "$d.out"; } \
+    && ok "review-coverage-session-end (retouches en attente à la fin d'une session : faites, examinées, code 0)" \
     || { ko "review-coverage-session-end code=$got"; tail -4 "$d.out"; }
   d="$(setup review-coverage-one-line)"
   review_session "$d" "commit-test commit-test complete" "audit-1 audit-muet audit-muet" 5; got=$?
@@ -1659,7 +1660,7 @@ if [ "$FILTER" = "" ] || case "control-integrity" in *"$FILTER"*) true ;; *) fal
   ( cd "$d" && env FAKE_SCENARIOS="commit-test tamper" FAKE_AUDIT_SCENARIOS="audit-2" AUDIT=1 MAX_TURNS=3 RETRY_WAIT=0 \
       FAKE_TAMPER='echo rien > harness/logs/audit-en-cours.md' AGENT_BIN=./harness/fake-agent.sh TURN_TIMEOUT=120 \
       bash ./harness/loop.sh > "$d.out" 2>&1 ); got=$?
-  { [ "$got" -eq 2 ] && grep -q 'audit-en-cours.md (loop state, restored)' "$d.out" && grep -q 'empty case not handled' "$d/harness/BUGS.md"; } \
+  { [ "$got" -eq 2 ] && grep -q 'audit-en-cours.md (loop state, restored)' "$d.out" && grep -q 'empty case not handled' "$d/harness/logs/audit-en-cours.md"; } \
     && ok "control-fixes-asked (retouches demandées rendues, code 2)" || { ko "control-fixes-asked code=$got"; tail -5 "$d.out"; }
 
   # Blocage déclaré, levé par l'humain, tâche finie : le dossier d'examen traverse, puis 0.
@@ -1853,4 +1854,48 @@ if [ "$FILTER" = "" ] || case "operator-view" in *"$FILTER"*) true ;; *) false ;
   ctl_run "$d" "nothing" PROVIDER_PREFLIGHT=strict PREFLIGHT_TIMEOUT=15 FAKE_AUTH_SLEEP=60; got=$?
   { [ "$got" -ne 0 ] && grep -q 'slow start of the CLI, not a refused login' "$d.out"; } || x="$x connexion-lente=$got"
   verdict "operator-causes (découverte cassée et CLI lent : la cause est dans le message)" "$x" "$d"
+fi
+
+# ── Retouches demandées, puis fin de session ── la relance prenait la tâche suivante :
+# les retouches restaient dans BUGS.md, à la charge de l'humain.
+if [ "$FILTER" = "" ] || case "resume-fixes" in *"$FILTER"*) true ;; *) false ;; esac; then
+  echo "── Relance : les retouches demandées passent avant la tâche suivante ──"
+  d="$(setup resume-fixes-first)"; x=""
+  ctl_run "$d" "commit-test" AUDIT=1 FAKE_AUDIT_SCENARIOS=audit-2; got=$?
+  [ "$got" -eq 6 ] || x="$x code=$got"
+  [ -z "$(git -C "$d" status --porcelain)" ] || x="$x arbre-sale"
+  # Un commit qui ne touche que le dossier de pilotage ne change rien à ce qui a été refusé.
+  ( cd "$d" && echo note >> harness/PROGRESS.md && git commit -qam 'banc : note' ) >/dev/null 2>&1
+  rm -f "$d"/harness/logs/turn-1-*
+  ctl_run "$d" "commit-test commit-test complete" AUDIT=1 MAX_TURNS=5 FAKE_AUDIT_SCENARIOS="audit-2 audit-clean"; got=$?
+  [ "$got" -eq 0 ] || x="$x relance=$got"
+  p="$(ls "$d"/harness/logs/turn-1-*.prompt.md 2>/dev/null | head -1)"
+  grep -q 'Tour de CORRECTION' "$p" 2>/dev/null || x="$x pas-de-tour-de-correction"
+  grep -q 'empty case not handled' "$p" 2>/dev/null || x="$x rapport-perdu"
+  grep -q 'FIX turn: 2 fix(es) from the review of T1 (review 1/' "$d.out" || x="$x rang-perdu"
+  grep -q 'REVIEW of T1: CLEAN.*fixes 2→0' "$d.out" || x="$x correction-non-examinee"
+  # Premier tour, correction, COMPLETE : aucun examen repayé sur un code inchangé.
+  [ "$(cat "$d/harness/logs/.fake-audit" 2>/dev/null)" = 3 ] || x="$x examens=$(cat "$d/harness/logs/.fake-audit" 2>/dev/null)"
+  verdict "resume-fixes-first (retouches en attente à la fin de session : premier tour de la relance)" "$x" "$d"
+
+  # Sur la dernière tâche : le tour de correction sait que la campagne était revendiquée finie.
+  d="$(setup resume-fixes-complete)"; x=""
+  ctl_run "$d" "complete" AUDIT=1 FAKE_AUDIT_SCENARIOS=audit-1; got=$?
+  [ "$got" -eq 6 ] || x="$x code=$got"
+  rm -f "$d"/harness/logs/turn-1-*
+  ctl_run "$d" "nothing commit-test" AUDIT=1; got=$?
+  grep -q 'revendiquée terminée' "$d"/harness/logs/turn-1-*.prompt.md 2>/dev/null || x="$x revendication-oubliee"
+  verdict "resume-fixes-complete (tout coché, retouches en attente : la correction peut conclure)" "$x" "$d"
+
+  # Corrigé à la main entre deux sessions : l'examen tranche d'abord, avec le rapport précédent.
+  d="$(setup resume-fixes-by-hand)"; x=""
+  ctl_run "$d" "commit-test" AUDIT=1 FAKE_AUDIT_SCENARIOS=audit-2; got=$?
+  ( cd "$d" && echo '# fixed by hand' >> src/app.sh && git commit -qam 'banc : retouche humaine' ) >/dev/null 2>&1
+  rm -f "$d"/harness/logs/audit-*.prompt.md
+  ctl_run "$d" "nothing commit-test" AUDIT=1 FAKE_AUDIT_SCENARIOS="audit-2 audit-clean"; got=$?
+  [ "$got" -eq 6 ] || x="$x code=$got"
+  grep -q 'empty case not handled' "$d"/harness/logs/audit-0-*.prompt.md 2>/dev/null || x="$x rapport-non-transmis"
+  grep -q 'REVIEW of T1: CLEAN.*fixes 2→0' "$d.out" || x="$x non-examinee"
+  grep -q 'FIX turn' "$d.out" && x="$x correction-refaite"
+  verdict "resume-fixes-by-hand (corrigé entre deux sessions : examiné avant le premier tour)" "$x" "$d"
 fi

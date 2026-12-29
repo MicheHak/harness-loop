@@ -2474,9 +2474,11 @@ run_audit() { # $1 = sha d'avant le PREMIER tour de la tâche
 # deux. logs/audit-owed en est la trace sur disque : une session qui s'arrête là
 # le fait rejouer au démarrage suivant (issue #21). On compare la pointe de la
 # branche de campagne, pas HEAD : une bascule de branche (code 12) n'est pas un tour.
+# Un examen qui a demandé des retouches y laisse leur compte : la relance les reprend (audit-en-cours.md).
 audit_record() {   # $1 = fichier, $2 = pointe
   printf 'sha0=%s\nhead=%s\nbranch=%s\ntask=%s\nmodel=%s\nline=%s\n' "$audit_sha0" "$2" "$BRANCH0" \
     "${audit_task:-}" "${audit_task_model:-}" "$(printf '%s\n' "${audit_task_line:-}" | head -1)" > "$1"
+  [ "${audit_round:-0}" -eq 0 ] || printf 'fixes=%s\nround=%s\nhist=%s\n' "$audit_n" "$audit_round" "$audit_hist" >> "$1"
 }
 audit_owe() {
   local tip owed="$H/logs/audit-owed"
@@ -2574,12 +2576,9 @@ audit_dossier() {
 audit_task_open() { [ -n "$audit_task" ] && todo_ids ' ' | grep >/dev/null -xF -e "$audit_task"; }
 
 # Ce qui reste d'un assèchement qu'on ne peut pas finir — plafond d'examens, ou
-# fin de session (MAX_TURNS, plafond de coût, tout `die`, un signal) avec des
-# retouches en attente. L'état ne vivait qu'en mémoire : la case restait cochée,
-# le rapport était effacé au lancement suivant, BUGS.md muet, et le tour d'après
-# prenait la tâche suivante. Avec les sessions courtes que les commandes
-# recommandent (MAX_TURNS=3), l'assèchement était faux à chaque frontière. Le
-# reste devient une dette NOMMÉE, dans le fichier que l'humain lit.
+# examinateur indisponible après la correction : une dette NOMMÉE, dans le fichier
+# que l'humain lit. Une fin de session n'en est pas une : la relance reprend les
+# retouches (cf. audit-owed au démarrage).
 audit_flush() {   # $1 = motif
   local report="$audit_base.rapport.md"
   # Le dernier appel a pu échouer : le rapport transmis au rédacteur reste
@@ -2675,6 +2674,7 @@ audit_conclude() {
       # déclencherait un sauvetage à chaque examen.
       cp "$audit_base.rapport.md" "$H/logs/audit-en-cours.md" || die "copy of the review report refused" 15
       audit_pending=1
+      audit_record "$H/logs/audit-owed" "$(head_sha)"   # la pointe REFUSÉE : la relance sait si le code a bougé depuis
       say "⚠ REVIEW of ${audit_task:-the task}: $audit_n fix(es) — review $audit_round/$AUDIT_MAX_ROUNDS, fixes $audit_hist · $audit_cost \$ · $audit_s s; the next turn fixes them (no new task)"
     fi
   fi
@@ -3576,7 +3576,7 @@ on_exit_hook() {   # journal code phase motif — n'échoue jamais
 # croiseraient pendant ce temps. Un préflight rouge sort par `die` → le trap
 # rend le verrou, comme pour n'importe quel autre arrêt.
 # À la sortie, quelle qu'elle soit : rendre le verrou, et ne pas perdre un examen
-# en attente (cf. audit_flush) — codes 6 et 10, tout `die`, un signal.
+# en attente (cf. audit_owe) — codes 6 et 10, tout `die`, un signal.
 on_exit() {
   local rc=$?
   # Le ménage ne se laisse pas interrompre. Un TERM qui arrive PENDANT ce trap
@@ -3593,9 +3593,8 @@ on_exit() {
     say "⚠ session ended with $audit_n unstable test(s) still to fix — a restart takes them up first ($H/logs/unstable-tests)"
     # Déjà examinée et refusée : rejouer l'examen du même code ne corrigerait rien.
     [ "$audit_round" -eq 0 ] || { audit_sha0=""; rm -f "$H/logs/audit-owed" "$H/logs/audit-open"; }
-  elif [ "${audit_pending:-0}" -eq 1 ] && [ ! -f "$H/logs/review-integrity.block" ]; then
-    say "⚠ session ended with the review of ${audit_task:-the task} pending ($audit_n fix(es)) → recorded in $H/BUGS.md"
-    audit_flush "session ended before the fixes" || say "⚠ debt kept in the tree and the active report; the commit must be redone"
+  elif [ "${audit_pending:-0}" -eq 1 ]; then
+    say "⚠ session ended with the review of ${audit_task:-the task} pending ($audit_n fix(es)) — a restart takes them up first ($H/logs/audit-en-cours.md)"
   fi
   audit_owe
   # Sans dossier ouvert ici, le marqueur est celui d'une session tuée, pas encore relu.
@@ -3668,10 +3667,9 @@ mkdir -p "$H/logs"
 printf '*\n' > "$H/logs/.gitignore"
 runtime_set starting orchestration "preflight"
 heartbeat_start
-# Le rapport d'examen en attente est un état de SESSION : le laisser en place
-# ferait ouvrir la session suivante sur un tour de correction dont plus personne
-# ne connaît le tour d'origine (et dont la tâche est peut-être déjà corrigée).
-rm -f "$H/logs/audit-en-cours.md"
+# Un rapport d'examen sans le dossier qui dit d'où il vient (audit-owed) ferait ouvrir
+# la session sur un tour de correction dont plus personne ne connaît la tâche.
+grep -q '^fixes=' "$H/logs/audit-owed" 2>/dev/null || rm -f "$H/logs/audit-en-cours.md"
 audit_reopen
 # Le compteur de tours repart à 1 à chaque session : sans horodatage, la
 # session suivante écraserait les traces de la précédente — or ce sont des
@@ -3785,19 +3783,29 @@ runtime_write
 if [ -s "$H/logs/audit-owed" ]; then
   owed() { sed -n "s/^$1=//p" "$H/logs/audit-owed" | head -1 | tr -d '\r'; }
   owed_sha0="$(owed sha0)"; owed_head="$(owed head)"
+  # Cet examen a déjà eu lieu et demandait des retouches : on reprend l'assèchement où il en était.
+  if [ "$AUDIT" != 0 ] && [ -n "$(owed fixes)" ] && [ -s "$H/logs/audit-en-cours.md" ]; then
+    audit_pending=1; audit_n="$(owed fixes)"; audit_round="$(owed round)"; audit_hist="$(owed hist)"
+    [ "$DONE0" -ne "$TODOS" ] || audit_complete_refused=1
+  fi
   if [ "$AUDIT" = 0 ]; then
     say "⚠ review OWED on ${owed_head:0:8} ($(owed task)), but AUDIT=0 — marker kept: $H/logs/audit-owed"
   elif [ -n "$owed_sha0" ] && git cat-file -e "$owed_sha0^{commit}" 2>/dev/null \
        && git merge-base --is-ancestor "$owed_head" HEAD 2>/dev/null; then
     audit_task="$(owed task)"; audit_task_model="$(owed model)"; audit_task_line="$(owed line)"
     audit_sha0="$owed_sha0"
-    say "▶ review OWED: ${audit_task:-the turn} was committed without a review (previous session stopped)"
-    audit_dossier
+    # Code inchangé depuis le refus : le relire ne corrigerait rien, le premier tour corrige.
     owed_wait=""
-    if dirty; then owed_wait="dirty tree"
+    if [ "$audit_pending" -eq 1 ] && git diff --quiet "$owed_head" HEAD -- . ":(exclude)$H" 2>/dev/null; then owed_wait=fixes
+    else say "▶ review OWED: ${audit_task:-the turn} was committed without a review (previous session stopped)"; fi
+    audit_dossier
+    if [ -n "$owed_wait" ]; then :
+    elif dirty; then owed_wait="dirty tree"
     elif audit_task_open; then owed_wait="$audit_task is still open"
     elif ! verify_suite "owed review"; then owed_wait="test suite RED"; suite_red=1; fi
-    if [ -n "$owed_wait" ]; then
+    if [ "$owed_wait" = fixes ]; then
+      say "▶ fixes OWED: the review of ${audit_task:-the last turn} asked for $audit_n fix(es) before the previous session stopped — the first turn takes them up"
+    elif [ -n "$owed_wait" ]; then
       say "⚠ owed review postponed ($owed_wait) — the review of the next green turn will cover it"
     else
       say "▶ owed review re-run before the first turn"
@@ -3806,7 +3814,9 @@ if [ -s "$H/logs/audit-owed" ]; then
     fi
   else
     say "⚠ owed review on ${owed_head:0:8} cannot be re-run (commit not on this branch) — recorded in $H/logs/review-missing, review by hand"
-    audit_task="$(owed task)"; audit_handover
+    audit_task="$(owed task)"
+    if [ "$audit_pending" -eq 1 ]; then audit_flush "commit not on this branch" || die "commit of the review debt refused; report kept" 15
+    else audit_handover; fi
   fi
 fi
 

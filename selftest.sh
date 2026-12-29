@@ -1067,16 +1067,15 @@ if [ "$FILTER" = "" ] || case "examen" in *"$FILTER"*) true ;; *) false ;; esac;
 
   # Fin de session (MAX_TURNS, plafond de coût, tout `die`, un signal) avec des retouches
   # EN ATTENTE : l'état ne vivait qu'en mémoire — la case restait cochée, le rapport était
-  # effacé au lancement suivant, BUGS.md muet, et le tour d'après prenait la tâche suivante.
-  # Avec les sessions courtes que les commandes recommandent (MAX_TURNS=3), l'assèchement
-  # était faux à chaque frontière. Le reste part dans BUGS.md, comme au plafond.
+  # effacé au lancement suivant, et le tour d'après prenait la tâche suivante. Le rapport et
+  # son dossier restent dans logs/ ; ce qu'en fait la relance : resume-fixes.
   run_examen "examen-en-attente-survit-a-la-session" "commit-test" "audit-2" 1
   x=""
   [ "$EXAMEN_RC" -eq 6 ] || x="$x code=$EXAMEN_RC"
-  grep -q 'Inconclusive review' "$EXAMEN_DIR/harness/BUGS.md" 2>/dev/null || x="$x dette-absente-de-BUGS.md"
-  grep -q 'would pass without' "$EXAMEN_DIR/harness/BUGS.md" 2>/dev/null || x="$x rapport-absent-de-BUGS.md"
-  [ -z "$(git -C "$EXAMEN_DIR" status --porcelain)" ] || x="$x BUGS.md-non-commite"
-  [ -z "$x" ] && ok "examen-en-attente-survit-a-la-session (retouches consignées dans BUGS.md, commitées)" \
+  grep -q '^fixes=2' "$EXAMEN_DIR/harness/logs/audit-owed" 2>/dev/null || x="$x dossier-perdu"
+  grep -q 'would pass without' "$EXAMEN_DIR/harness/logs/audit-en-cours.md" 2>/dev/null || x="$x rapport-perdu"
+  [ -z "$(git -C "$EXAMEN_DIR" status --porcelain)" ] || x="$x arbre-sale"
+  [ -z "$x" ] && ok "examen-en-attente-survit-a-la-session (rapport et dossier gardés pour la relance)" \
               || ko "examen-en-attente-survit-a-la-session :$x"
 
   # Une campagne ne se DÉCLARE PAS finie avec des retouches en attente sur sa

@@ -675,9 +675,11 @@ corrigée, retouche 2 ignorée, `CLEAN` sur un diff propre. Jusqu'au `CLEAN`, ou
 jusqu'à `AUDIT_MAX_ROUNDS` — au-delà, les retouches restantes sont consignées
 dans `BUGS.md`, commitées, et la campagne avance : un examen sans fin ne rend
 rien. **Une session qui se termine** (limite de tours, plafond de coût, arrêt,
-signal) avec des retouches en attente les consigne de la même façon : elles ne
-vivaient qu'en mémoire, et une session courte finissait sur une case cochée
-dont personne ne savait plus qu'elle avait été refusée. Une revendication
+signal) avec des retouches en attente les garde (`logs/audit-owed`,
+`logs/audit-en-cours.md`) : le premier tour de la relance est le tour de
+correction, au même rang d'examen. Si le code a bougé entre-temps (correction à la
+main, tour coupé après son commit), l'examen passe d'abord, avec le rapport
+précédent. Une revendication
 `COMPLETE` est **refusée** tant qu'un examen attend ses retouches.
 
 **Un test instable.** L'examinateur qui voit un test échouer puis passer sans que rien
@@ -739,8 +741,8 @@ toute explication (#28). Deux cas :
   jamais rejoué, il ajoute une ligne à `logs/review-missing` (tâche, tour,
   session, commit), d'une session à l'autre.
 
-Un examen **abandonné** — plafond `AUDIT_MAX_ROUNDS`, ou session finie avec des
-retouches en attente — y ajoute aussi la sienne, marquée `fixes-open` : le
+Un examen **abandonné** — plafond `AUDIT_MAX_ROUNDS`, ou examinateur indisponible
+après la correction — y ajoute aussi la sienne, marquée `fixes-open` : le
 rapport est dans `BUGS.md`, la campagne avance, mais elle ne finit pas en 0.
 Deux arrêts en code 22, au motif distinct :
 
@@ -1256,7 +1258,8 @@ prix. Un écart sur trois tâches ne prouve rien.
 | `regression-tests.sh` | cas d'exploitation exécutés par `selftest.sh` | personne |
 | `logs/review-integrity.block`, `logs/stop-unconfirmed` | marqueurs BLOQUANTS (codes 17 et 18) : à lever à la main après inspection, ou par `--confirm-stopped` | la boucle |
 | `logs/control.block` | un tour a modifié un fichier de contrôle (code 2) : l'empreinte d'avant ; levé seul une fois le fichier rendu, à supprimer pour accepter le changement | la boucle |
-| `logs/audit-owed` | l'examen encore dû d'un tour commité ; rejoué par la boucle, rien à faire à la main | la boucle |
+| `logs/audit-owed` | l'examen encore dû d'un tour commité, ou des retouches demandées et pas encore faites (`fixes=`) ; repris par la boucle, rien à faire à la main | la boucle |
+| `logs/audit-en-cours.md` | le rapport des retouches demandées, consigne du tour de correction ; repris à la relance avec `audit-owed` | la boucle |
 | `logs/audit-open` | le point de départ du tour en cours ; ne survit qu'à une boucle tuée net, et la relance en tire `audit-owed` | la boucle |
 | `logs/unstable-tests` | les tests instables vus par l'examen ou déclarés par l'agent, à corriger avant COMPLETE ; à supprimer pour passer outre | la boucle |
 | `logs/tests.count`, `logs/tests.names`, `logs/collect.err` | le dernier compte vérifié, les noms qui vont avec, et ce qu'a dit la dernière découverte des tests | la boucle |
