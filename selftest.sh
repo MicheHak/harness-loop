@@ -15,6 +15,7 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)" || exit 1
 FILTER="${1:-}"
+unset HARNESS_SLOT   # le banc joué par un ouvrier du chantier parallèle hériterait de son poste
 ROOT="$(mktemp -d 2>/dev/null || echo "${TMPDIR:-/tmp}/harness-selftest.$$")"
 mkdir -p "$ROOT" || exit 1
 PASS=0; FAIL=0; SKIP=0

@@ -71,7 +71,8 @@
 # Le quota est multiplié par le nombre d'ouvriers, et la suite de tests du
 # projet doit supporter plusieurs exécutions SIMULTANÉES (une par worktree,
 # plus l'intégration) : un port fixe, une base partagée, un STOP_APP qui tue
-# large — et les vérifications se marchent dessus. À déclarer dans project.sh.
+# large — et les vérifications se marchent dessus. À déclarer dans project.sh,
+# qui reçoit HARNESS_SLOT : 1 à N chez les ouvriers, 0 chez le chef.
 
 set -uo pipefail
 
@@ -97,6 +98,9 @@ if ! bash -n "$H/project.sh" 2>/dev/null; then
   bash -n "$H/project.sh" 2>&1 | sed 's/^/   /' >&2
   exit 1
 fi
+# Le chef (sa suite de fusion, ses crochets) est au poste 0, même lancé depuis un
+# environnement qui en porte un autre ; chaque ouvrier reçoit le sien (launch_worker).
+export HARNESS_SLOT=0
 # shellcheck disable=SC1090
 . "$H/project.sh" || { echo "❌ $H/project.sh failed to load" >&2; exit 1; }
 
@@ -227,6 +231,28 @@ running_ids() { local p id; for p in "$PDIR"/tasks/*; do
                   [ "$(trec_get "$id" status)" = running ] && printf '%s\n' "$id"
                 done; return 0; }
 running_count() { running_ids | grep -c . || true; }
+# Le poste que TIENT une tâche ; rien si elle n'en a pas. Il se rend par le seul
+# changement d'état (integrated, failed, pending) : aucun chemin ne peut l'oublier.
+held_slot() {   # $1 = id
+  case "$(trec_get "$1" status)" in
+    preparing|launching|running|stopped|interrupted) trec_get "$1" slot ;;
+  esac
+}
+# Le sien s'il en tient un (worktree interrompu : ses ports et ses bases portent ce
+# numéro), sinon le plus petit libre. Il ne dépasse N que si des worktrees interrompus
+# tiennent les premiers : attendre leur poste bloquerait le chantier, le partager le casserait.
+slot_for() {   # $1 = id
+  local p id taken=" " s
+  s="$(held_slot "$1")"
+  [ -z "$s" ] || { printf '%s\n' "$s"; return 0; }
+  for p in "$PDIR"/tasks/*; do
+    [ -f "$p" ] || continue
+    id="$(basename "$p")"; taken="$taken$(held_slot "$id") "
+  done
+  s=1
+  while :; do case "$taken" in *" $s "*) s=$((s + 1)) ;; *) break ;; esac; done
+  printf '%s\n' "$s"
+}
 
 # Les journaux d'un ouvrier survivent à son worktree, et ses lignes rejoignent
 # turns.tsv, audit.tsv et events.jsonl du chef : l'intégration les effaçait, et le monitor ne
@@ -397,6 +423,7 @@ case "${1:-}" in
         printf '  [%s] %s' "$id" "$(trec_get "$id" status)"
         [ -n "$(trec_get "$id" replays)" ] && [ "$(trec_get "$id" replays)" != 0 ] \
           && printf ' (retried %s time(s))' "$(trec_get "$id" replays)"
+        slot="$(held_slot "$id")"; [ -z "$slot" ] || printf ' · slot %s' "$slot"
         printf '\n'
       done
     else
@@ -563,6 +590,8 @@ tests_allowance_for() { [ -n "$1" ] && printf '%s\n' "$TODO_DECL" | awk -v id="$
 
 # ── Un ouvrier part : worktree + branche + campagne réduite + loop.sh ───────
 launch_worker() {   # $1 = id, $2 = worktree, $3 = slug — lance loop.sh et enregistre
+  local slot; slot="$(slot_for "$1")"
+  trec_set "$1" slot "$slot"
   # `launching` AVANT le fork : un chef tué entre les deux ne doit pas faire
   # croire à la reprise que « rien n'a tourné » (revue croisée, tour 2).
   trec_set "$1" status launching
@@ -571,7 +600,7 @@ launch_worker() {   # $1 = id, $2 = worktree, $3 = slug — lance loop.sh et enr
   # elle salirait l'arbre à chaque tour (piège documenté au banc).
   (
     # shellcheck disable=SC2086 — WORKER_CAPS : des paires clé=valeur sans espace
-    cd "$2" && env HARNESS_NO_ON_EXIT=1 MAX_TURNS="$WORKER_MAX_TURNS" $WORKER_CAPS bash "./$H/loop.sh" \
+    cd "$2" && env HARNESS_NO_ON_EXIT=1 HARNESS_SLOT="$slot" MAX_TURNS="$WORKER_MAX_TURNS" $WORKER_CAPS bash "./$H/loop.sh" \
       > "$PDIR/worker-$3.out" 2>&1
     printf '%s\n' "$?" > "$PDIR/worker-$3.rc"
   ) &
@@ -626,6 +655,7 @@ spawn_task() {   # $1 = id — chantier neuf, ou RELANCE d'un worktree interromp
   trec_set "$id" slug "$slug"
   trec_set "$id" replays "$replays"
   trec_set "$id" kept ""
+  trec_set "$id" slot ""
   git worktree add -q -b "$br" "$wt" HEAD >/dev/null 2>&1 || die "git worktree add failed for [$id] ($wt)" 1
   trec_set "$id" base "$(head_sha)"
 
