@@ -638,8 +638,15 @@ Après chaque tour vérifié, la boucle lance donc un **second agent** :
   fichiers non suivis provoquent un arrêt 17 ; aucun fichier n'est supprimé.
   Les sorties habituelles de la suite doivent être ignorées par Git. La
   consigne interdit toute écriture **même temporaire** : l'examen est une
-  LECTURE (du diff, du dépôt, et au besoin un rejeu de la suite telle quelle),
+  LECTURE (du diff, du dépôt, et au besoin un rejeu de tests tels quels),
   pas du test de mutation — c'est ce que son budget d'appels suppose ;
+- **sans repayer la suite** — la consigne donne le commit relu, le verdict de la
+  suite complète que la boucle vient d'y jouer, sa durée et son journal :
+  l'examinateur ne rejoue que les tests ciblés qui lèvent un doute, ou la suite
+  entière pour confirmer un test instable. Le vert n'est annoncé que si le
+  contenu commité est celui que la suite a joué (`harness/` mis à part). Sinon,
+  par exemple quand un hook a reformaté le commit, la consigne le dit et
+  l'examinateur peut rejouer toute la suite ;
 - **sur cinq questions** : la tâche annoncée est-elle faite (rien en moins,
   rien en trop) ; le test prouve-t-il quelque chose ; le code est-il juste ;
   y a-t-il triche ; les règles gelées sont-elles tenues, même celles que la tâche
