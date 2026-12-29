@@ -155,7 +155,9 @@ jobs:
 
   # Le vrai macOS : bash 3.2 ET les outils BSD, que l'image bash:3.2 remplace par ceux de GNU.
   # Le banc entier y prendrait plus d'une heure : découpé comme sous Windows, en 5 lots au
-  # plus (GitHub ne prête que 5 Mac à la fois).
+  # plus (GitHub ne prête que 5 Mac à la fois). Absent de `all-green` : faute de Mac libre,
+  # GitHub annule ces lots au bout de 15 min, et une PR saine resterait bloquée. À regarder
+  # avant de publier une version.
   banc-macos:
     runs-on: macos-latest
     timeout-minutes: 45
@@ -195,11 +197,11 @@ jobs:
   # un échec ferait SAUTER ce job, et GitHub compte un job sauté comme vert.
   all-green:
     if: always()
-    needs: [banc, banc-bash-3-2, banc-windows, banc-macos]
+    needs: [banc, banc-bash-3-2, banc-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: tous les bancs sont verts
+      - name: tous les bancs bloquants sont verts
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |

@@ -1076,7 +1076,7 @@ en dépendre. Le kit livre `ci/github-actions.yml` : sur chaque pull request et 
 `main`, `ubuntu-latest`, node et python installés, il joue `./lint.sh`
 puis `./selftest.sh`. Le même banc passe sous bash 3.2, sous macOS, et sous Windows
 (Git Bash), découpé en lots parce qu'il y est lent. Le job `all-green` résume tous les
-autres : c'est le seul contrôle à exiger pour protéger la branche.
+autres sauf macOS, que GitHub annule quand il n'a pas de Mac libre : c'est le seul contrôle à exiger pour protéger la branche.
 
 **Il doit être déplacé en `.github/workflows/` à la racine du dépôt DU
 HARNESS** — une Action ne se déclenche pas depuis un sous-dossier, laissé dans
