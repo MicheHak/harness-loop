@@ -2326,8 +2326,9 @@ if [ "$FILTER" = "" ] || case "review-eval" in *"$FILTER"*) true ;; *) false ;; 
     # Un état .fake-turn = un tour d'agent lancé : en vrai, il serait facturé.
     if [ "$got" -eq 0 ] && grep -q 'recall (defects flagged): *1/1' "$eval_out" \
        && grep -q 'false alarms (clean flagged): *0/1' "$eval_out" \
-       && [ -z "$(ls "$ROOT"/review-eval-results/*/*/logs/.fake-turn 2>/dev/null)" ]; then
-      ok "review-eval-dry-run (one clean and one defect case: one review each, verdict read back, no agent turn)"
+       && [ -z "$(ls "$ROOT"/review-eval-results/*/*/logs/.fake-turn 2>/dev/null)" ] \
+       && [ "$(cat "$ROOT"/review-eval-results/*/*/logs/audit-*.prompt.md 2>/dev/null | grep -c 'commit relu.* : VERTE')" = 2 ]; then
+      ok "review-eval-dry-run (one clean and one defect case: one review each, told the suite is green, verdict read back, no agent turn)"
     else
       ko "review-eval-dry-run : code $got"; tail -8 "$eval_out" | sed 's/^/      /'
     fi

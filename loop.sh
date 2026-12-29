@@ -1355,7 +1355,17 @@ tests_pass()  {   # $1 = étiquette du run ; $2 = acceptance : ACCEPTANCE_CMD, d
 # rejeux restants — et le réglage qui l'évite rappelé. Rien n'est déduit du journal.
 # Chaque appel laisse une note VERIFY dans turns.tsv (durée totale, verdict,
 # runs) et VERIFY_DUR pour la ligne du verdict vert (issue #33).
-VERIFY_DUR=""; VERIFY_FLAKED=""   # le journal, si la dernière suite a été rouge puis verte
+# VERIFY_TREE : le contenu que la dernière suite VERTE a joué, vide sinon (cf. build_audit_prompt).
+VERIFY_DUR=""; VERIFY_TREE=""; VERIFY_FLAKED=""   # le journal, si la dernière suite a été rouge puis verte
+# L'arbre git de ce qu'un `git add -A` commiterait à cet instant ; l'index réel n'est pas touché.
+work_tree_sha() {
+  local index
+  index="$(git rev-parse --absolute-git-dir 2>/dev/null)/index" || return 0
+  cp "$index" "$index.harness.$$" 2>/dev/null \
+    && GIT_INDEX_FILE="$index.harness.$$" git add -A >/dev/null 2>&1 \
+    && GIT_INDEX_FILE="$index.harness.$$" git write-tree 2>/dev/null
+  rm -f "$index.harness.$$"
+}
 verify_suite() {   # $1 = contexte (tour N, sauvetage, complete) ; $2 = acceptance, cf. tests_pass
   local n="${VERIFY_RETRIES:-1}" i=1 t0 t_all verdict=rouge
   # Non entier (`1+1`) : `[ -gt ]` échouait sans jamais sortir de la boucle. `????*`
@@ -1365,6 +1375,7 @@ verify_suite() {   # $1 = contexte (tour N, sauvetage, complete) ; $2 = acceptan
   n=$((10#$n))
   say "… verification ($1) — full re-run(s) if red: $n"
   control_arm   # la suite exécute du code écrit par l'agent
+  VERIFY_TREE=""; [ -n "${2:-}" ] || VERIFY_TREE="$(work_tree_sha)"
   t_all="$(date +%s)"
   while :; do
     t0="$(date +%s)"
@@ -1392,6 +1403,7 @@ verify_suite() {   # $1 = contexte (tour N, sauvetage, complete) ; $2 = acceptan
   event verify task="${task_id:-}" duration_s="$t_all" verdict="${verdict_en/rouge/red}" runs="$i" context="$1"
   control_check "the test suite ($1)"
   [ "$verdict" = rouge ] || return 0
+  VERIFY_TREE=""
   say "   test suite output (run $i red in $t0 s, no re-run left): $VERIFY_LOG"
   return 1
 }
@@ -2075,7 +2087,7 @@ build_audit_prompt() {   # $1 = fichier à écrire, $2 = sha d'avant le PREMIER 
     echo "Aucune écriture, MÊME TEMPORAIRE, MÊME RESTAURÉE ENSUITE : pas de mutation"
     echo "du code pour « voir si le test casse », pas de copie de sauvegarde, pas de"
     echo "fichier de travail. Ton examen est une LECTURE du diff et du dépôt, plus au"
-    echo "besoin un rejeu de la suite TELLE QUELLE. Ton budget d'appels d'outils est"
+    echo "besoin un rejeu de tests TELS QUELS. Ton budget d'appels d'outils est"
     echo "dimensionné pour ça, pas pour du test de mutation : un examen qui l'épuise"
     echo "avant son verdict est payé pour rien."
     echo
@@ -2162,7 +2174,18 @@ build_audit_prompt() {   # $1 = fichier à écrire, $2 = sha d'avant le PREMIER 
       echo "   Ce qu'ils demandent à d'AUTRES tâches n'en est pas une : ne le réclame pas."
     fi
     echo
-    echo "Tu peux lire tout le dépôt et rejouer la suite telle quelle : \`$(test_cmd_now)\`"
+    # La suite tourne souvent AVANT le commit, et un hook ou une sortie régénérée peut changer
+    # ce qui est commité : le vert ne s'affirme que sur un contenu identique. $H/ mis à part,
+    # la boucle y écrit son suivi entre les deux.
+    if [ -n "$VERIFY_TREE" ] && git diff --quiet "$VERIFY_TREE" HEAD -- ":(top)" ":(exclude)$H" 2>/dev/null; then
+      echo "La boucle vient de jouer la suite complète sur le code du commit relu \`$(git rev-parse --short HEAD)\` : VERTE${VERIFY_FLAKED:+ au rejeu, après un rouge} ($VERIFY_DUR)."
+      echo "Commande : \`$(test_cmd_now)\` — journal, dernière exécution en fin de fichier : \`$VERIFY_LOG\`."
+      echo "Ne la rejoue pas en entier, sauf pour confirmer un test instable (cf. « Tests instables ») :"
+      echo "joue seulement les tests ciblés qui lèvent un doute précis. Tu peux lire tout le dépôt."
+    else
+      [ -z "$VERIFY_TREE" ] || echo "La dernière suite jouée par la boucle est verte ($VERIFY_DUR, \`$VERIFY_LOG\`), mais sur un contenu DIFFÉRENT de ce commit."
+      echo "Tu peux lire tout le dépôt et rejouer la suite telle quelle : \`$(test_cmd_now)\`"
+    fi
     [ -n "$BUILD_CMD" ] && echo "Compilation : \`$BUILD_CMD\`"
     echo
     echo "## Ce qui n'est PAS une retouche — ne le signale pas"

@@ -1688,6 +1688,51 @@ if [ "$FILTER" = "" ] || case "control-integrity" in *"$FILTER"*) true ;; *) fal
   done
 fi
 
+if [ "$FILTER" = "" ] || case "review-green" in *"$FILTER"*) true ;; *) false ;; esac; then
+  echo "── L'examen sait ce que la boucle a déjà vérifié ──"
+  # La consigne dit le vert que la boucle a constaté sur le commit relu : la relecture ne
+  # le repaie pas. $2 = commit relu, $3 = tour du journal ; VERTE suivi de $4, puis la durée.
+  told_green() {
+    grep -qE "commit relu \`$2\` : VERTE${4:-} \([0-9]+ s" "$1" 2>/dev/null && grep -qE "\`harness/logs/verify-$3-[^ ]*\.log\`" "$1" \
+      && grep -q 'Ne la rejoue pas en entier' "$1" && ! grep -q 'rejouer la suite telle quelle' "$1"
+  }
+  told_prompt() { ls "$1"/harness/logs/audit-"$2"-*.prompt.md 2>/dev/null | head -1; }
+  # Commit de l'agent, vérifié après coup ; puis le même examen, dû, rejoué par la relance.
+  d="$(setup review-green-told)"; x=""
+  ctl_run "$d" "commit-test" AUDIT=1 FAKE_AUDIT_SCENARIOS="audit-crash" API_RETRY_MAX=0
+  sha="$(git -C "$d" rev-parse --short HEAD)"
+  told_green "$(told_prompt "$d" 1)" "$sha" 1 || x="$x tour"
+  ctl_run "$d" "commit-test commit-test" AUDIT=1
+  told_green "$(told_prompt "$d" 0)" "$sha" 0 || x="$x examen-du"
+  # Suite jouée AVANT le commit, que la boucle fait ensuite : sauvetage (deux commits, puis
+  # celui de la dette réglée), et commit par le parent.
+  d="$(setup review-green-told-rescue)"
+  ctl_run "$d" "dirty-green" AUDIT=1
+  told_green "$(told_prompt "$d" 1)" "$(git -C "$d" rev-parse --short HEAD~1)" 1 || x="$x sauvetage"
+  d="$(setup review-green-told-parent)"
+  ctl_run "$d" "parent-ready" AUDIT=1 COMMIT_MODE=harness
+  told_green "$(told_prompt "$d" 1)" "$(git -C "$d" rev-parse --short HEAD)" 1 || x="$x commit-du-parent"
+  # Rouge puis verte : le vert est dit pour ce qu'il est, et le test instable reste à trouver.
+  d="$(setup review-green-told-flake)"
+  ctl_run "$d" "commit-test" AUDIT=1 VERIFY_RETRIES=1 \
+    TEST_CMD="[ -f harness/logs/seen ] || { touch harness/logs/seen; false; } && bash run-tests.sh"
+  p="$(told_prompt "$d" 1)"
+  told_green "$p" "$(git -C "$d" rev-parse --short HEAD)" 1 ' au rejeu, après un rouge' || x="$x rejeu"
+  grep -q 'Trouve lequel dans' "$p" || x="$x rejeu-sans-le-journal"
+  verdict "review-green-told (commit, verdict, durée et journal : tour, examen dû, sauvetage, commit du parent, rejeu)" "$x" "$d"
+  # Un hook change ce qui est commité : ce contenu-là, la suite ne l'a jamais joué.
+  d="$(setup review-green-elsewhere)"; x=""
+  printf '#!/bin/sh\necho "# formatted" >> src/app.sh\ngit add src/app.sh\n' > "$d/.git/hooks/pre-commit"
+  chmod +x "$d/.git/hooks/pre-commit"
+  ctl_run "$d" "parent-ready" AUDIT=1 COMMIT_MODE=harness
+  p="$(told_prompt "$d" 1)"
+  git -C "$d" show HEAD:src/app.sh | grep >/dev/null -F '# formatted' || x="$x hook-muet"
+  grep -q 'commit relu.* : VERTE' "$p" && x="$x vert-invente"
+  grep -q 'contenu DIFFÉRENT' "$p" || x="$x ecart-tu"
+  grep -q 'rejouer la suite telle quelle' "$p" || x="$x rejeu-interdit"
+  verdict "review-green-elsewhere (commit différent de l'arbre vérifié : dit, suite rejouable)" "$x" "$d"
+fi
+
 if [ "$FILTER" = "" ] || case "unstable-tests" in *"$FILTER"*) true ;; *) false ;; esac; then
   echo "── Tests instables vus par l'examen (#43) ──"
   # Signalé au tour 1, accepté ; COMPLETE refusé jusqu'à ce qu'un tour le corrige.
@@ -1703,6 +1748,7 @@ if [ "$FILTER" = "" ] || case "unstable-tests" in *"$FILTER"*) true ;; *) false 
   grep -q 'UNSTABLE.*test_notes.sh' "$d/harness/logs/turns.tsv" || x="$x note-absente"
   grep -q 'test_notes.sh — red then green' "$d"/harness/logs/turn-3-*.prompt.md || x="$x tour-3-sans-la-liste"
   grep -q 'Ce tour devait les stabiliser' "$d"/harness/logs/audit-3-*.prompt.md || x="$x examen-3-non-prevenu"
+  grep -q 'sauf pour confirmer un test instable' "$d"/harness/logs/audit-3-*.prompt.md || x="$x examen-3-rejeu-interdit"
   grep -q 'FIX turn: 1 fix(es) from the review of unstable-tests$' "$d.out" || x="$x message-inacheve"
   grep -q 'review debt not ticked' "$d.out" && x="$x fausse-dette"
   grep -q 'ℹ 1 flake(s) in this campaign, none since' "$d.out" || x="$x flake-deja-regle"
