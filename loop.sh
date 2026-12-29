@@ -41,7 +41,7 @@
 #   6 limite de tours · 7 l'agent plante en boucle, ou deux tours coupés par TURN_TIMEOUT
 #   8 BOM UTF-8 perdu sur un fichier fragile (cf. BOM_REQUIRED_FILES)
 #   9 deux tours de suite laissent un chantier rouge non commité
-#  10 plafond de coût atteint (MAX_COST) — arrêt propre, rien de perdu
+#  10 plafond de coût atteint (MAX_COST, ou MAX_CAMPAIGN_COST) — arrêt propre, rien de perdu
 #  11 deux tours de suite laissent la suite de tests rouge (régression commitée)
 #  12 la branche a changé sous la boucle (une autre session dans le même répertoire ?)
 #  13 plafond de jetons atteint, ou appel abouti sans mesure de jetons (plafond inerte)
@@ -108,7 +108,7 @@ Usage: loop.sh [--check | --status | --reset | --rescue | --pause | --stop | --s
   --archive-done  archive finished batches between two sessions
   --init          create the campaign (arguments passed to init.sh)
 Settings in project.sh: AGENT_PROVIDER, AGENT_BIN, COMMIT_MODE,
-MAX_TURNS, MAX_TOKENS, MAX_COST, MAX_WALL_MINUTES, COLLAB_MODE,
+MAX_TURNS, MAX_TOKENS, MAX_COST, MAX_CAMPAIGN_COST, MAX_WALL_MINUTES, COLLAB_MODE,
 CODEX_GIT_SAFE_DIRECTORY.
 Project capabilities, all off by default (MANUAL.md): ALLOWED_HOSTS,
 DOCKER_MODE, PAID_API_TASKS, PAID_API_MAX_TOKENS, BLOCKERS_SECTION, TEST_CMD_FROM.
@@ -294,6 +294,9 @@ AGENT_CONTINUE_MAX="${AGENT_CONTINUE_MAX:-2}"
 # 36 tâches restantes se chiffrent donc en centaines de dollars — de quoi
 # vouloir borner une session lancée avant d'aller dormir.
 MAX_COST="${MAX_COST:-0}"
+# MAX_COST repart de zéro à chaque session. Celui-ci vaut pour la campagne entière,
+# relances comprises (cf. campaign_spent) : 0 = coupé.
+MAX_CAMPAIGN_COST="${MAX_CAMPAIGN_COST:-0}"
 # Un abonnement ne publie pas nécessairement de dollars par tour. Les jetons et
 # le temps sont des mesures locales, communes aux fournisseurs : 0 = non borné.
 MAX_TOKENS="${MAX_TOKENS:-0}"
@@ -936,13 +939,27 @@ agent_run() {
 
 pause_requested() { [ -f "$H/.lock/pause" ]; }
 stop_requested()  { [ -f "$H/.lock/stop" ]; }
+# Dollars de la campagne en cours : les lignes de turns.tsv (stdin) depuis la dernière
+# ligne CAMPAIGN (cf. seal_check), toutes sessions et examens compris.
+campaign_spent() {
+  awk -F'\t' '$3 == "CAMPAIGN" { cost = 0; next }
+    match($0, /cost_usd=[0-9][0-9.]*/) { cost += substr($0, RSTART+9, RLENGTH-9) }
+    END { printf "%.2f\n", cost }'
+}
 # Contrôlé avant chaque appel payant, reprises et second reviewer compris ; le
 # tour en cours est quand même vérifié et sauvé avant l'arrêt. BUDGET_REASON
 # porte le motif exact : « plafond atteint » et « mesure absente » ne sont pas
 # la même panne, et le code 13 les couvrait toutes deux sans le dire.
 budget_exhausted() {
+  local campaign
   if awk -v s="$SPENT" -v m="$MAX_COST" 'BEGIN{exit !(m>0 && s>=m)}'; then
     BUDGET_STOP=10; BUDGET_REASON="cost cap reached: ${SPENT} \$ ≥ ${MAX_COST} \$ (MAX_COST)"; return 0
+  fi
+  if awk -v m="$MAX_CAMPAIGN_COST" 'BEGIN{exit !(m>0)}'; then
+    campaign="$(cat "$H/logs/turns.tsv" 2>/dev/null | campaign_spent)"
+    if awk -v s="$campaign" -v m="$MAX_CAMPAIGN_COST" 'BEGIN{exit !(s>=m)}'; then
+      BUDGET_STOP=10; BUDGET_REASON="campaign cost cap reached: $campaign \$ ≥ $MAX_CAMPAIGN_COST \$ (MAX_CAMPAIGN_COST, all sessions together)"; return 0
+    fi
   fi
   if [ "$MAX_TOKENS" -gt 0 ] 2>/dev/null; then
     if [ "${TOKENS_MISSING:-0}" -eq 1 ]; then
@@ -3241,13 +3258,13 @@ preflight() {
     provider_preflight "$REVIEW_PROVIDER_RESOLVED" "$REVIEW_AGENT_BIN_RESOLVED" audit
   fi
   provider_preflight "$PROVIDER" "$AGENT_BIN" execution
-  for t in "$MAX_TURNS" "$MAX_COST" "$MAX_TOKENS" "$MAX_WALL_MINUTES" "$HEARTBEAT_INTERVAL"; do
+  for t in "$MAX_TURNS" "$MAX_COST" "$MAX_CAMPAIGN_COST" "$MAX_TOKENS" "$MAX_WALL_MINUTES" "$HEARTBEAT_INTERVAL"; do
     awk -v n="$t" 'BEGIN{exit !(n ~ /^[0-9]+([.][0-9]+)?$/)}' || die "invalid budget: \"$t\" must be a positive number or zero"
   done
-  if [ "$ALLOW_UNLIMITED" != 1 ] && ! awk -v c="$MAX_COST" -v t="$MAX_TOKENS" -v w="$MAX_WALL_MINUTES" 'BEGIN{exit !(c+0>0 || t+0>0 || w+0>0)}'; then
+  if [ "$ALLOW_UNLIMITED" != 1 ] && ! awk -v c="$MAX_COST" -v g="$MAX_CAMPAIGN_COST" -v t="$MAX_TOKENS" -v w="$MAX_WALL_MINUTES" 'BEGIN{exit !(c+0>0 || g+0>0 || t+0>0 || w+0>0)}'; then
     die "no cost, token or duration cap: set a cap, or ALLOW_UNLIMITED=1 explicitly"
   fi
-  if awk -v c="$MAX_COST" 'BEGIN{exit !(c+0>0)}' \
+  if awk -v c="$MAX_COST" -v g="$MAX_CAMPAIGN_COST" 'BEGIN{exit !(c+0>0 || g+0>0)}' \
      && { [ "$PROVIDER" = codex ] || { [ "$AUDIT" != 0 ] && [ "$REVIEW_PROVIDER_RESOLVED" = codex ]; }; }; then
     say "⚠ codex publishes no dollar cost: MAX_COST does not count its calls — bound them with MAX_TOKENS (codex publishes tokens) or MAX_WALL_MINUTES"
   fi
@@ -3323,7 +3340,7 @@ preflight() {
   # une borne demandée, on ne tourne pas sans) ou se coupe en le disant (AUDIT).
   if ! "$PYTHON" -c 'import json' >/dev/null 2>&1; then
     say "⚠ $PYTHON not found — traces kept raw (.jsonl), digest unavailable"
-    if awk -v c="$MAX_COST" -v t="$MAX_TOKENS" 'BEGIN{exit !(c+0>0 || t+0>0)}'; then
+    if awk -v c="$MAX_COST" -v g="$MAX_CAMPAIGN_COST" -v t="$MAX_TOKENS" 'BEGIN{exit !(c+0>0 || g+0>0 || t+0>0)}'; then
       die "MAX_COST/MAX_TOKENS requires the digest (python): without it the measurement would be unreadable and the cap INERT — install python, or explicitly disable these caps"
     fi
     if [ "$AUDIT" != "0" ]; then
@@ -3764,6 +3781,9 @@ if awk -v m="$MAX_COST" 'BEGIN{exit !(m+0>0)}'; then
   say "  cost cap: $MAX_COST \$ (MAX_COST — can be changed on the fly: echo N > $H/logs/MAX_COST)"
 else
   say "ℹ no cost cap (MAX_COST=0) — use the token, time and turn budgets if the CLI does not publish dollars"
+fi
+if awk -v m="$MAX_CAMPAIGN_COST" 'BEGIN{exit !(m+0>0)}'; then
+  say "  campaign cost cap: $MAX_CAMPAIGN_COST \$ (MAX_CAMPAIGN_COST), $(cat "$H/logs/turns.tsv" 2>/dev/null | campaign_spent) \$ already spent"
 fi
 if [ "$MAX_TOKENS" -gt 0 ] 2>/dev/null; then
   say "  token cap: $MAX_TOKENS (MAX_TOKENS — on the fly: echo N > $H/logs/MAX_TOKENS)"
@@ -4464,6 +4484,8 @@ CONT
     [ "${TOKENS_MISSING:-0}" -eq 0 ] || die "MAX_TOKENS=$MAX_TOKENS requested, but the CLI finished a call without publishing any token measurement — stopping rather than keeping a silently inert cap" 13
     [ "$TOKENS" -ge "$MAX_TOKENS" ] && die "token cap reached: $TOKENS ≥ $MAX_TOKENS (MAX_TOKENS) — campaign stopped cleanly" 13
   fi
+  # Les plafonds de session ont parlé au-dessus : il reste MAX_CAMPAIGN_COST.
+  budget_exhausted && die "$BUDGET_REASON — campaign stopped cleanly, raise it to continue" "$BUDGET_STOP"
   if paid_task "${task_id:-}" && [ "$PAID_API_MAX_TOKENS" -gt 0 ] 2>/dev/null; then
     paid_api_cap_check
     say "ℹ paid API: $PAID_API_USED / $PAID_API_MAX_TOKENS tokens used (project_paid_api_tokens)"

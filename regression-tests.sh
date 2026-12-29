@@ -1428,6 +1428,21 @@ if [ "$FILTER" = "" ] || case "parallele" in *"$FILTER"*) true ;; *) false ;; es
   [ -z "$x" ] && ok "par-plafond-campagne (l'ouvrier part avec le reste, plus rien ne part au plafond)" \
               || { ko "par-plafond-campagne :$x"; tail -6 "$d.par.out"; }
 
+  # MAX_CAMPAIGN_COST : 5 $ payés par un lancement PRÉCÉDENT, que MAX_COST ne compte pas.
+  d="$(setup par-plafond-relances)"
+  par_todo "$d" '- [ ] **[T1]** [P] première'
+  mkdir -p "$d/harness/logs" && printf '*\n' > "$d/harness/logs/.gitignore"
+  printf '2020-01-01 00:00:00\tT0\tessai1\t1s\trc=0\tsubtype=success cost_usd=5.00 total_tokens=10\n' >> "$d/harness/logs/turns.tsv"
+  ENV="MAX_COST=50 MAX_CAMPAIGN_COST=4" run_par "$d" 1 'commit-task complete'; got1=$?
+  x=""
+  [ "$got1" -eq 10 ] || x="$x run1=$got1"
+  grep -q 'campaign cost cap reached: 5.00 .*MAX_CAMPAIGN_COST' "$d.par.out" || x="$x motif-absent"
+  ENV="MAX_COST=50 MAX_CAMPAIGN_COST=15" run_par "$d" 1 'commit-task complete'; got2=$?
+  [ "$got2" -eq 0 ] || x="$x run2=$got2"
+  grep -q ' cost cap: 10.00 ' "$d"/harness/logs/parallel/worker-t1.out 2>/dev/null || x="$x reste-non-transmis"
+  [ -z "$x" ] && ok "par-plafond-relances (MAX_CAMPAIGN_COST compte les lancements précédents)" \
+              || { ko "par-plafond-relances :$x"; tail -6 "$d.par.out"; }
+
   # ── Un identifiant repris par une campagne suivante repart (#29) ──
   # status.txt extrait en CRLF, comme sous Windows : déjà COMPLETE, il n'y a rien à recommiter.
   d="$(setup par-id-repris)"

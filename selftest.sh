@@ -785,6 +785,26 @@ if [ "$FILTER" = "" ] || case "plafond-a-chaud" in *"$FILTER"*) true ;; *) false
     ko "plafond-a-chaud-illisible : code $got attendu 10, ou consigne avalée en silence"
   fi
 fi
+# MAX_COST repart de zéro à chaque relance ; MAX_CAMPAIGN_COST compte les sessions
+# précédentes, examens compris, mais pas la campagne d'avant (ligne CAMPAIGN) : 5 $ déjà
+# payés + 25 $ passent 30 $, et la relance suivante ne lance plus aucun appel.
+if [ "$FILTER" = "" ] || case "plafond-de-campagne" in *"$FILTER"*) true ;; *) false ;; esac; then
+  d="$(setup "plafond-de-campagne")"; x=""
+  mkdir -p "$d/harness/logs" && printf '*\n' > "$d/harness/logs/.gitignore"
+  { printf '2020-01-01 00:00:00\tT1\tessai1\t1s\trc=0\tsubtype=success cost_usd=900 total_tokens=10\n'
+    printf '2020-01-02 00:00:00\tT0\tCAMPAIGN\tnew\told\n'
+    printf '2020-01-02 00:01:00\tT1\tessai1\t1s\trc=0\tsubtype=success cost_usd=4.50 total_tokens=10\n'
+    printf '2020-01-02 00:02:00\tT1\tREVIEW\tmodel=default subtype=success cost_usd=0.50 total_tokens=10\n'
+  } > "$d/harness/logs/turns.tsv"
+  ENV="MAX_COST=100 MAX_CAMPAIGN_COST=30" MT=3 run_loop "$d" "costly costly costly"; got=$?
+  [ "$got" -eq 10 ] || x="$x session1=$got"
+  [ "$(cat "$d/harness/logs/.fake-turn" 2>/dev/null)" = 1 ] || x="$x tours-joues"
+  grep -q 'campaign cost cap reached: 30.00 ' "$d.out" || x="$x motif-absent"
+  ENV="MAX_COST=100 MAX_CAMPAIGN_COST=30" MT=3 run_loop "$d" "costly costly costly"; got=$?
+  [ "$got" -eq 10 ] && [ "$(cat "$d/harness/logs/.fake-turn" 2>/dev/null)" = 1 ] || x="$x relance=$got"
+  [ -z "$x" ] && ok "plafond-de-campagne (sessions précédentes comptées, campagne d'avant non)" \
+              || { ko "plafond-de-campagne :$x"; tail -4 "$d.out" | sed 's/^/      /'; }
+fi
 # TURN_TIMEOUT n'avait AUCUN cas : le rc 124 était bien vu, mais deux tours coupés
 # d'affilée sortaient en code 7 « quota, auth ou bug ? » (le dernier ❌ — celui que le
 # tableau de bord affiche comme motif d'arrêt), et le `die` tombait AVANT le sauvetage

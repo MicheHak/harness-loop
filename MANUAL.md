@@ -507,6 +507,12 @@ PowerShell.
   Le plafond se **modifie à chaud** : `echo 80 > harness/logs/MAX_COST` (idem
   `MAX_TURNS`) est lu en tête du tour suivant, appliqué, puis consommé — plus
   besoin d'arrêter et relancer à deux tâches de la fin.
+  `MAX_COST` compte **la session** : une relance repart de zéro. Pour borner
+  **toute la campagne**, relances comprises, poser `MAX_CAMPAIGN_COST` (0 = coupé,
+  par défaut) : le total est relu dans `logs/turns.tsv` depuis sa dernière ligne
+  `CAMPAIGN` (écrite quand le sceau change de campagne), examens compris, et l'arrêt sort aussi en code 10. Les deux plafonds
+  se cumulent, le premier atteint arrête. Il ne se modifie pas à chaud, et les
+  appels sans prix publié n'y comptent pas ; effacer `logs/turns.tsv` le remet à zéro.
 - **Une vérification rouge se rejoue une fois** (`VERIFY_RETRIES`, défaut 1,
   0 = coupé) : un flake d'environnement (worker zombie, verrou résiduel) ne
   survit pas à deux runs, une vraie régression échoue les deux. Le « rouge
@@ -1005,7 +1011,8 @@ ouvrier 2 : worktree ../projet-par-t4, branche par/t4, loop.sh NORMAL ─┤─�
   ouvrier une fois l'un d'eux atteint (codes 10, 13, 14, le travail intégré
   est gardé), et chaque nouvel ouvrier part avec ce qui reste. Limite : des
   ouvriers déjà en vol peuvent ensemble dépasser ce reste, d'au plus N−1 fois
-  lui. `MAX_TURNS` ne s'applique pas : chaque ouvrier a `WORKER_MAX_TURNS`.
+  lui. `MAX_COST` compte CE lancement ; `MAX_CAMPAIGN_COST` compte aussi les
+  précédents. `MAX_TURNS` ne s'applique pas : chaque ouvrier a `WORKER_MAX_TURNS`.
 - **Journaux** : ceux de chaque ouvrier sont gardés dans
   `logs/parallel/logs/<tâche>-r<rejeu>/` avant que son worktree disparaisse (ceux
   d'une campagne d'avant au même identifiant y prennent leur date en suffixe), et
