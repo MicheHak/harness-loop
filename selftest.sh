@@ -1917,6 +1917,8 @@ if [ "$FILTER" = "" ] || case "export" in *"$FILTER"*) true ;; *) false ;; esac;
     ko "export-kit-neuf : la campagne du projet source a FUITÉ dans le kit :$fuite"
   elif ! grep -qE '^[0-9]+\.[0-9]+\.[0-9]+' "$kit/VERSION"; then
     ko "export-kit-neuf : VERSION illisible (« $(head -1 "$kit/VERSION" 2>/dev/null) »)"
+  elif [ "$(tr -d '\r' < "$kit/VERSION" | sed 's/+.*//;q')" != "$(sed -n 's/^## \([0-9][0-9.]*\).*/\1/p' "$kit/CHANGELOG.md" | head -1)" ]; then
+    ko "export-kit-neuf : VERSION ($(head -1 "$kit/VERSION")) n'est pas la dernière entrée de CHANGELOG.md"
   elif ! grep -q 'NEW KIT' "$ROOT/kit.out"; then
     ko "export-kit-neuf : le mode traité n'est pas annoncé"
   elif ! grep -qF '<project>/harness/' "$ROOT/kit.out"; then

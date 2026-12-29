@@ -161,7 +161,7 @@ The full table, with codes 8, 15 and 16, is in [`MANUAL.md`](MANUAL.md).
 
 - **`selftest.sh`** runs the engine against `fake-agent.sh` in throwaway git repos: more than 350 checks covering the nominal turn, every anti-cheat guardrail, rescue, locks and signals, API and quota incidents for both CLIs, the review, the parallel mode and the monitor. About 4 minutes on Linux; no network, no quota, no trace in any real repository.
 - **`lint.sh`** enforces the engine's two absolute rules mechanically: *genericity* (the engine never names a host project or its tools) and *portability* (no bash 4 construct, no GNU-only flag without a fallback).
-- **CI** runs both on every push, and runs the bench a second time under a real **bash 3.2**, the version macOS ships.
+- **CI** runs both on every pull request, on Linux, on Windows (Git Bash), and once more on Linux under a real **bash 3.2**. A **macOS** job, with its stock bash and BSD tools, reports without blocking yet.
 - **`evals/review/`** is the one part that does spend tokens, on demand: it measures the reviewer itself — how many seeded defects it catches and how often it flags correct work — on labelled cases, through the engine's real review path. Run it before changing the reviewer's prompt or `AUDIT_MODEL` ([`evals/review/README.md`](evals/review/README.md)); its plumbing is checked for free by the bench.
 
 ## Design decisions

@@ -505,6 +505,11 @@ chk(`DOM : ${new Set(ids).size} identifiants lus par le rendu existent tous`, or
 // Exécuter le rendu avec un DOM minimal vérifie aussi que les compteurs et
 // les lots changent ensemble, sans exception qui fige la moitié de la page.
 const vm = require('vm');
+// Tout ce qui suit les onglets n'est exécuté nulle part ici : une faute de
+// syntaxe y casserait la page avec un banc vert.
+let syntaxError = '';
+try { new vm.Script(body); } catch (error) { syntaxError = String(error); }
+chk('syntaxe du script entier', !syntaxError, syntaxError);
 const nodes = new Map();
 const context = vm.createContext({TextDecoder, TextEncoder, document:{
   body:{classList:{toggle(){}}},
