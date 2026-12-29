@@ -1882,3 +1882,28 @@ if [ "$FILTER" = "" ] || case "context-weight" in *"$FILTER"*) true ;; *) false 
     verdict "context-$heavy (lecture vraiment trop lourde : arrêt 16 avant l'agent)" "$x" "$d"
   done
 fi
+
+if [ "$FILTER" = "" ] || case "model-drift" in *"$FILTER"*) true ;; *) false ;; esac; then
+  echo "── Un alias de modèle qui change de version en cours de campagne ──"
+  d="$(setup model-drift)"; x=""
+  printf '# TODO\n\n- [ ] **[T1]** a\n- [ ] **[T2]** [model:sonnet] b\n- [ ] **[T3]** c\n- [ ] **[T4]** d\n' > "$d/harness/TODO.md"
+  git -C "$d" commit -qam "banc : une tâche à son propre modèle" >/dev/null 2>&1
+  # T2 demande le modèle de l'examinateur, qui en reçoit un autre : ni le tag ni l'autre rôle ne comptent.
+  drift_run() {   # deux tours ; les ⚠ de la session
+    ctl_run "$d" "commit-test commit-test commit-test commit-test" MAX_TURNS=2 AUDIT=1 MODEL=opus CLAUDE_REVIEW_MODEL=sonnet \
+      FAKE_MODEL=opus-1,sonnet-9,opus-2,opus-2 FAKE_AUDIT_MODEL=sonnet-1,sonnet-1,sonnet-1,sonnet-2
+    grep ' now runs ' "$d.out"
+  }
+  [ -z "$(drift_run)" ] || x="$x fausse-alerte"
+  [ "$(drift_run)" = '⚠ "opus" now runs opus-2, opus-1 until now (attempt): the model changed, the setting did not
+⚠ "sonnet" now runs sonnet-2, sonnet-1 until now (review_call): the model changed, the setting did not' ] || x="$x glissement-tu"
+  [ "$(grep -c '"ran_model"' "$d/harness/logs/events.jsonl")" -eq 8 ] || x="$x appels"
+  verdict "model-drift (alias qui change de version : une ligne par rôle, rien pour un modèle choisi)" "$x" "$d"
+
+  if python3 -c 'import json' >/dev/null 2>&1; then test_python=python3; else test_python=python; fi
+  printf '%s\n' '{"type":"assistant","message":{"model":"<synthetic>","content":[]}}' \
+    '{"type":"assistant","parent_tool_use_id":"t1","message":{"model":"small-1","content":[]}}' \
+    '{"type":"assistant","parent_tool_use_id":null,"message":{"model":"big-1","content":[]}}' > "$ROOT/ran-model.jsonl"
+  line="$("$test_python" "$HERE/digest.py" "$ROOT/ran-model.jsonl" | grep '^HARNESS_RESULT')"
+  case "$line" in *" ran_model=big-1") ok "model-drift-digest (ni sous-agent ni message du CLI)" ;; *) ko "model-drift-digest : $line" ;; esac
+fi

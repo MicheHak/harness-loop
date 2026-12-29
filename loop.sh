@@ -1173,6 +1173,19 @@ event() {   # $1 = kind, then key=value…
     >> "$H/logs/events.jsonl" 2>/dev/null
   return 0
 }
+# Un alias (`opus`) peut passer à une autre version en pleine campagne, sans un mot
+# du CLI. Comparé au dernier appel de même rôle et de même modèle DEMANDÉ : un
+# réglage changé ou un tag [model:…] n'est pas un glissement. Avant `event`.
+model_drift_check() {   # $1 = kind, $2 = requested model, $3 = HARNESS_RESULT line
+  local ran last
+  ran="$(printf '%s\n' "$3" | sed -n 's/.* ran_model=\([^ ]*\).*/\1/p')"
+  [ -n "$ran" ] || return 0
+  last="$(grep -aF "\"kind\":\"$1\"" "$H/logs/events.jsonl" 2>/dev/null | grep -aF "\"model\":\"$2\"" \
+    | sed -n 's/.*"ran_model":"\([^"]*\)".*/\1/p' | tail -1)"
+  [ -z "$last" ] || [ "$last" = "$ran" ] \
+    || say "⚠ \"$2\" now runs $ran, $last until now ($1): the model changed, the setting did not"
+  return 0
+}
 # État durable pour le monitor. Le fichier décrit le dernier état connu ; le
 # heartbeat, séparé, prouve que le processus qui l'a écrit vit encore. Écriture
 # par renommage : le navigateur ne voit jamais un demi-fichier.
@@ -2319,6 +2332,7 @@ run_audit_one() { # sha fournisseur binaire suffixe
   # additionne turns.tsv, taisait le coût et les jetons des examens (#34).
   printf '%s\tT%s\tREVIEW\tmodel=%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" \
     "${review_model:-default}" "${res:-—}" >> "$H/logs/turns.tsv"
+  model_drift_check review_call "${review_model:-default}" "$res"
   event review_call task="${audit_task:-}" reviewer="$review_provider" model="${review_model:-default}" rc="$rc" result="$res"
   runtime_write
 
@@ -4000,6 +4014,7 @@ CONT
     # (monitor, digest) parsent des paires `\w+=\S+` — aucun format ne casse.
     printf '%s\t%s\t%s\t%ss\t%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "T$turn" "essai$attempt" \
         "$elapsed" "rc=$rc" "${res:-—}${task_id:+ task=$task_id} campaign_session=$SESSION" >> "$H/logs/turns.tsv"
+    model_drift_check attempt "${TURN_MODEL:-default}" "$res"
     event attempt task="${task_id:-}" model="${TURN_MODEL:-default}" attempt="$attempt" rc="$rc" duration_s="$elapsed" result="$res"
 
     # Facture cumulée : le seul garde-fou qui protège d'une nuit à 300 $.

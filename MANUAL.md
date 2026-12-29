@@ -543,6 +543,13 @@ PowerShell.
 - **La publication est refusée mécaniquement** : `DISALLOWED_PATTERNS`
   (motifs à espaces séparés par `|`, ex. `Bash(git push:*)`) complète
   `DISALLOWED` — la consigne interdit de publier, la denylist le REFUSE.
+- **Un alias de modèle qui change de version se voit** : `opus` ou `sonnet` peut
+  désigner une autre version du jour au lendemain. Quand le modèle qui a répondu
+  n'est plus celui du dernier appel de même rôle (rédacteur, examinateur) sous le
+  même nom demandé, la boucle l'écrit (`⚠ "opus" now runs …`), sans s'arrêter.
+  Claude seulement : Codex ne publie pas ce nom. Un ouvrier de `parallel.sh`, dont
+  les journaux partent vides, ne compare qu'à ses propres appels. Pour figer la
+  version, donner le nom complet du modèle.
 - **Chaque tour connaît sa tâche** : l'identifiant part dans `turns.tsv`
   (`task=B08` — coût par tâche, mapping exact du tableau de bord), et un tag
   `[model:…]` sur la ligne de tâche choisit le modèle de CE tour — les tâches
@@ -1218,7 +1225,7 @@ portent pas s'affiche `n/a` (`null` en JSON), jamais `0` : une campagne ancienne
 | `quota waits` | notes `QUOTA` et attente cumulée annoncée |
 | `declared test drops`, `commits without test` | notes `TESTS-DROP` et `SANS-TEST` |
 | `stops on request` | lignes `ARRET` (`--stop`) |
-| `execution, provider …` · `review, model …` | la ventilation. `turns.tsv` n'écrit **pas** le modèle d'exécution, seulement le fournisseur (`provider=`) ; une note `REVIEW` porte le modèle de l'examinateur (`model=`, `default` pour celui du CLI) |
+| `execution, provider …` · `review, model …` | la ventilation. `turns.tsv` n'écrit **pas** le modèle d'exécution demandé, seulement le fournisseur (`provider=`) et, avec Claude, le modèle qui a répondu (`ran_model=`) ; une note `REVIEW` porte le modèle de l'examinateur (`model=`, `default` pour celui du CLI) |
 
 Les notes de `turns.tsv` ne portent ni session ni tâche : elles héritent de
 celles de la ligne de tentative la plus proche au-dessus. En chantier parallèle,
@@ -1294,7 +1301,7 @@ publié).
 | `kind` | Quand | Champs |
 |---|---|---|
 | `session_start` | préflight passé | `engine`, `project`, `branch`, `provider`, `model`, `audit`, `collab_mode`, `reviewer`, `review_model`, `max_turns`, `max_cost`, `max_tokens`, `max_wall_minutes` |
-| `attempt` | chaque passage de l'agent | `model` (celui passé au CLI : tag `[model:…]` de la tâche, sinon `MODEL`, sinon `default`), `attempt`, `rc`, `duration_s`, et les paires de `HARNESS_RESULT` : `subtype`, `is_error`, `num_turns`, `duration_ms`, `cost_usd`, `cli_session` (la session du CLI), `provider`, `input_tokens`, `cached_tokens`, `output_tokens`, `total_tokens` |
+| `attempt` | chaque passage de l'agent | `model` (celui passé au CLI : tag `[model:…]` de la tâche, sinon `MODEL`, sinon `default`), `attempt`, `rc`, `duration_s`, et les paires de `HARNESS_RESULT` : `subtype`, `is_error`, `num_turns`, `duration_ms`, `cost_usd`, `cli_session` (la session du CLI), `provider`, `input_tokens`, `cached_tokens`, `output_tokens`, `total_tokens`, `ran_model` (le modèle qui a répondu ; absent avec Codex, qui ne le publie pas) |
 | `verify` | chaque vérification de la suite | `duration_s`, `verdict` (`green`, `red`, `flake`), `runs`, `context` |
 | `flake` | rouge puis vert au rejeu | `red_run`, `green_run`, `context` |
 | `review_call` | chaque appel d'un examinateur | `reviewer`, `model` (`default` = celui du CLI), `rc`, et les paires de `HARNESS_RESULT` comme `attempt` |
