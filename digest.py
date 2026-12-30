@@ -27,6 +27,7 @@ import json
 import re
 import sys
 from collections import Counter
+from pathlib import Path
 
 # Un argument d'outil parlant en une ligne : ce qu'on veut relire six mois plus
 # tard, c'est « quel fichier » ou « quelle commande », pas le JSON complet.
@@ -109,6 +110,56 @@ def infrastructure_signature(path, err_path=None):
         if re.search(r"index\.lock[^\n]*(?:permission denied|access is denied|accès refusé)", error, re.I):
             return "git_index_write_denied"
     return ""
+
+
+def estimated_cost(path):
+    """Le coût estimé d'un appel coupé avant sa ligne `result`, ou None sans base.
+
+    Aucun tarif ici, il se périmerait : le prix du jeton est celui que les derniers
+    appels FINIS du même dossier ont payé (`modelUsage`, modèle par modèle). Mesuré
+    sur 227 tours finis : 0,41 à 1,55 fois le coût publié, 0,85 à 1,06 en médiane
+    selon la campagne.
+    """
+    def total(counts, *keys):
+        return sum(counts.get(key) or 0 for key in keys)
+
+    used = {}   # par message : le CLI répète le même `usage` à chaque bloc de contenu
+    with open(path, encoding="utf-8", errors="replace") as stream:
+        for raw in stream:
+            try:
+                event = json.loads(raw)
+            except ValueError:
+                continue
+            message = event.get("message") or {}
+            if event.get("type") == "assistant" and message.get("id"):
+                used[message["id"]] = (message.get("model"), total(
+                    message.get("usage") or {}, "input_tokens", "cache_creation_input_tokens",
+                    "cache_read_input_tokens", "output_tokens"))
+    used = [(model, tokens) for model, tokens in used.values() if tokens]
+    if not used:
+        return None
+
+    paid, bought = Counter(), Counter()
+    finished = sorted(Path(path).parent.glob("*-*.jsonl"), key=lambda f: f.stat().st_mtime, reverse=True)
+    for log in finished[:20]:
+        with open(log, encoding="utf-8", errors="replace") as stream:
+            for raw in stream:
+                if '"modelUsage"' not in raw:
+                    continue
+                try:
+                    event = json.loads(raw)
+                except ValueError:
+                    continue
+                if event.get("type") != "result":
+                    continue
+                for name, usage in (event.get("modelUsage") or {}).items():
+                    model = name.split("[")[0]   # « modèle[1m] » : la fenêtre étendue, absente des messages
+                    paid[model] += usage.get("costUSD") or 0
+                    bought[model] += total(usage, "inputTokens", "cacheCreationInputTokens",
+                                           "cacheReadInputTokens", "outputTokens")
+    if not all(paid[model] and bought[model] for model, _ in used):
+        return None
+    return sum(tokens * paid[model] / bought[model] for model, tokens in used)
 
 
 VERDICT_LINE = re.compile(r"^AUDIT_VERDICT: (CLEAN|RETOUCHES [1-9][0-9]*)$")
@@ -290,6 +341,7 @@ def main():
     result = {}
     provider = ""
     session = ""
+    ran_model = ""
     lines = 0
 
     # Un même événement `system` se répète parfois des centaines de fois de
@@ -340,6 +392,10 @@ def main():
 
             flush_system()
             if kind == "assistant":
+                # Ni un sous-agent, ni « <synthetic> » (un message du CLI lui-même).
+                name = str(event.get("message", {}).get("model") or "")
+                if not ran_model and not event.get("parent_tool_use_id") and not name.startswith("<"):
+                    ran_model = "".join(name.split())
                 for block in event.get("message", {}).get("content", []) or []:
                     if block.get("type") == "text":
                         text = block.get("text", "").strip()
@@ -459,18 +515,28 @@ def main():
     total_tokens = usage.get("total_tokens", "?")
     if total_tokens == "?" and isinstance(input_tokens, int) and isinstance(output_tokens, int):
         total_tokens = input_tokens + output_tokens
-    print("HARNESS_RESULT subtype={} is_error={} num_turns={} duration_ms={} cost_usd={} session={} provider={} input_tokens={} cached_tokens={} output_tokens={} total_tokens={}".format(
+    cost, estimate = result.get("total_cost_usd", "?"), None
+    if not result:
+        try:
+            estimate = estimated_cost(sys.argv[1])
+        except (OSError, TypeError, AttributeError):
+            pass   # une estimation ratée ne coûte pas le digest du tour
+    if estimate is not None:
+        cost = "{:.4f}".format(estimate)
+    print("HARNESS_RESULT subtype={} is_error={} num_turns={} duration_ms={} cost_usd={} session={} provider={} input_tokens={} cached_tokens={} output_tokens={} total_tokens={}{}{}".format(
         result.get("subtype", "aucun"),
         result.get("is_error", "?"),
         result.get("num_turns", "?"),
         result.get("duration_ms", "?"),
-        result.get("total_cost_usd", "?"),
+        cost,
         result.get("session_id", session or "?"),
         provider or "?",
         input_tokens,
         cached_tokens,
         output_tokens,
         total_tokens,
+        " ran_model=" + ran_model if ran_model else "",
+        "" if estimate is None else " cost_estimated=1",
     ))
     return 0
 

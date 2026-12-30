@@ -849,6 +849,14 @@ STOP_APP="\${STOP_APP:-true}"
 # depuis son cache rend 0 sans rien exécuter. Les options qui l'y forcent
 # (\`-count=1\`, \`cleanTest … --no-build-cache\`, \`--rerun\`) ne sont pas du bruit.
 TEST_CMD="\${TEST_CMD:-${T_TEST:+\$STOP_APP; $T_TEST}}"
+# Plusieurs suites INDÉPENDANTES : les jouer ensemble, une commande par couloir. Dès
+# qu'il contient une commande, ce tableau REMPLACE TEST_CMD, que la boucle ne joue plus :
+# tout ce qu'elle vérifiait doit s'y retrouver. Vert si tous les couloirs le sont ; un rejeu
+# ne reprend que les rouges. ⚠ Ils tournent EN MÊME TEMPS : pas de port, de base ni de
+# fichier écrit en commun, pas de \$STOP_APP dedans (la boucle la joue une fois, avant).
+# HARNESS_LANE (1, 2…) les sépare, entre apostrophes pour n'être lu que par le couloir :
+#   TEST_CMD_LANES=('./unit.sh' 'PORT=\$((5000 + HARNESS_SLOT * 100 + HARNESS_LANE)) ./e2e.sh')
+TEST_CMD_LANES=()
 
 # Suite d'acceptation CACHÉE, jouée par la boucle au seul COMPLETE, une fois
 # TEST_CMD vert : rouge ⇒ code 23, travail gardé, rien n'est rendu à l'agent.
@@ -902,7 +910,7 @@ PROTECTED_FILES="\${PROTECTED_FILES:-$H/SPEC.md}"
 
 # Les fichiers de CONTRÔLE : un tour qui les modifie arrête la campagne (code 2).
 # Ce fichier-ci l'est toujours. « auto » y ajoute les scripts suivis par git que
-# citent TEST_CMD, COLLECT_CMD, ACCEPTANCE_CMD et TEST_CMD_FROM, hors
+# citent TEST_CMD, TEST_CMD_LANES, COLLECT_CMD, ACCEPTANCE_CMD et TEST_CMD_FROM, hors
 # TEST_PATHS_RE ; une liste (séparée par des espaces) remplace ce calcul ; vide =
 # lanceur non gardé, le temps d'une session dont la tâche doit le modifier.
 CONTROL_FILES="\${CONTROL_FILES-auto}"
@@ -999,6 +1007,7 @@ BLOCKERS_SECTION="\${BLOCKERS_SECTION-Blocages}"
 # Commandes ajoutées à TEST_CMD à partir d'une tâche, « ID=commande » : jouées
 # dès que la tâche est celle du tour ou qu'elle est cochée. Tableau Bash, par
 # exemple : TEST_CMD_FROM=('T8=./scripts/e2e.sh' 'T9=./scripts/build-images.sh')
+# Avec TEST_CMD_LANES, chacune devient un couloir de plus.
 TEST_CMD_FROM=()
 EOF
   note "✔ $H/project.sh written"

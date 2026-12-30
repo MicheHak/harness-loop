@@ -152,6 +152,9 @@ if [ "$n" -le "${#list[@]}" ]; then scenario="${list[$((n - 1))]}"
 elif [ "$is_audit" -eq 1 ]; then scenario="audit-clean"
 else scenario="nothing"; fi
 
+# FAKE_MODEL / FAKE_AUDIT_MODEL : le nom réel du modèle, que Claude écrit dans chaque message.
+if [ "$is_audit" -eq 1 ]; then model="${FAKE_AUDIT_MODEL:-}"; else model="${FAKE_MODEL:-}"; fi
+model="${model:+\"model\":\"$model\",}"
 emit() {
   if [ "${FAKE_OMIT_USAGE:-0}" = 1 ]; then
     printf '%s\n' "$1" | sed 's/,"usage":{[^}]*}//'
@@ -161,14 +164,14 @@ tool() {
   if [ "$FAKE_STREAM_PROVIDER" = codex ]; then
     emit "{\"type\":\"item.completed\",\"item\":{\"id\":\"tool_1\",\"type\":\"command_execution\",\"command\":\"$1 $2\",\"status\":\"completed\"}}"
   else
-    emit "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"$1\",\"input\":{\"file_path\":\"$2\"}}]}}"
+    emit "{\"type\":\"assistant\",\"message\":{$model\"content\":[{\"type\":\"tool_use\",\"name\":\"$1\",\"input\":{\"file_path\":\"$2\"}}]}}"
   fi
 }
 text() {
   if [ "$FAKE_STREAM_PROVIDER" = codex ]; then
     emit "{\"type\":\"item.completed\",\"item\":{\"id\":\"msg_1\",\"type\":\"agent_message\",\"text\":\"$1\"}}"
   else
-    emit "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"$1\"}]}}"
+    emit "{\"type\":\"assistant\",\"message\":{$model\"content\":[{\"type\":\"text\",\"text\":\"$1\"}]}}"
   fi
 }
 result() {   # $1 = subtype, $2 = is_error, $3 = coût
@@ -270,6 +273,21 @@ case "$scenario" in
     tool Bash "git commit"
     git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: task $n with test [T$n]" >/dev/null 2>&1
     result success false 0.42 ;;
+
+  # Le même, avec le coût par modèle que publie le vrai CLI : 2 $ pour 1000 jetons.
+  commit-priced)
+    echo "FEATURE_$n=1" >> src/app.sh
+    tick_one; progress "T$n"
+    git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: priced turn [T$n]" >/dev/null 2>&1
+    emit '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":2.00,"modelUsage":{"fake-model[1m]":{"inputTokens":100,"outputTokens":100,"cacheReadInputTokens":700,"cacheCreationInputTokens":100,"costUSD":2.00}},"result":"done"}' ;;
+  # Mort en plein tour : 500 jetons en deux messages, le premier répété comme le fait
+  # le CLI (une ligne par bloc de contenu), et aucune ligne `result`.
+  cut-turn)
+    for id in m1 m1 m2; do
+      emit "{\"type\":\"assistant\",\"message\":{\"id\":\"$id\",\"model\":\"fake-model\",\"content\":[],\"usage\":{\"input_tokens\":50,\"cache_creation_input_tokens\":50,\"cache_read_input_tokens\":100,\"output_tokens\":50}}}"
+    done
+    emit '{"type":"assistant","message":{"id":"m3","model":"<synthetic>","content":[],"usage":{"input_tokens":0,"output_tokens":0}}}'
+    exit 1 ;;
 
   commit-flaky)   # le même, et l'agent déclare un test instable qui n'est pas de lui
     tool Edit src/app.sh

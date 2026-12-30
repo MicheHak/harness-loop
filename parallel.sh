@@ -45,6 +45,7 @@
 #                         worker starts once one is reached, and each new
 #                         worker gets what is left (workers already running
 #                         can still overshoot it together)
+#   MAX_CAMPAIGN_COST     the same for cost, earlier launches included
 #   PAR_REPLAY_MAX=1      retries of a task before stopping on a permanent failure
 #   PAR_POLL=5            seconds between two inspections of the workers
 #   PARALLEL_ISOLATED=1   declares that the test suite supports simultaneous runs
@@ -135,6 +136,7 @@ VERIFY_RETRIES="${VERIFY_RETRIES:-1}"
 TURN_TIMEOUT="${TURN_TIMEOUT:-1800}"
 VERIFY_TIMEOUT="${VERIFY_TIMEOUT:-1800}"
 PREFLIGHT_TIMEOUT="${PREFLIGHT_TIMEOUT:-30}"
+[ -n "${TEST_CMD_LANES[*]+x}" ] || TEST_CMD_LANES=()   # contrôlé par lanes_preflight
 HEARTBEAT_INTERVAL="${HEARTBEAT_INTERVAL:-5}"
 STOP_TIMEOUT="${STOP_TIMEOUT:-10}"
 
@@ -149,7 +151,9 @@ fi
 eval "$(sed -n '/^stop_bounded()/,/^agent_run()/p' "$H/loop.sh" | sed '$d')"
 eval "$(sed -n '/^if \[ -z "${PYTHON:-}" \]/,/^fi/p' "$H/loop.sh")"
 eval "$(sed -n '/^bounded_run()/,/^) 3</p' "$H/loop.sh")"
-eval "$(sed -n '/^verify_script()/,/^}/p' "$H/loop.sh")"
+eval "$(sed -n '/^verify_script()/,/^}/p; /^work_tree_sha()/,/^}/p' "$H/loop.sh")"
+eval "$(sed -n '/^todo_ids()/,/^}/p; /^task_done()/,/^}/p; /^task_archived()/p' "$H/loop.sh")"
+eval "$(sed -n '/^LANES=()/p; /^from_active()/,/^}/p; /^lanes_preflight()/,/^}/p; /^lanes_init()/,/^}/p; /^stop_lanes()/,/^}/p; /^lanes_pass()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^test_count()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^dirty()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^tests_declarations()/,/^}/p' "$H/loop.sh")"
@@ -159,9 +163,9 @@ eval "$(sed -n '/^review_missing_gate()/,/^}/p; /^audit_reopen()/,/^}/p' "$H/loo
 eval "$(sed -n '/^flake_reminder()/,/^}/p; /^campaign_time()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^campaign_signals()/,/^}/p; /^ignored_code()/,/^}/p; /^collect_why()/p' "$H/loop.sh")"
 eval "$(sed -n '/^blocker_entry()/,/^}/p' "$H/loop.sh")"
-eval "$(sed -n '/^pause_requested()/p; /^stop_requested()/p; /^runtime_write()/,/^}/p; /^heartbeat_start()/,/^}/p; /^detect_provider()/,/^}/p' "$H/loop.sh")"
+eval "$(sed -n '/^pause_requested()/p; /^stop_requested()/p; /^runtime_write()/,/^}/p; /^heartbeat_start()/,/^}/p; /^detect_provider()/,/^}/p; /^campaign_spent()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^cmd_words()/p; /^cmd_scripts()/,/^}/p; /^control_name()/,/^}/p; /^control_init()/,/^}/p; /^control_sums()/p' "$H/loop.sh")"
-for fn in control_gate agent_rights cmd_words cmd_scripts control_name control_sums control_init stop_agent_tree tree_start tree_sweep bounded_run verify_script test_count dirty tests_declarations campaign_name seal_field seal_is_current seal_check prot_sha on_exit_hook review_missing_gate audit_reopen flake_reminder campaign_time campaign_signals ignored_code collect_why blocker_entry pause_requested stop_requested runtime_write heartbeat_start detect_provider; do
+for fn in control_gate agent_rights cmd_words cmd_scripts control_name control_sums control_init stop_agent_tree tree_start tree_sweep bounded_run verify_script work_tree_sha from_active lanes_preflight lanes_init stop_lanes lanes_pass todo_ids task_done task_archived test_count dirty tests_declarations campaign_name seal_field seal_is_current seal_check prot_sha on_exit_hook review_missing_gate audit_reopen flake_reminder campaign_time campaign_signals ignored_code collect_why blocker_entry pause_requested stop_requested runtime_write heartbeat_start detect_provider campaign_spent; do
   [ "$(type -t "$fn")" = function ] || {
     echo "❌ cannot extract \"$fn\" from $H/loop.sh (engine modified?) — re-run ./$H/lint.sh" >&2
     exit 1
@@ -320,13 +324,20 @@ keep_worker_logs() {   # $1 = id, $2 = worktree
   return 0
 }
 
-# Ce que CE lancement a consommé : les lignes de turns.tsv écrites depuis son
-# départ, chez le chef (ouvriers intégrés) et chez les ouvriers en vol. Sortie :
+# Les lignes de turns.tsv du chef et de chaque ouvrier, interrompu ou en échec compris,
+# que keep_worker_logs n'a pas encore versé au chef (`kept`).
+campaign_rows() {
+  local p id
+  cat "$H/logs/turns.tsv" 2>/dev/null
+  for p in "$PDIR"/tasks/*; do
+    id="$(basename "$p")"
+    [ "$(trec_get "$id" kept)" = 1 ] || cat "$(trec_get "$id" wt)/$H/logs/turns.tsv" 2>/dev/null
+  done
+}
+# Ce que CE lancement a consommé : les lignes écrites depuis son départ. Sortie :
 # « coût jetons appels-sans-prix tours ».
 campaign_usage() {
-  { cat "$H/logs/turns.tsv" 2>/dev/null
-    for id in $(running_ids); do cat "$(trec_get "$id" wt)/$H/logs/turns.tsv" 2>/dev/null; done
-  } | awk -F'\t' -v since="${PAR_STARTED_TS:-}" '
+  campaign_rows | awk -F'\t' -v since="${PAR_STARTED_TS:-}" '
     $1 < since { next }
     $5 ~ /^rc=/ { turns++ }
     { if (match($0, /cost_usd=[^ \t]*/)) { v = substr($0, RSTART+9, RLENGTH-9)
@@ -367,6 +378,15 @@ campaign_budget() {   # → 0 et WORKER_CAPS, ou 1 et BUDGET_STOP/BUDGET_REASON
     fi
     WORKER_CAPS="MAX_COST=$left"
   fi
+  # Les lancements précédents comptent aussi : l'ouvrier part avec le plus petit reste.
+  if awk -v m="${MAX_CAMPAIGN_COST:-0}" 'BEGIN{exit !(m+0>0)}'; then
+    spent="$(campaign_rows | campaign_spent)"
+    left="$(awk -v m="$MAX_CAMPAIGN_COST" -v s="$spent" -v l="${WORKER_CAPS#MAX_COST=}" 'BEGIN{r = m-s; if (l != "" && l+0 < r) r = l; printf "%.2f", r}')"
+    if awk -v l="$left" 'BEGIN{exit !(l<=0)}'; then
+      BUDGET_STOP=10; BUDGET_REASON="campaign cost cap reached: $spent \$ ≥ $MAX_CAMPAIGN_COST \$ (MAX_CAMPAIGN_COST, all launches together)"; return 1
+    fi
+    WORKER_CAPS="MAX_COST=$left"
+  fi
   if awk -v m="${MAX_TOKENS:-0}" 'BEGIN{exit !(m+0>0)}'; then
     left=$(( MAX_TOKENS - tok ))
     if [ "$left" -le 0 ]; then
@@ -394,16 +414,21 @@ par_verify() {   # $1 = étiquette
     bounded_run "$VERIFY_TIMEOUT" project_preverify >/dev/null 2>&1
   fi
   local attest rc got
-  attest="$PDIR/verify-attest.$$"
-  rm -f "$attest"
-  {
-    printf '\n═══ %s · %s ═══\n' "$(date '+%Y-%m-%d %H:%M:%S')" "${1:-integration}"
-    export HARNESS_VERIFY_ATTEST="$attest"
-    bounded_run "$VERIFY_TIMEOUT" bash -c "$(verify_script "$TEST_CMD")"
-  } >> "$PDIR/verify.log" 2>&1
-  rc=$?
-  got="$(head -1 "$attest" 2>/dev/null | tr -d '\r\n ')"
-  rm -f "$attest"
+  if [ "${#LANES[@]}" -gt 0 ]; then
+    # L'empreinte se prend APRÈS les crochets, comme dans tests_pass.
+    lanes_pass "$1" "$(work_tree_sha)" "$PDIR/verify.log"; rc=$?; got=0   # chaque couloir atteste le sien
+  else
+    attest="$PDIR/verify-attest.$$"
+    rm -f "$attest"
+    {
+      printf '\n═══ %s · %s ═══\n' "$(date '+%Y-%m-%d %H:%M:%S')" "${1:-integration}"
+      export HARNESS_VERIFY_ATTEST="$attest"
+      bounded_run "$VERIFY_TIMEOUT" bash -c "$(verify_script "$TEST_CMD")"
+    } >> "$PDIR/verify.log" 2>&1
+    rc=$?
+    got="$(head -1 "$attest" 2>/dev/null | tr -d '\r\n ')"
+    rm -f "$attest"
+  fi
   # Un arrêt NON CONFIRMÉ pendant la vérification (chien de garde refusé) :
   # des processus écrivent peut-être encore — on gèle tout, comme loop.sh.
   if [ -f "$H/logs/stop-unconfirmed" ]; then
@@ -422,10 +447,12 @@ par_verify() {   # $1 = étiquette
 # de note VERIFY : le journal du chef est parallel.log. Un flake, lui, va dans turns.tsv
 # à côté de ceux des ouvriers : c'est là que flake_reminder et report.py le comptent.
 par_suite() {   # $1 = contexte — rejeu d'un rouge, comme verify_suite
-  local n="$VERIFY_RETRIES" i=1 t0
+  local n="$VERIFY_RETRIES" i=1 t0 rerun="full re-run" scope=""
   case "$n" in ''|*[!0-9]*|????*) say "⚠ VERIFY_RETRIES=\"$n\" is not an integer from 0 to 999: no re-run"; n=0 ;; esac
   n=$((10#$n))
-  say "… verification ($1) — full re-run(s) if red: $n"
+  lanes_init
+  [ "${#LANES[@]}" -eq 0 ] || { rerun=re-run; scope=" — ${#LANES[@]} lanes at the same time, only the red ones re-run"; }
+  say "… verification ($1) — $rerun(s) if red: $n$scope"
   while :; do
     t0="$(date +%s)"
     if par_verify "$1 · run $i"; then
@@ -438,7 +465,7 @@ par_suite() {   # $1 = contexte — rejeu d'un rouge, comme verify_suite
     fi
     [ "$i" -gt "$n" ] && break
     say "⚠ suite red (run $i, $(( $(date +%s) - t0 )) s) — re-runs left: $((n - i + 1)), re-run $i/$n started: a flake does not survive two runs"
-    [ "$i" -eq 1 ] && say "   long suite or reproducible failure? VERIFY_RETRIES=0 (project.sh) skips this full re-run — log: $PDIR/verify.log"
+    [ "$i" -eq 1 ] && say "   long suite or reproducible failure? VERIFY_RETRIES=0 (project.sh) skips this $rerun — log: $PDIR/verify.log"
     i=$((i + 1))
   done
   say "   test suite output (run $i red in $(( $(date +%s) - t0 )) s, no re-run left): $PDIR/verify.log"
@@ -505,7 +532,8 @@ if [ "$N" -gt "$PARALLEL_MAX" ]; then
   N="$PARALLEL_MAX"
 fi
 
-[ -n "$TEST_CMD" ] || die "TEST_CMD empty in $H/project.sh: without a test suite, nothing can be verified"
+lanes_preflight
+[ -n "$TEST_CMD" ] || [ "${#TEST_CMD_LANES[@]}" -gt 0 ] || die "TEST_CMD empty in $H/project.sh: without a test suite, nothing can be verified"
 # Deux capacités du projet (cf. loop.sh) ne sont tenues que par la boucle seule : ici, la clé
 # resterait dans l'environnement du coordinateur, et la suite intégrée ignorerait TEST_CMD_FROM.
 if [ -n "${PAID_API_TASKS:-}" ] || [ -n "${TEST_CMD_FROM[*]+x}" ]; then
@@ -600,6 +628,7 @@ STOPPING=0
 on_exit() {
   local rc=$? phase=failed spent_time
   trap '' INT TERM   # cf. loop.sh : un signal pendant le ménage sauterait le verrou
+  stop_lanes
   case "$rc" in
     0) phase=stopped; [ "$(tr -d '[:space:]' < "$H/status.txt" 2>/dev/null)" = COMPLETE ] && phase=completed ;;
     130) phase=stopped ;;
