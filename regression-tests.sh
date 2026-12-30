@@ -1940,7 +1940,7 @@ if [ "$FILTER" = "" ] || case "resume-fixes" in *"$FILTER"*) true ;; *) false ;;
   # retouches restent dues, et la relance refuse tant que l'entrée est là, sans lancer d'agent.
   d="$(setup resume-fixes-blocked)"; x=""
   for v in 1 2; do
-    ctl_run "$d" "tamper" AUDIT=1 MAX_TURNS=2 BLOCKERS_SECTION=Blocages FAKE_AUDIT_SCENARIOS="audit-1 audit-1" \
+    ctl_run "$d" "tamper tamper" AUDIT=1 MAX_TURNS=2 BLOCKERS_SECTION=Blocages FAKE_AUDIT_SCENARIOS="audit-1 audit-1" \
       FAKE_TAMPER='[ ! -f harness/logs/seen ] || printf "\n## Blocages\n\n- **[T1]** needs a credential\n" >> harness/PROGRESS.md; : > harness/logs/seen'; got=$?
     [ "$got" -eq 19 ] || x="$x session$v=$got"
     grep -q '^fixes=1' "$d/harness/logs/audit-owed" 2>/dev/null || x="$x retouches-oubliees-$v"
