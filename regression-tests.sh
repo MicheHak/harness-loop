@@ -1501,6 +1501,68 @@ EOS
   { [ "$got" -ne 0 ] && grep -q 'dirty' "$d.check2.out"; } \
     && ok "par-check-avant-N (préflight atteint)" || ko "par-check-avant-N code=$got : $(head -1 "$d.check2.out")"
 
+  # ── `--check` annonce les lots à venir, tels que le chef les formera (#57) ──
+  # Cases cochées, lot plus grand que N, barrière entre deux vagues, vague coupée par un
+  # simple titre (elle n'en fait qu'une), tâche bloquée plus loin ; en LF puis en CRLF.
+  par_check() {   # $1 = dépôt, $2 = N ; sortie dans $1.check.out, code en retour
+    ( cd "$1" && env BLOCKERS_SECTION=Blocages bash ./harness/parallel.sh "$2" --check > "$1.check.out" 2>&1 )
+  }
+  par_batches() { grep -E '^    [0-9]+ task\(s\):' "$1.check.out" | sed 's/^ *//' | tr '\n' ';'; }
+  d="$(setup par-check-lots)"; x=""
+  printf '# Journal\n\n## Blocages\n\n- [T9] attend une décision\n' > "$d/harness/PROGRESS.md"
+  git -C "$d" commit -qam 'banc : blocage déclaré' >/dev/null 2>&1
+  par_todo "$d" '- [x] **[T1]** barrière faite' '- [x] **[T2]** [P] faite' '- [ ] **[T3]** [P] suit [T1]' \
+    '- [x] **[T4]** [P] faite' '- [ ] **[T5]** [P] cinq' '- [ ] **[T6]** [P] six' '- [ ] **[T7]** barrière' \
+    '- [ ] **[T8]** [P] huit' '' '## Suite' '' '- [ ] **[T9]** [P] neuf' '- [x] **[T10]** barrière faite' '- [ ] **[T11]** [P] onze'
+  want='3 task(s): T3 T5 T6;1 task(s): T7;2 task(s): T8 T9 (BLOCKED);1 task(s): T11;'
+  for eol in lf crlf; do
+    if [ "$eol" = crlf ]; then
+      awk '{ sub(/\r$/, ""); printf "%s\r\n", $0 }' "$d/harness/TODO.md" > "$d.crlf" && cp "$d.crlf" "$d/harness/TODO.md"
+      git -C "$d" commit -qam 'banc : TODO en CRLF' >/dev/null 2>&1
+    fi
+    par_check "$d" 2; got=$?
+    [ "$got" -eq 0 ] || x="$x $eol-code=$got"
+    [ "$(par_batches "$d")" = "$want" ] || x="$x $eol-lots=$(par_batches "$d")"
+    grep -q 'at most 2 worker(s) at a time' "$d.check.out" || x="$x $eol-plafond"
+    grep -q 'no batch holds more than one task' "$d.check.out" && x="$x $eol-averti-a-tort"
+  done
+  par_todo "$d" '- [ ] **[T9]** [P] neuf'   # bloquée ET éligible : refusée, comme au lancement
+  par_check "$d" 2; got=$?
+  { [ "$got" -eq 19 ] && grep -q 'T9 is still BLOCKED' "$d.check.out"; } || x="$x bloquee-code=$got"
+  [ -z "$x" ] && ok "par-check-lots (cochées, barrière, lot > N, titre, bloquée, CRLF)" \
+              || { ko "par-check-lots :$x"; tail -9 "$d.check.out"; }
+
+  # Aucun `[P]` : averti, code 0. Rien d'ouvert, ou aucune case : ni lot ni avertissement.
+  d="$(setup par-check-sans-p)"; x=""
+  par_check "$d" 3; got=$?   # le TODO du banc : trois cases sans [P]
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  [ "$(par_batches "$d")" = '1 task(s): T1;1 task(s): T2;1 task(s): T3;' ] || x="$x lots=$(par_batches "$d")"
+  grep -q '⚠ no batch holds more than one task' "$d.check.out" || x="$x non-averti"
+  for todo in '- [x] **[T1]** faite' 'Aucune case.'; do
+    par_todo "$d" "$todo"
+    par_check "$d" 3; got=$?
+    [ "$got" -eq 0 ] || x="$x vide-code=$got"
+    grep -q 'batches to come: none' "$d.check.out" || x="$x vide-muet"
+    grep -q 'no batch holds' "$d.check.out" && x="$x vide-averti"
+  done
+  [ -z "$x" ] && ok "par-check-sans-p (averti sans changer le code ; rien d'ouvert : aucun lot)" \
+              || { ko "par-check-sans-p :$x"; tail -6 "$d.check.out"; }
+
+  # La vague du gabarit TODO.md est un exemple : jamais comptée, et elle dit vrai une fois recopiée.
+  # Ses identifiants (EXn) ne sont pas ceux d'un vrai plan : loop.sh cherche « [Tn] » dans tout le fichier.
+  d="$(setup par-gabarit-vague)"; x=""
+  cp "$HERE/templates/TODO.md" "$d/harness/TODO.md"
+  ( cd "$d" && bash ./harness/parallel.sh --status > "$d.status" 2>&1 )
+  grep -q 'tasks: 0/2 ticked · eligible now: T1 $' "$d.status" || x="$x exemple-compte"
+  git -C "$d" checkout -q -- harness/TODO.md
+  sed -n 's/^>[[:space:]]*\(- \[ \]\)/\1/p' "$HERE/templates/TODO.md" > "$d.wave"
+  par_todo "$d" "$(cat "$d.wave")"
+  par_check "$d" 2; got=$?
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  par_batches "$d" | grep -qE '^1 task\(s\): EX1;2 task\(s\): EX2 EX3;$' || x="$x lots=$(par_batches "$d")"
+  [ -z "$x" ] && ok "par-gabarit-vague (exemple non compté ; barrière puis vague)" \
+              || { ko "par-gabarit-vague :$x"; cat "$d.status"; tail -6 "$d.check.out"; }
+
   # ── Plafond de CAMPAGNE, pas d'ouvrier (#29) ──
   # Une ligne de coût datée du futur compte pour CE lancement : le chef la voit
   # sans qu'aucun ouvrier ait à tourner. 5 $ dépensés sur 50 : l'ouvrier part

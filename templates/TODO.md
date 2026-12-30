@@ -28,6 +28,11 @@
 > réellement INDÉPENDANTES — ni le même fichier, ni l'une qui suppose l'autre :
 > deux tâches `[P]` qui se touchent partent en conflit et sont repayées. Une
 > case sans `[P]` reste une barrière : tout ce qui la précède s'intègre avant.
+> Exemple de vague, après la barrière qui crée ce que ses tâches partageraient :
+>
+> - [ ] **[EX1]** Créer `src/exports/` et son index, qui trouve seul chaque format ; test : index vide
+> - [ ] **[EX2]** [P] Exporter en CSV (`src/exports/csv`) ; test : `tests/exports/csv`
+> - [ ] **[EX3]** [P] Exporter en JSON (`src/exports/json`) ; test : `tests/exports/json`
 
 - [ ] **[T1]** <!-- verbe à l'infinitif, fichier(s) visé(s), preuve attendue -->
 - [ ] **[T2]**

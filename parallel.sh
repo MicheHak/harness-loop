@@ -35,7 +35,7 @@
 #
 # Usage:
 #   ./harness/parallel.sh N            # at most N workers (capped by PARALLEL_MAX)
-#   ./harness/parallel.sh N --check    # preflight only, no agent started
+#   ./harness/parallel.sh N --check    # preflight and batches to come, no agent started
 #   ./harness/parallel.sh --status | --stop | --clean | --help
 #
 # Settings (project.sh or environment):
@@ -181,27 +181,25 @@ stop_wanted() { [ -f "$PDIR/stop" ] || [ -f "$H/.lock/stop" ]; }
 # change de sens en silence). Pas d'intervalle {n,m} : awk BSD < 2019 et
 # mawk < 2020 le prennent à la lettre.
 
-# Les identifiants ÉLIGIBLES à l'envoi, dans l'ordre du TODO : la première case
-# non cochée toujours ; et si elle porte [P], toutes les non cochées du groupe
-# CONTIGU de cases [P] qui la contient (une case sans [P] ferme le groupe —
-# l'ordre du TODO est contractuel, il encode les dépendances).
-eligible_ids() {
+# Les LOTS à venir, un par ligne, dans l'ordre du TODO : une case non cochée sans
+# [P] est seule dans le sien ; les non cochées d'un groupe CONTIGU de cases [P]
+# partagent le leur (une case sans [P], même cochée, ferme le groupe — l'ordre du
+# TODO est contractuel, il encode les dépendances). Seule source des lots : ceux
+# que `--check` annonce sont ceux que le chef lance.
+task_batches() {
   awk '
     /^[[:space:]]*-[[:space:]]*\[[ xX]\]/ {
       if (!match($0, /\[[A-Za-z][A-Za-z]?[A-Za-z]?[0-9]+[A-Za-z0-9.-]*\]/)) next
-      n++; ids[n] = substr($0, RSTART+1, RLENGTH-2)
-      dn[n] = ($0 ~ /^[[:space:]]*-[[:space:]]*\[[xX]\]/) ? 1 : 0
-      pf[n] = ($0 ~ /\[P\]/) ? 1 : 0
+      id = substr($0, RSTART+1, RLENGTH-2)
+      if ($0 !~ /\[P\]/ && batch != "") { print batch; batch = "" }
+      if ($0 ~ /^[[:space:]]*-[[:space:]]*\[[xX]\]/) next
+      if ($0 ~ /\[P\]/) batch = (batch == "") ? id : batch " " id
+      else print id
     }
-    END {
-      f = 0; for (i = 1; i <= n; i++) if (!dn[i]) { f = i; break }
-      if (!f) exit
-      print ids[f]
-      if (!pf[f]) exit
-      s = f; while (s > 1 && pf[s-1]) s--
-      for (i = s; i <= n && pf[i]; i++) if (!dn[i] && i != f) print ids[i]
-    }' "$H/TODO.md"
+    END { if (batch != "") print batch }' "$H/TODO.md"
 }
+# Les identifiants ÉLIGIBLES à l'envoi, un par ligne : le premier lot.
+eligible_ids() { task_batches | awk 'NR == 1 { gsub(/ /, "\n"); print }'; }
 todo_line_for() {   # $1 = id → la ligne complète de sa case non cochée
   awk -v id="$1" '
     /^[[:space:]]*-[[:space:]]*\[ \]/ {
@@ -520,6 +518,24 @@ fi
 if [ "$CHECK_ONLY" -eq 1 ]; then
   echo "✔ parallel preflight: branch \"$BRANCH0\", clean tree, git worktree ok"
   echo "  eligible now: $(eligible_ids | tr '\n' ' ')"
+  batches="$(task_batches)"; widest=0
+  if [ -z "$batches" ]; then
+    echo "  batches to come: none (no open task)"
+  else
+    echo "  batches to come, one after the other, at most $N worker(s) at a time:"
+    while IFS= read -r ids; do
+      n=0; line=""
+      for id in $ids; do
+        n=$((n + 1)); line="$line $id"
+        # Plus loin dans le plan, elle ne refuse pas le départ : elle arrêtera le chantier (code 19).
+        blocker_entry "$id" >/dev/null && line="$line (BLOCKED)"
+      done
+      [ "$n" -le "$widest" ] || widest="$n"
+      echo "    $n task(s):$line"
+    done <<< "$batches"
+    [ "$widest" -gt 1 ] \
+      || echo "  ⚠ no batch holds more than one task: the run will advance one task at a time — mark independent neighbouring tasks [P] in $H/TODO.md"
+  fi
   echo "  (the FULL preflight of each worker is run by its loop.sh)"
   exit 0
 fi

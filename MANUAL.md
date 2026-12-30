@@ -983,7 +983,16 @@ ouvrier 2 : worktree ../projet-par-t4, branche par/t4, loop.sh NORMAL ─┤─�
 - **`[P]` dans `TODO.md`** dit ce qui est parallélisable, et se pose au
   planning (`/prepare-plan-to-harness-loop`) : c'est celui qui découpe qui sait
   ce qui est indépendant. Un groupe CONTIGU de cases `[P]` part de front ; une
-  case sans `[P]` est une barrière (lot de 1). L'ordre reste contractuel.
+  case sans `[P]` est une barrière (lot de 1). L'ordre reste contractuel. Un titre
+  ou une ligne vide ne sépare pas deux groupes, seule une case sans `[P]` le fait.
+  La commande demande donc de grouper en vagues les tâches qui ne partagent aucun
+  fichier, et de sortir ce qu'elles partageraient dans une barrière, avant la vague.
+- **`parallel.sh N --check`** affiche, sans lancer d'agent, la taille et les tâches
+  de chaque lot à venir, calculés par la fonction qui sert au lancement. Un lot plus
+  grand que N part à N ouvriers au plus, sa tâche suivante dès qu'une place se libère.
+  Une tâche plus loin dans le plan mais déjà déclarée bloquée y porte `(BLOCKED)` : le
+  chantier s'y arrêtera (code 19). Si aucun lot ne dépasse une tâche, il avertit que
+  le chantier avancera une tâche à la fois ; le code de sortie n'en change pas.
 - **Chaque ouvrier est un `loop.sh` ordinaire** dans son worktree, sur une
   campagne réduite à UNE tâche : examen, sauvetage, quota, arrêt propre — tout
   ce que la boucle sait faire vaut pour lui. Sa seule fin heureuse est un
