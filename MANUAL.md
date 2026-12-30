@@ -1064,6 +1064,8 @@ coordinateur). Il accepte :
   COMPLETE. L'ouvrier la joue aussi : son `TODO.md` d'une tâche porte en plus, cochées,
   les tâches de `TEST_CMD_FROM` déjà faites quand son worktree a été créé. Une tâche
   fusionnée pendant qu'il travaille n'y est pas : sa commande ne le juge qu'à la fusion.
+  Une sous-tâche que l'ouvrier ajoute à son propre `TODO.md` ne rejoint pas celui du chef :
+  si `TEST_CMD_FROM` la nomme, sa commande n'est pas jouée à la fusion.
 - **`ALLOWED_HOSTS`.** Chaque ouvrier démarre son propre proxy, sur un port libre,
   avec son journal, gardé dans `logs/parallel/logs/<tâche>-r<rejeu>/egress.log`. Le
   chef n'en a pas : le proxy ne vise que les commandes d'un agent, et il n'en lance

@@ -695,17 +695,19 @@ engine_match() {   # $1 = id, $2 = worktree — sinon 1, et le chantier s'arrêt
 }
 # Un droit réservé aux postes d'ouvrier (`[ "$HARNESS_SLOT" = 0 ] || ALLOWED_HOSTS=…`), ajouté
 # pendant un arrêt : le chef, au poste 0, et l'ancien project.sh d'un worktree gardé seraient
-# d'accord pour s'en passer. Le project.sh d'ici se relit donc au poste de l'ouvrier, dans un
-# shell neuf (une seconde lecture dans celui-ci doublerait `X="$X …"`).
+# d'accord pour s'en passer. Le project.sh d'ici se relit donc comme le ferait l'ouvrier (son
+# environnement, son `$0`, cf. launch_worker), dans un shell neuf : une seconde lecture dans
+# celui-ci doublerait `X="$X …"`.
 slot_match() {   # $1 = id, $2 = poste — sinon 1, et le chantier s'arrête (FATAL_*)
   local own parent="${PARENT_RIGHTS#*$'\n'}"
-  own="$(HERE="$HERE" H="$H" HARNESS_SLOT="$2" bash -c 'set -uo pipefail
+  # shellcheck disable=SC2086 # WORKER_CAPS : des paires clé=valeur sans espace
+  own="$(env HERE="$HERE" H="$H" HARNESS_NO_ON_EXIT=1 HARNESS_SLOT="$2" MAX_TURNS="$WORKER_MAX_TURNS" $WORKER_CAPS bash -c 'set -uo pipefail
     eval "$(sed -n "/^agent_rights()/,/^)/p" "$H/loop.sh")"
     . "$H/project.sh" >/dev/null 2>&1 || exit 1
-    agent_rights "$PWD"' </dev/null)"
+    agent_rights "$PWD"' "./$H/loop.sh" </dev/null)"
   [ "$own" != "$parent" ] || return 0
   FATAL_TASK="$1"; FATAL_CODE=1
-  FATAL_REASON="[$1] not launched: read at slot $2, $H/project.sh gives the agent other rights than at slot 0 when this run started ($(rights_diff "$own" "$parent")) — they depend on HARNESS_SLOT, or the file has changed since: write them the same for every slot, commit, then relaunch"
+  FATAL_REASON="[$1] not launched: read at slot $2, $H/project.sh gives the agent other rights than at slot 0 when this run started ($(rights_diff "$own" "$parent")) — they depend on HARNESS_SLOT or on another variable set for a worker, or the file has changed since: write them the same for every slot, commit, then relaunch"
   return 1
 }
 # Code 24 : l'ouvrier a comparé après SA lecture de project.sh, et rien n'a tourné. L'état

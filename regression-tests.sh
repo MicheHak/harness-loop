@@ -1637,6 +1637,29 @@ EOS
   [ -z "$x" ] && ok "par-id-repris (ancien « integrated » ignoré, la tâche est refaite)" \
               || { ko "par-id-repris :$x"; tail -6 "$d.par.out"; }
 
+  # Une fonction de loop.sh oubliée dans la découpe n'arrête rien : sans task_archived, la commande d'une
+  # tâche archivée sort de la suite, qui est verte et plus courte. Ce que parallel.sh charge vraiment, puis
+  # les noms de loop.sh en position de commande qui n'y sont pas.
+  unloaded_functions() {   # $1 = dépôt du cas
+    (
+      cd "$1" && { sed '/^PDIR=/,$d' harness/parallel.sh; echo 'declare -f'; } > harness/loaded.sh \
+        && bash harness/loaded.sh --check > "$1.loaded" 2>&1 && grep -q '^test_cmd_now ()' "$1.loaded" || { echo load-failed; exit; }
+      { sed -n 's/^\([a-z_0-9]*\) () *$/\1/p' "$1.loaded"; grep -oE '[a-z_0-9]+\(\) +[{(]' harness/parallel.sh | sed 's/().*//'; } > "$1.have"
+      sed -n 's/^\([a-z_0-9]*\)().*/\1/p' harness/loop.sh | grep -vxF -f "$1.have" > "$1.names"
+      { cat "$1.loaded"; sed 's/^[[:space:]]*#.*//; s/[[:space:]]#[[:space:]].*//' harness/parallel.sh; } | tr '|&;({!' '\n\n\n\n\n\n' \
+        | awk 'NR == FNR { fn[$1]; next }
+            { while ($1 ~ /^(if|then|elif|else|while|until|do)$/) { $1 = ""; $0 = $0 }
+              sub(/[)].*/, "", $1); if ($1 in fn && $2 !~ /^=/) print $1 }' "$1.names" - | sort -u
+    )
+  }
+  d="$(setup par-loaded-functions)"; x="$(unloaded_functions "$d" | tr '\n' ' ')"
+  # Le contrôle doit savoir échouer : la même copie, une fonction oubliée partout.
+  sed -i.bak -e '/^for fn in /s/ task_archived / /' -e "s|; /^task_archived()/p||" "$d/harness/parallel.sh"
+  got="$(unloaded_functions "$d" | tr '\n' ' ')"
+  [ "$got" = 'task_archived ' ] || x="$x oubli-non-vu=[$got]"
+  [ -z "$x" ] && ok "par-loaded-functions (toute fonction de loop.sh appelée par le chef est chargée ; un oubli se voit)" \
+              || ko "par-loaded-functions : $x"
+
   # ── Une capacité que loop.sh seul sait tenir : refusée, même suite isolée ──
   d="$(setup par-capacites)"; x=""
   par_todo "$d" '- [ ] **[T1]** [P] première'
@@ -1885,12 +1908,24 @@ EOS
   d="$(rights_setup par-rights-slot </dev/null)"; x=""
   rights_run ''; got=$?
   [ "$got" -eq 130 ] || x="$x arret=$got"
-  rights_run '[ "$HARNESS_SLOT" = 0 ] || ALLOWED_HOSTS="a.invalid"'; got=$?
-  { [ "$got" -eq 1 ] && grep '\[T1\] not launched' "$d.par.out" | grep 'slot 1' | grep -q '(ALLOWED_HOSTS)'; } || x="$x refus=$got"
-  [ "$(rights_calls)" -eq 1 ] || x="$x agent-lance"
+  for v in '"$HARNESS_SLOT" = 0' '"${HARNESS_NO_ON_EXIT:-0}" != 1'; do
+    rights_run "[ $v ] || ALLOWED_HOSTS=a.invalid"; got=$?
+    { [ "$got" -eq 1 ] && grep '\[T1\] not launched' "$d.par.out" | grep 'slot 1' | grep -q '(ALLOWED_HOSTS)'; } || x="$x refus[$v]=$got"
+    [ "$(rights_calls)" -eq 1 ] || { x="$x agent-lance[$v]"; break; }
+  done
   touch "$d.final"; rights_run 'export PORT=$((5000 + HARNESS_SLOT))'; got=$?
   [ "$got" -eq 0 ] || x="$x reprise=$got"
   rights_verdict "par-rights-slot (droits propres aux ouvriers ajoutés à l'arrêt : refusés avant tout agent ; un port par poste : non)" "$x"
+
+  # Un project.sh qui se situe par $0 : relu sans lui, ses droits manquaient et le départ était refusé.
+  d="$(rights_setup par-rights-dirname <<'EOS'
+ALLOWED_HOSTS="$(cat "$(dirname "$0")/hosts.txt")"
+EOS
+)"; x=""; touch "$d.final"
+  echo a.invalid > "$d/harness/hosts.txt"; ( cd "$d" && git add -A && git commit -qm 'banc : hôtes' ) >/dev/null 2>&1
+  ENV="AGENT_BIN=./harness/agent.sh" run_par "$d" 1 'commit-task complete'; got=$?
+  [ "$got" -eq 0 ] && [ "$(sort -u "$d.agent" 2>/dev/null)" = http://127.0.0.1 ] || x="$x code=$got"
+  rights_verdict "par-rights-dirname (droits lus par dirname \$0 : l'ouvrier part, filtré)" "$x"
 
   # Ce qui est comparé, sans agent : deux copies du même dépôt, `--status` pour toute commande.
   d="$(setup par-rights-values)"; x=""; mkdir "$d-par-t1"; cp -R "$d/harness" "$d-par-t1/"
