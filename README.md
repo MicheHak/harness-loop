@@ -3,7 +3,7 @@
 **A portable bash harness that runs a coding agent (Claude Code or Codex) one task per turn — and does not trust it.** After every turn the loop re-runs the test suite itself, checks that nothing was deleted or rewritten to get there, has an independent agent review the diff, and commits. Anything else stops the campaign with an exit code that says why.
 
 [![CI](https://github.com/MicheHak/harness-loop/actions/workflows/harness.yml/badge.svg)](https://github.com/MicheHak/harness-loop/actions/workflows/harness.yml)
-![version](https://img.shields.io/badge/version-2.17.1-blue)
+![version](https://img.shields.io/badge/version-2.18.0-blue)
 ![bash](https://img.shields.io/badge/bash-3.2%2B-4EAA25)
 ![license](https://img.shields.io/badge/license-MIT-lightgrey)
 
@@ -179,7 +179,7 @@ The full table, with codes 8, 15 and 16, is in [`MANUAL.md`](MANUAL.md).
 - The agent runs with its CLI's permission prompts disabled. **Run campaigns in a VM, a container or a dedicated machine**, on a dedicated branch. The tool denylist reduces what the agent can reach; it is not a sandbox. See [SECURITY.md](SECURITY.md).
 - Cost and token caps rely on the usage the CLI reports; an unmeasured call is treated as a stop, not as free.
 - `CONTROL_FILES` (default `auto`: the git-tracked scripts named in the test commands, outside `TEST_PATHS_RE`) lists the runner files a turn may not modify; `project.sh` always is one. It detects tampering, it does not prevent it, and does not follow what a script sources or a `package.json` runs. For a task that must change the runner, start that session with `CONTROL_FILES=""`.
-- One test command per project (`TEST_CMD`). Polyglot repositories need a wrapper script.
+- One verification per project: a single command (`TEST_CMD`), or several independent ones run at the same time (`TEST_CMD_LANES`, one lane each; the project keeps their ports, databases and files apart).
 - The agent CLIs' output formats are a moving contract; the bench pins the formats the engine understands.
 - The engine's messages and the monitor are in English; the full manual, the porting guide, the prompts given to the agent and the code comments are still in French ([#11](https://github.com/MicheHak/harness-loop/issues/11)).
 

@@ -22,7 +22,7 @@ Un tableau de bord bref : statut global (jamais lancée / EN COURS avec processu
 
 ## 3. Diagnostic si la boucle s'est arrêtée
 
-Si `loop.log` ou le dernier log se termine par une ligne `❌`, ou que le verrou est orphelin, identifie la cause et la marche à suivre. Le tableau complet des codes de sortie est au §4 de `/start-harness-loop` ; en résumé : fichier protégé réécrit → `git checkout --` ; tests ou tâches disparus → inspecter le dernier commit ; 3 tours sans commit → la tâche est bloquée ou ambiguë (la découper, ou la passer en « humain » dans `BUGS.md`) ; suite rouge deux tours → jouer `TEST_CMD` à la main.
+Si `loop.log` ou le dernier log se termine par une ligne `❌`, ou que le verrou est orphelin, identifie la cause et la marche à suivre. Le tableau complet des codes de sortie est au §4 de `/start-harness-loop` ; en résumé : fichier protégé réécrit → `git checkout --` ; tests ou tâches disparus → inspecter le dernier commit ; 3 tours sans commit → la tâche est bloquée ou ambiguë (la découper, ou la passer en « humain » dans `BUGS.md`) ; suite rouge deux tours → jouer `TEST_CMD` (ou les commandes de `TEST_CMD_LANES`) à la main.
 
 ## 4. Actions possibles
 

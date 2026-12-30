@@ -15,7 +15,7 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)" || exit 1
 FILTER="${1:-}"
-unset HARNESS_SLOT   # le banc joué par un ouvrier du chantier parallèle hériterait de son poste
+unset HARNESS_SLOT HARNESS_LANE   # le banc joué par un ouvrier, ou dans un couloir, hériterait de son numéro
 ROOT="$(mktemp -d 2>/dev/null || echo "${TMPDIR:-/tmp}/harness-selftest.$$")"
 mkdir -p "$ROOT" || exit 1
 PASS=0; FAIL=0; SKIP=0
@@ -786,6 +786,36 @@ if [ "$FILTER" = "" ] || case "plafond-a-chaud" in *"$FILTER"*) true ;; *) false
     ko "plafond-a-chaud-illisible : code $got attendu 10, ou consigne avalée en silence"
   fi
 fi
+# MAX_COST repart de zéro à chaque relance ; MAX_CAMPAIGN_COST compte les sessions
+# précédentes, examens compris, mais pas la campagne d'avant (ligne CAMPAIGN) : 5 $ déjà
+# payés + 25 $ passent 30 $, et la relance suivante ne lance plus aucun appel.
+if [ "$FILTER" = "" ] || case "plafond-de-campagne" in *"$FILTER"*) true ;; *) false ;; esac; then
+  d="$(setup "plafond-de-campagne")"; x=""
+  mkdir -p "$d/harness/logs" && printf '*\n' > "$d/harness/logs/.gitignore"
+  { printf '2020-01-01 00:00:00\tT1\tessai1\t1s\trc=0\tsubtype=success cost_usd=900 total_tokens=10\n'
+    printf '2020-01-02 00:00:00\tT0\tCAMPAIGN\tnew\told\n'
+    printf '2020-01-02 00:01:00\tT1\tessai1\t1s\trc=0\tsubtype=success cost_usd=4.50 total_tokens=10\n'
+    printf '2020-01-02 00:02:00\tT1\tREVIEW\tmodel=default subtype=success cost_usd=0.50 total_tokens=10\n'
+  } > "$d/harness/logs/turns.tsv"
+  ENV="MAX_COST=100 MAX_CAMPAIGN_COST=30" MT=3 run_loop "$d" "costly costly costly"; got=$?
+  [ "$got" -eq 10 ] || x="$x session1=$got"
+  [ "$(cat "$d/harness/logs/.fake-turn" 2>/dev/null)" = 1 ] || x="$x tours-joues"
+  grep -q 'campaign cost cap reached: 30.00 ' "$d.out" || x="$x motif-absent"
+  ENV="MAX_COST=100 MAX_CAMPAIGN_COST=30" MT=3 run_loop "$d" "costly costly costly"; got=$?
+  [ "$got" -eq 10 ] && [ "$(cat "$d/harness/logs/.fake-turn" 2>/dev/null)" = 1 ] || x="$x relance=$got"
+  # Relancée plafond atteint, un examen DÛ attend : il partait dans review-missing (code 22).
+  d="$(setup "plafond-de-campagne-examen-du")"
+  MT=1 run_loop "$d" "commit-test"
+  printf 'sha0=%s\nhead=%s\nbranch=%s\ntask=T1\nmodel=\nline=- [ ] **[T1]** première\n' "$(git -C "$d" rev-parse HEAD~1)" \
+    "$(git -C "$d" rev-parse HEAD)" "$(git -C "$d" symbolic-ref --short HEAD)" > "$d/harness/logs/audit-owed"
+  ENV="AUDIT=1 MAX_CAMPAIGN_COST=0.10" MT=1 run_loop "$d" "commit-test"; got=$?
+  [ "$got" -eq 10 ] || x="$x examen-du=$got"
+  [ -s "$d/harness/logs/audit-owed" ] && [ ! -f "$d/harness/logs/review-missing" ] || x="$x examen-du-perdu"
+  ENV="AUDIT=1 MAX_CAMPAIGN_COST=100" MT=1 run_loop "$d" "- complete"; got=$?
+  [ "$got" -eq 0 ] && grep -q 'owed review re-run' "$d.out" || x="$x examen-du-non-rejoue=$got"
+  [ -z "$x" ] && ok "plafond-de-campagne (sessions précédentes comptées, campagne d'avant non)" \
+              || { ko "plafond-de-campagne :$x"; tail -4 "$d.out" | sed 's/^/      /'; }
+fi
 # TURN_TIMEOUT n'avait AUCUN cas : le rc 124 était bien vu, mais deux tours coupés
 # d'affilée sortaient en code 7 « quota, auth ou bug ? » (le dernier ❌ — celui que le
 # tableau de bord affiche comme motif d'arrêt), et le `die` tombait AVANT le sauvetage
@@ -805,6 +835,29 @@ if [ "$FILTER" = "" ] || case "timeout" in *"$FILTER"*) true ;; *) false ;; esac
   [ "$(git -C "$d" log --format=%s | grep -c '^harness: rescue')" -ge 2 ] || x="$x second-tour-non-sauve-avant-l-arret"
   [ -z "$x" ] && ok "timeout-diagnostic (code 7 nommant TURN_TIMEOUT, les deux tours coupés sauvés)" \
               || { ko "timeout-diagnostic :$x"; grep '❌' "$d.out" | tail -1 | sed 's/^/      /'; }
+fi
+
+# Un tour coupé meurt sans publier son coût : il valait 0 $ pour MAX_COST. Estimé aux
+# jetons de son flux, au prix du jeton des appels finis : 2 $ + 1 $ passent 2,90 $.
+if [ "$FILTER" = "" ] || case "cout-tour-coupe" in *"$FILTER"*) true ;; *) false ;; esac; then
+  d="$(setup "cout-tour-coupe")"; x=""
+  ENV="MAX_COST=2.90" MT=3 run_loop "$d" "commit-priced cut-turn commit-test"; got=$?
+  [ "$got" -eq 10 ] || x="$x code=$got"
+  grep -q 'rc=1.*cost_usd=1\.0000 .*cost_estimated=1' "$d/harness/logs/turns.tsv" || x="$x estimation-absente-de-turns.tsv"
+  grep -q '"cost_estimated":1' "$d/harness/logs/events.jsonl" || x="$x estimation-absente-du-journal"
+  grep -q '1\.0000 .* ESTIMATED' "$d.out" || x="$x estimation-tue"
+  # Sans appel fini du même modèle, aucune base : rien d'inventé, l'avertissement reste.
+  d="$(setup "cout-tour-coupe-sans-base")"
+  ENV="MAX_COST=2.90" MT=1 run_loop "$d" "cut-turn"
+  grep -q 'rc=1.*cost_usd=? ' "$d/harness/logs/turns.tsv" || x="$x cout-invente-sans-base"
+  grep -q 'published no dollar cost' "$d.out" || x="$x sans-base-muet"
+  # Un examinateur tué reste une panne : son examen se rejoue, coût estimé ou pas.
+  d="$(setup "cout-examen-coupe")"
+  ENV="AUDIT=1 FAKE_AUDIT_SCENARIOS=cut-turn" MT=1 run_loop "$d" "commit-priced"
+  grep -q 'REVIEW.*cost_estimated=1' "$d/harness/logs/turns.tsv" || x="$x examen-non-estime"
+  [ "$(cat "$d/harness/logs/.fake-audit" 2>/dev/null)" = 2 ] || x="$x examen-non-rejoue"
+  [ -z "$x" ] && ok "cout-tour-coupe (estimé sans double compte, étiqueté, compté par MAX_COST)" \
+              || { ko "cout-tour-coupe :$x"; tail -6 "$d.out" | sed 's/^/      /'; }
 fi
 
 echo "── Crochets du projet avant chaque vérification ──"
@@ -1068,16 +1121,15 @@ if [ "$FILTER" = "" ] || case "examen" in *"$FILTER"*) true ;; *) false ;; esac;
 
   # Fin de session (MAX_TURNS, plafond de coût, tout `die`, un signal) avec des retouches
   # EN ATTENTE : l'état ne vivait qu'en mémoire — la case restait cochée, le rapport était
-  # effacé au lancement suivant, BUGS.md muet, et le tour d'après prenait la tâche suivante.
-  # Avec les sessions courtes que les commandes recommandent (MAX_TURNS=3), l'assèchement
-  # était faux à chaque frontière. Le reste part dans BUGS.md, comme au plafond.
+  # effacé au lancement suivant, et le tour d'après prenait la tâche suivante. Le rapport et
+  # son dossier restent dans logs/ ; ce qu'en fait la relance : resume-fixes.
   run_examen "examen-en-attente-survit-a-la-session" "commit-test" "audit-2" 1
   x=""
   [ "$EXAMEN_RC" -eq 6 ] || x="$x code=$EXAMEN_RC"
-  grep -q 'Inconclusive review' "$EXAMEN_DIR/harness/BUGS.md" 2>/dev/null || x="$x dette-absente-de-BUGS.md"
-  grep -q 'would pass without' "$EXAMEN_DIR/harness/BUGS.md" 2>/dev/null || x="$x rapport-absent-de-BUGS.md"
-  [ -z "$(git -C "$EXAMEN_DIR" status --porcelain)" ] || x="$x BUGS.md-non-commite"
-  [ -z "$x" ] && ok "examen-en-attente-survit-a-la-session (retouches consignées dans BUGS.md, commitées)" \
+  grep -q '^fixes=2' "$EXAMEN_DIR/harness/logs/audit-owed" 2>/dev/null || x="$x dossier-perdu"
+  grep -q 'would pass without' "$EXAMEN_DIR/harness/logs/audit-en-cours.md" 2>/dev/null || x="$x rapport-perdu"
+  [ -z "$(git -C "$EXAMEN_DIR" status --porcelain)" ] || x="$x arbre-sale"
+  [ -z "$x" ] && ok "examen-en-attente-survit-a-la-session (rapport et dossier gardés pour la relance)" \
               || ko "examen-en-attente-survit-a-la-session :$x"
 
   # Une campagne ne se DÉCLARE PAS finie avec des retouches en attente sur sa
@@ -2289,6 +2341,20 @@ if [ "$FILTER" = "" ] || case "archive" in *"$FILTER"*) true ;; *) false ;; esac
     ko "archive-done-idempotent"
   fi
   rm -f "$d/harness/TODO.avant"
+  # Une tâche archivée reste FAITE : sa commande de TEST_CMD_FROM continue de se jouer. Un
+  # identifiant repris par une case encore ouverte (A2) n'est pas fait pour autant.
+  printf '\n## Lot C — suite\n\n- [ ] **[A2]** reprise de [A9]\n' >> "$d/harness/TODO.md"
+  printf "TEST_CMD_FROM=('A1=bash stage-a.sh' 'A2=bash stage-b.sh' 'A9=true')\nPAID_API_TASKS=A1\n" >> "$d/harness/project.sh"
+  printf 'exit 0\n' | tee "$d/stage-a.sh" > "$d/stage-b.sh"
+  ( cd "$d" && git add -A && git commit -q -m "banc : lot archivé" ) >/dev/null 2>&1
+  ( cd "$d" && env AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh --check > "$d.out4" 2>&1 )
+  arch_ko=""
+  grep -q 'test command now: bash run-tests.sh && bash stage-a.sh$' "$d.out4" \
+    || arch_ko="$arch_ko commande=[$(sed -n 's/.*test command now: //p' "$d.out4")]"
+  grep -q 'task A1 not found' "$d.out4" && arch_ko="$arch_ko dite-introuvable"
+  grep -q 'task A9 not found' "$d.out4" || arch_ko="$arch_ko simple-citation-prise-pour-une-tache"
+  [ -z "$arch_ko" ] && ok "archive-done-garde-la-commande (TEST_CMD_FROM : tâche archivée = tâche faite)" \
+                    || { ko "archive-done-garde-la-commande :$arch_ko"; tail -4 "$d.out4" | sed 's/^/      /'; }
   # Verrou présent = boucle en cours : refus obligatoire.
   mkdir -p "$d/harness/.lock"
   ( cd "$d" && bash ./harness/loop.sh --archive-done >"$d.out3" 2>&1 )
@@ -2560,7 +2626,7 @@ EOF
   if cap_want capacites-proxy-unitaire; then
     mkdir -p "$ROOT/proxy-unitaire"
     if out="$("$cap_py" - "$HERE/egress-proxy.py" "$ROOT/proxy-unitaire" 2>&1 <<'PY'
-import os, shutil, socket, subprocess, sys, threading, time
+import os, shutil, socket, struct, subprocess, sys, threading, time
 proxy, work = sys.argv[1], sys.argv[2]
 os.makedirs(work + "/lock", exist_ok=True)
 up = socket.socket(); up.bind(("127.0.0.1", 0)); up.listen(1)
@@ -2574,7 +2640,7 @@ def lock(owner):
 def start():
     if os.path.exists(work + "/port"): os.remove(work + "/port")
     p = subprocess.Popen([sys.executable, proxy, "--port-file", work + "/port", "--log", work + "/log",
-                          "--watch", work + "/lock", "127.0.0.1"])
+                          "--watch", work + "/lock", "127.0.0.1"], stderr=open(work + "/err", "ab"))
     for _ in range(150):
         if os.path.exists(work + "/port"): break
         time.sleep(0.1)
@@ -2600,8 +2666,19 @@ r = ask(b"CONNECT denied.invalid:443 HTTP/1.1\r\n\r\n")
 if b" 403 " not in r: errors.append("deny-connect=%r" % r)
 log = open(work + "/log", encoding="utf-8").read()
 if "DENY\tdenied.invalid:443" not in log or "ALLOW\t127.0.0.1:" not in log: errors.append("log=%r" % log)
+# L'hôte coupe un tunnel ouvert (SO_LINGER à zéro : fermer envoie un RST).
+s = socket.create_connection(("127.0.0.1", port), timeout=10)
+s.sendall(b"CONNECT 127.0.0.1:%d HTTP/1.1\r\n\r\n" % up.getsockname()[1]); s.recv(65536)
+c, _ = up.accept(); c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh" if os.name == "nt" else "ii", 1, 0))
+c.close(); s.recv(1); s.close()
+# Une vraie panne, elle, se voit : le journal n'est plus un fichier.
+os.remove(work + "/log"); os.mkdir(work + "/log"); ask(b"GET http://denied.invalid/ HTTP/1.1\r\n\r\n")
 os.rmdir(work + "/lock")
 gone(p, "survit-au-verrou")
+err = open(work + "/err", encoding="utf-8", errors="replace").read()
+if "ConnectionResetError" in err: errors.append("coupure-bruyante")
+if "Traceback" not in err: errors.append("vraie-panne-muette")
+os.rmdir(work + "/log")
 lock(1); p = start(); time.sleep(2)
 if p.poll() is not None: errors.append("parti-sous-son-verrou")
 shutil.rmtree(work + "/lock"); lock(2)
@@ -2609,7 +2686,7 @@ gone(p, "survit-au-verrou-repris")
 print(" ".join(errors)); sys.exit(1 if errors else 0)
 PY
 )"; then
-      ok "capacites-proxy-unitaire (hôte listé : 200 ; autre : 403 en HTTP et CONNECT ; journal ; arrêt avec le verrou, même repris aussitôt)"
+      ok "capacites-proxy-unitaire (hôte listé : 200 ; autre : 403 en HTTP et CONNECT ; journal ; coupure muette, vraie panne visible ; arrêt avec le verrou, même repris aussitôt)"
     else
       ko "capacites-proxy-unitaire : $out"
     fi
