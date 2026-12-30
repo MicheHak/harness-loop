@@ -378,7 +378,7 @@ PowerShell.
     `project.sh` et la consigne sont gardés. Un script d'`ACCEPTANCE_CMD` n'est jamais nommé dans
     les journaux ;
   - l'état de la boucle : `logs/gel.sha`, `tests.count`, `tests.names`, `audit-owed`,
-    `audit-open`, `review-missing`, `unstable-tests`. Lui est **rendu** tel qu'il était avant l'arrêt.
+    `audit-open`, `review-missing`, `unstable-tests`, `unstable-fix`. Lui est **rendu** tel qu'il était avant l'arrêt.
 
   La référence est celle du **début de session** : un humain règle `project.sh`
   entre deux sessions, pas pendant — l'éditer sous une boucle qui tourne l'arrête.
@@ -815,8 +815,8 @@ n'ait changé, et qui n'en rend pas ce tour responsable, écrit une ligne
 campagne continue, et le test entre dans `logs/unstable-tests` (tag `UNSTABLE`). Tout
 coché, `COMPLETE` est **refusé** : un tour de correction reçoit la liste, avec pour
 consigne de trouver la cause (ni rejeu, ni `skip`, ni délai allongé), et son examen
-rejoue la suite plusieurs fois. `CLEAN` vide la liste ; un test encore vu instable vaut
-une retouche, jusqu'à `AUDIT_MAX_ROUNDS`, puis code 22. Une session coupée avant garde
+rejoue la suite plusieurs fois. `CLEAN` sort de la liste les tests confiés à ce tour ;
+l'un d'eux encore vu instable vaut une retouche, jusqu'à `AUDIT_MAX_ROUNDS`, puis code 22. Une session coupée avant garde
 la liste, la relance commence par elle. Un humain qui en décide autrement supprime le
 fichier. En parallèle, les ouvriers signalent, le chef réunit les listes et sort en
 **22** : `loop.sh` fait la correction. `AUDIT=0` coupe tout cela.
@@ -825,6 +825,30 @@ L'agent est l'autre témoin : il joue la suite plusieurs fois par tour. La consi
 à chaque tour lui demande d'ajouter à `BUGS.md` la ligne
 `- [ ] UNSTABLE_TEST: <test> — <ce qu'il a vu>` ; la boucle lit les lignes ajoutées par le
 tour et les met dans la même liste.
+
+**Réparer avant la fin** (`UNSTABLE_FIX_AFTER`, défaut `0` : la réparation attend que tout
+soit coché). Un test instable fait rejouer la suite chaque fois qu'il tombe. Avec
+`UNSTABLE_FIX_AFTER=3` dans `project.sh`, le troisième signalement d'un même test fait passer
+sa réparation **avant la tâche suivante** : un tour de correction, vérifié et relu comme les
+autres, reçoit les seuls tests au seuil (`logs/unstable-fix`). Il attend si la suite est rouge,
+l'arbre sale ou un examen encore dû.
+
+- **Ce qui compte** : une ligne `UNSTABLE` de `logs/turns.tsv` par test et par tour, que
+  l'agent, l'examinateur ou les deux l'aient vu ; le compte survit aux relances et repart à une
+  nouvelle campagne. Le même test écrit sous deux noms compte pour deux tests.
+- **Un `FLAKE` n'a pas de nom** : la boucle donne le journal à l'examinateur du tour, qui nomme
+  le test. Un flake que personne n'a nommé n'entre pas dans la liste, ne compte pour aucun seuil
+  et ne retient pas `COMPLETE` ; il reste dans les flakes et le temps perdu du rapport de fin.
+- **Une seule réparation par test et par campagne avant la fin.** Elle s'arrête au `CLEAN`, à
+  `AUDIT_MAX_ROUNDS` examens refusés (le reste va dans `BUGS.md`, les tâches continuent,
+  `COMPLETE` sortira en 22), ou au premier tour qui ne livre rien. Ces tours consomment
+  `MAX_TURNS`, mais ne comptent ni dans `STALL_MAX`, ni dans `RESCUE_MAX` ; une coupure par
+  `TURN_TIMEOUT` ou `AGENT_MAX_TURNS` ne compte pas dans `FAIL_MAX`. Deux tours de suite qui
+  laissent la suite rouge arrêtent toujours la campagne (code 11), ceux-là compris.
+- `AUDIT=0` coupe aussi ce réglage ; un ouvrier de `parallel.sh` ne répare rien.
+
+À la fin de chaque session, la supervision liste les tests encore à réparer, leurs signalements,
+les flakes de la campagne et le temps passé à rejouer la suite pour eux (`rerun=` des notes `VERIFY`).
 
 **L'indicateur.** Ce que chaque tâche a coûté d'examens et combien de retouches
 y ont été trouvées, tour par tour :
@@ -845,6 +869,7 @@ tickets qui n'y sont pas passés du premier coup.
 |---|---|---|
 | `AUDIT` | `1` | `0` coupe l'examen — et le préflight le crie |
 | `AUDIT_MODEL` | vide | le modèle de l'examinateur. **À prendre différent de `MODEL`** |
+| `UNSTABLE_FIX_AFTER` | `0` | signalements d'un même test instable avant de le réparer devant la tâche suivante ; `0` = seulement avant `COMPLETE` |
 | `AUDIT_MAX_ROUNDS` | `3` | tours d'assèchement par tâche avant de consigner le reste |
 | `AUDIT_MAX_TURNS` | `30` | plafond d'appels d'outils de l'examen |
 | `AUDIT_DIFF_MAX` | `16000` | octets de diff ou de rapport injectés par extrait ; au-delà, il va lire les fichiers. La consigne passe par stdin. |
@@ -1497,6 +1522,7 @@ prix. Un écart sur trois tâches ne prouve rien.
 | `logs/audit-en-cours.md` | le rapport des retouches demandées, consigne du tour de correction ; repris à la relance avec `audit-owed` | la boucle |
 | `logs/audit-open` | le point de départ du tour en cours ; ne survit qu'à une boucle tuée net, et la relance en tire `audit-owed` | la boucle |
 | `logs/unstable-tests` | les tests instables vus par l'examen ou déclarés par l'agent, à corriger avant COMPLETE ; à supprimer pour passer outre | la boucle |
+| `logs/unstable-fix` | les tests instables confiés au tour de correction en cours | la boucle |
 | `logs/tests.count`, `logs/tests.names`, `logs/collect.err` | le dernier compte vérifié, les noms qui vont avec, et ce qu'a dit la dernière découverte des tests | la boucle |
 | `logs/review-missing` | une ligne par examen payé puis perdu, ou abandonné avec des retouches (tâche, tour, session, commit, puis `fixes-open` dans le second cas) ; non vide, COMPLETE sort en code 22 — à supprimer après relecture humaine | la boucle |
 | `SPEC.md` | l'objectif GELÉ | personne (empreinte vérifiée) |

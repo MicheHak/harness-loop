@@ -350,6 +350,9 @@ MAX_WALL_MINUTES="${MAX_WALL_MINUTES:-120}"
 VERIFY_RETRIES="${VERIFY_RETRIES:-1}"
 # Alerte quand une vérification dépasse N fois la durée médiane de la campagne. 0 = jamais.
 VERIFY_SLOW_FACTOR="${VERIFY_SLOW_FACTOR:-2}"
+# Signalements d'un même test instable avant que sa réparation passe devant la tâche suivante.
+# 0 = jamais : elle attend que tout soit coché (cf. unstable_gate).
+UNSTABLE_FIX_AFTER="${UNSTABLE_FIX_AFTER:-0}"
 # La suite d'acceptation CACHÉE : jouée au seul COMPLETE, jamais citée à l'agent
 # ni à l'examinateur ; vide = coupée. Hors de l'environnement des enfants, sinon
 # l'agent la lirait dans le sien.
@@ -1590,7 +1593,7 @@ work_tree_sha() {
   rm -f "$index.harness.$$"
 }
 verify_suite() {   # $1 = contexte (tour N, sauvetage, complete) ; $2 = acceptance, cf. tests_pass
-  local n="${VERIFY_RETRIES:-1}" i=1 t0 t_all verdict=rouge rerun="full re-run" scope="" lanes=""
+  local n="${VERIFY_RETRIES:-1}" i=1 t0 t_all t_first=0 verdict=rouge rerun="full re-run" scope="" lanes=""
   # Non entier (`1+1`) : `[ -gt ]` échouait sans jamais sortir de la boucle. `????*`
   # écarte aussi ce qui déborderait `10#` ; `10#` lit `08` en décimal, pas en octal.
   VERIFY_FLAKED=""
@@ -1616,6 +1619,7 @@ verify_suite() {   # $1 = contexte (tour N, sauvetage, complete) ; $2 = acceptan
       break
     fi
     [ "$i" -gt "$n" ] && break
+    [ "$i" -gt 1 ] || t_first=$(( $(date +%s) - t0 ))
     say "⚠ suite red (run $i, $(( $(date +%s) - t0 )) s) — re-runs left: $((n - i + 1)), re-run $i/$n started: a flake does not survive two runs"
     [ "$i" -eq 1 ] && say "   long suite or reproducible failure? VERIFY_RETRIES=0 (project.sh) skips this $rerun — log: $VERIFY_LOG"
     i=$((i + 1))
@@ -1624,8 +1628,9 @@ verify_suite() {   # $1 = contexte (tour N, sauvetage, complete) ; $2 = acceptan
   VERIFY_DUR="$t0 s"; [ "$i" -gt 1 ] && VERIFY_DUR="$VERIFY_DUR, $t_all s in $i runs"
   [ "${#LANES[@]}" -eq 0 ] || lanes="$(IFS=,; printf '%s' "${LANE_TIMES[*]}")"
   [ "${2:-}" = acceptance ] || verify_slow_alert "$t_all" "$i" "$lanes"   # avant la note : la médiane est celle d'avant
-  [ -d "$H/logs" ] && printf '%s\tT%s\tVERIFY\tduree=%ss verdict=%s runs=%s contexte=%s%s\n' \
-    "$(date '+%Y-%m-%d %H:%M:%S')" "${turn:-0}" "$t_all" "$verdict" "$i" "$(printf '%s' "$1" | tr ' ' '-')" "${lanes:+ lanes=$lanes}" >> "$H/logs/turns.tsv"
+  [ -d "$H/logs" ] && printf '%s\tT%s\tVERIFY\tduree=%ss verdict=%s runs=%s contexte=%s%s%s\n' \
+    "$(date '+%Y-%m-%d %H:%M:%S')" "${turn:-0}" "$t_all" "$verdict" "$i" "$(printf '%s' "$1" | tr ' ' '-')" "${lanes:+ lanes=$lanes}" \
+    "$([ "$i" -eq 1 ] || printf ' rerun=%ss' "$((t_all - t_first))")" >> "$H/logs/turns.tsv"
   local verdict_en="${verdict/vert/green}"   # le journal structuré parle anglais
   event verify task="${task_id:-}" duration_s="$t_all" verdict="${verdict_en/rouge/red}" runs="$i" context="$1" lanes="$lanes"
   control_check "the test suite ($1)"
@@ -1783,7 +1788,7 @@ control_init() {   # la référence de la SESSION : l'humain, lui, édite entre 
 # L'état de logs/ qui décide d'un arrêt. Ni ce qu'un humain écrit à chaud
 # (MAX_*, .lock/), ni les marqueurs 17 et 18 : ils interdisent tout appel, donc
 # n'existent jamais avant, et agent_run pose lui-même stop-unconfirmed.
-STATE_FILES=(gel.sha tests.count tests.names audit-owed audit-open review-missing audit-en-cours.md unstable-tests)
+STATE_FILES=(gel.sha tests.count tests.names audit-owed audit-open review-missing audit-en-cours.md unstable-tests unstable-fix)
 STATE_SNAP=()
 state_read() { [ ! -f "$1" ] || { cat "$1"; printf x; }; }   # x : garde la fin de ligne, distingue vide d'absent
 control_arm() {
@@ -2515,15 +2520,17 @@ build_audit_prompt() {   # $1 = fichier à écrire, $2 = sha d'avant le PREMIER 
     if [ "${audit_task:-}" = "$UNSTABLE_TASK" ]; then
       echo "Ce tour devait les stabiliser : rejoue la suite deux ou trois fois. Un test encore instable,"
       echo "ou « stabilisé » par un rejeu, un délai allongé au hasard ou un \`skip\`, est une retouche."
+      echo "Un AUTRE test instable que ceux de la tâche ci-dessus ne change pas ton verdict :"
     else
-      echo "Écrit ou modifié par ce tour : c'est une retouche ordinaire. Sinon, il ne change pas ton"
-      echo "verdict : signale-le, la boucle le fera corriger avant la fin, d'une ligne AVANT le verdict :"
-      echo
-      echo "    AUDIT_FLAKY: <nom du test> — <ce que tu as vu>"
-      if [ -s "$H/logs/unstable-tests" ]; then
-        echo; echo "Déjà connus, à ne pas répéter :"
-        sed 's/^/- /' "$H/logs/unstable-tests"
-      fi
+      echo "Écrit ou modifié par ce tour : c'est une retouche ordinaire. Sinon, il ne change pas ton verdict :"
+    fi
+    echo "signale-le, la boucle compte les signalements et le fera corriger, d'une ligne AVANT le verdict :"
+    echo
+    echo "    AUDIT_FLAKY: <nom du test> — <ce que tu as vu>"
+    if [ -s "$H/logs/unstable-tests" ]; then
+      echo; echo "Déjà connus. L'un d'eux vient ENCORE d'échouer puis de passer, sous tes yeux ou dans le journal"
+      echo "de la boucle : signale-le de nouveau, son nom recopié à l'identique. Sinon, ne le répète pas."
+      sed 's/^/- /' "$H/logs/unstable-tests"
     fi
     echo
     echo "## Ta réponse — le format est contractuel"
@@ -2563,20 +2570,44 @@ masked_text_files() {   # $1 = sha d'avant la tâche
 # refusé tant qu'un tour de correction ne l'a pas réglé, ou qu'un humain n'a pas tranché.
 # L'agent, qui joue la suite plus souvent que l'examinateur, en est l'autre témoin : vécu,
 # il en notait un dans BUGS.md dès le tour 1 et rien ne le lisait (cf. unstable_declared).
-UNSTABLE_TASK=unstable-tests; UNSTABLE_SEEN=0
-unstable_record() {   # $1 = qui l'a vu, stdin = « nom — vu » par ligne ; UNSTABLE_SEEN = lignes lues
+# Un test déjà connu était ignoré quand il retombait, et rien ne se corrigeait avant la fin (#63) :
+# chaque signalement laisse maintenant sa ligne UNSTABLE dans turns.tsv, et UNSTABLE_FIX_AFTER en
+# fait passer la réparation avant la tâche suivante. logs/unstable-fix : les tests confiés au tour.
+UNSTABLE_TASK=unstable-tests; UNSTABLE_SEEN=0; UNSTABLE_NOTED=""
+unstable_record() {   # $1 = qui l'a vu, stdin = « nom — vu » par ligne ; UNSTABLE_SEEN = lignes lues qui contredisent le tour
   local line name list="$H/logs/unstable-tests"
   UNSTABLE_SEEN=0
   while IFS= read -r line; do
     name="${line%% — *}"
     case "$name" in ''|'<'*) continue ;; esac   # le gabarit recopié n'est pas un test
-    UNSTABLE_SEEN=$((UNSTABLE_SEEN + 1))
-    [ ! -f "$list" ] || ! sed 's/ — .*//' "$list" | grep >/dev/null -xF -e "$name" || continue
-    printf '%s\n' "$line" >> "$list"
-    say "⚠ unstable test seen by the $1: $line — the turn stands, COMPLETE will wait until it is fixed"
+    # Un test que ce tour de correction n'avait pas reçu ne prouve rien contre lui.
+    [ ! -f "$H/logs/unstable-fix" ] || ! unstable_in "$H/logs/unstable-fix" "$name" || UNSTABLE_SEEN=$((UNSTABLE_SEEN + 1))
+    # L'agent et ses examinateurs voient le même rouge : un signalement par test et par tour.
+    case "$UNSTABLE_NOTED" in *"|$turn|$name|"*) continue ;; esac
+    UNSTABLE_NOTED="$UNSTABLE_NOTED|$turn|$name|"
     printf '%s\tT%s\tUNSTABLE\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "$line" >> "$H/logs/turns.tsv"
     event unstable_test task="${audit_task:-}" test="$name"
+    if [ -f "$list" ] && unstable_in "$list" "$name"; then
+      say "⚠ unstable test seen AGAIN by the $1: $name — $(unstable_counts | NAME="$name" awk -F '\t' '$3 == ENVIRON["NAME"] { print $1 }') reports in this campaign"
+    else
+      printf '%s\n' "$line" >> "$list"
+      say "⚠ unstable test seen by the $1: $line — the turn stands, COMPLETE will wait until it is fixed"
+    fi
   done < <(tr -d '\r`' | cut -c1-300)
+}
+unstable_in() { sed 's/ — .*//' "$1" | grep >/dev/null -xF -e "$2"; }   # $1 = liste, $2 = nom
+# Par test de la liste : signalements de la campagne, 1 si la boucle a déjà payé sa réparation, nom, ligne.
+unstable_counts() {
+  [ -s "$H/logs/unstable-tests" ] || return 0
+  awk -F '\t' '
+    function name(s) { sub(/ — .*/, "", s); return s }
+    FILENAME == ARGV[1] {
+      if ($3 == "CAMPAIGN") { split("", seen); split("", tried) }
+      if ($3 == "UNSTABLE") seen[name($4)]++
+      if ($3 == "UNSTABLE-FIX") tried[$4] = 1
+      next
+    }
+    { n = name($0); print (seen[n] ? seen[n] : 1) "\t" (tried[n] + 0) "\t" n "\t" $0 }' <(cat "$H/logs/turns.tsv" 2>/dev/null) "$H/logs/unstable-tests"
 }
 # Les tests instables que l'agent a déclarés dans BUGS.md depuis le début du tour. Les lignes
 # AJOUTÉES seulement : une ligne d'un ancien tour, déjà réglée mais jamais cochée, ne revient pas.
@@ -2587,20 +2618,56 @@ unstable_declared() {
 # Tout est coché et des tests restent instables : 0 si un tour de correction est armé.
 # Un ouvrier de parallel.sh se tait (deux ouvriers corrigeraient le même test) : son chef
 # reçoit la liste. Un examen encore dû passe d'abord.
-unstable_gate() {
-  local list="$H/logs/unstable-tests"
+# « due » : avant la fin, les seuls tests au seuil, et une fois chacun par campagne — un test
+# irréparable prendrait sinon des tours sans fin. La fin, elle, reprend toute la liste.
+unstable_gate() {   # $1 = « due », ou rien
+  local list="$H/logs/unstable-tests" lines
   [ "$AUDIT" != 0 ] && [ "${HARNESS_NO_ON_EXIT:-0}" != 1 ] && [ -s "$list" ] && [ ! -s "$H/logs/audit-owed" ] || return 1
+  if [ "${1:-}" = due ]; then
+    lines="$(unstable_counts | awk -F '\t' -v min="$UNSTABLE_FIX_AFTER" '$1 >= min + 0 && !$2' | cut -f4-)"
+    [ -n "$lines" ] || return 1
+  else lines="$(cat "$list")"; fi
+  list="$H/logs/unstable-fix"; printf '%s\n' "$lines" > "$list"
   audit_n="$(grep -c . "$list")"
   { echo "Ces tests échouent puis passent sans que rien n'ait changé :"; echo
     awk '{ print NR ". " $0 }' "$list"; echo
     echo "Trouve la CAUSE de chacun (ordre, horloge, état partagé, attente d'un délai fixe…) et corrige-la, dans le"
     echo "test ou dans le code. Ni rejeu automatique, ni \`skip\`, ni délai allongé au hasard. Joue ensuite la suite"
     echo "plusieurs fois de suite. Si l'un n'est plus instable, dis-le dans PROGRESS.md, avec la preuve, et commite."
-    echo "Coche dans BUGS.md la ligne \`UNSTABLE_TEST:\` de chaque test corrigé, s'il y en a une."
+    echo "Coche dans BUGS.md chaque ligne \`UNSTABLE_TEST:\` d'un test corrigé, s'il y en a."
   } > "$H/logs/audit-en-cours.md"
   audit_task="$UNSTABLE_TASK"; audit_tasks=""; audit_task_model=""; audit_gone=""
   audit_task_line="Rendre stables les tests qui échouent une fois sur deux, en corrigeant la cause : $(sed 's/ — .*//' "$list" | tr '\n' ';')"
   audit_pending=1; audit_round=0; audit_hist=""; audit_complete_refused=1; audit_sha0="$(head_sha)"
+  [ "${1:-}" != due ] || audit_complete_refused=0
+}
+# La réparation est payée, réussie ou non : unstable_gate due ne la proposera plus.
+unstable_tried() {
+  sed 's/ — .*//' "$H/logs/unstable-fix" 2>/dev/null | while IFS= read -r name; do
+    printf '%s\tT%s\tUNSTABLE-FIX\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "$name" >> "$H/logs/turns.tsv"
+  done
+}
+# Seuls les tests confiés au tour sortent de la liste : un autre, vu entre-temps, y reste.
+unstable_settle() {
+  local list="$H/logs/unstable-tests" fix="$H/logs/unstable-fix"
+  unstable_tried
+  if [ -s "$fix" ] && [ -s "$list" ]; then
+    awk '{ k = $0; sub(/ — .*/, "", k) } FILENAME == ARGV[1] { done[k] = 1; next } !(k in done)' "$fix" "$list" > "$list.part" && mv "$list.part" "$list"
+    [ -s "$list" ] || rm -f "$list"
+  else rm -f "$list"; fi
+  rm -f "$fix"
+}
+# Ce que les tests instables ont coûté, dit à la fin de chaque session. Un rejeu suivi d'un
+# rouge n'est pas compté : c'est une vraie régression qu'il a confirmée.
+unstable_report() {
+  local flakes lost counts
+  read -r flakes lost < <(awk -F '\t' '$3 == "CAMPAIGN" { n = s = 0 } $3 == "FLAKE" { n++ }
+    $3 == "VERIFY" && / verdict=flake / && match($4, / rerun=[0-9]+/) { s += substr($4, RSTART + 7, RLENGTH - 7) }
+    END { printf "%d %d min %d s\n", n, s / 60, s % 60 }' "$H/logs/turns.tsv" 2>/dev/null)
+  counts="$(unstable_counts)"
+  [ -n "$counts" ] || [ "${flakes:-0}" -gt 0 ] || return 0
+  say "ℹ unstable tests: $(printf '%s' "$counts" | grep -c .) still to fix · ${flakes:-0} flake(s), ${lost:-0 min 0 s} spent re-running the suite in this campaign"
+  [ -z "$counts" ] || printf '%s\n' "$counts" | while IFS=$'\t' read -r flakes _ lost _; do say "    ${flakes}× $lost"; done
 }
 
 # Lance UN examinateur et renseigne `audit_state`, `audit_n`, `audit_cost` et
@@ -2843,7 +2910,7 @@ audit_reopen() {
 audit_close() {
   audit_sha0=""; audit_gone=""; rm -f "$H/logs/audit-owed" "$H/logs/audit-open"
   # Réglée par un CLEAN ou remise à un humain (BUGS.md, code 22) : la liste a fait son office.
-  [ "${audit_task:-}" != "$UNSTABLE_TASK" ] || rm -f "$H/logs/unstable-tests"
+  [ "${audit_task:-}" != "$UNSTABLE_TASK" ] || unstable_settle
 }
 # « T1+T2 » : un examen groupé se note pour toutes ses tâches, pas pour la première.
 audit_label() { local l="${audit_tasks:-${audit_task:-?}}"; printf '%s' "${l// /+}"; }
@@ -3354,8 +3421,9 @@ build_prompt() {   # $1 = fichier de consigne à écrire
     if [ "$AUDIT" != 0 ]; then
       echo "- Un test que tu vois échouer PUIS passer sans que rien n'ait changé est instable. Écrit ou modifié"
       echo "  par toi dans ce tour : corrige-le. Sinon n'y touche pas : ajoute à \`$H/BUGS.md\` cette ligne, telle quelle"
-      echo "  (la boucle la lit et fera corriger le test avant la fin ; rien si elle y est déjà) :"
+      echo "  (la boucle la lit, compte les signalements et fera corriger le test) :"
       echo "  \`- [ ] UNSTABLE_TEST: <nom du test> — <ce que tu as vu>\`"
+      echo "  Déjà signalé, et il vient de retomber : ajoute une NOUVELLE ligne, avec le nom exact de \`$H/logs/unstable-tests\`."
     fi
     if [ -n "$PROJECT_NOTES" ]; then
       printf '%s\n' "$PROJECT_NOTES"
@@ -3560,6 +3628,7 @@ preflight() {
     case "$t" in ''|*[!0-9]*|0) die "RESCUE_MAX/INFRA_FAILURE_MAX must be a positive integer" ;; esac
   done
   case "$REVIEW_UNAVAILABLE_MAX" in ''|*[!0-9]*) die "REVIEW_UNAVAILABLE_MAX must be an integer (0 = never stop)" ;; esac
+  case "$UNSTABLE_FIX_AFTER" in *[!0-9]*) die "UNSTABLE_FIX_AFTER must be an integer (0 = unstable tests are fixed before COMPLETE only)" ;; esac
   command -v "$AGENT_BIN" >/dev/null      || die "agent not found: $AGENT_BIN (install the chosen CLI, or set AGENT_BIN and AGENT_PROVIDER)"
   say "  provider: $PROVIDER · CLI: $AGENT_BIN"
   case "$PROVIDER_PREFLIGHT" in auto|strict|off) ;; *) die "invalid PROVIDER_PREFLIGHT" ;; esac
@@ -3738,6 +3807,7 @@ preflight() {
         say "  and picking one DIFFERENT from the writer${MODEL:+ (MODEL=$MODEL)} is the whole point: same provider, same blind spots"
       fi
     fi
+    [ "$UNSTABLE_FIX_AFTER" -eq 0 ] || say "  unstable tests: fixed before the next task after $UNSTABLE_FIX_AFTER report(s) of the same test (UNSTABLE_FIX_AFTER)"
     say "  missing reviews: COMPLETE exits 22 while $H/logs/review-missing lists a turn$([ -s "$H/logs/review-missing" ] && printf ' (%s now)' "$(grep -c . "$H/logs/review-missing")"); $REVIEW_UNAVAILABLE_MAX unavailable in a row stop the campaign (REVIEW_UNAVAILABLE_MAX, 0 = never)"
   else
     say "⚠ review DISABLED (AUDIT=0) — a green but HOLLOW turn will be caught by no one before the human review"
@@ -3980,6 +4050,7 @@ on_exit() {
   if [ -n "${turn:-}" ]; then
     spent_time="$(campaign_time)"
     [ -z "$spent_time" ] || say "ℹ campaign time: $spent_time"
+    unstable_report
   fi
   event session_end exit_code="$rc" phase="$RUNTIME_PHASE" reason="$RUNTIME_REASON" cost_usd="${SPENT_RAW:-0}" \
     tokens="${TOKENS:-0}" unpriced_calls="${COST_UNPRICED:-0}" unmeasured_calls="${TOKENS_UNMEASURED:-0}" \
@@ -4257,6 +4328,12 @@ while hot_settings MAX_TURNS; [ "$turn" -lt "$MAX_TURNS" ]; do
   api_tries=0
   egress_mark="$(egress_count)"
 
+  # Une réparation due passe avant la tâche suivante, jamais par-dessus un chantier rouge ou sale.
+  if [ "$UNSTABLE_FIX_AFTER" -gt 0 ] && [ "$audit_pending" -eq 0 ] && [ "$suite_red" -eq 0 ] \
+     && [ "$(todo_done)" -lt "$(todo_count)" ] && ! dirty && unstable_gate due; then
+    say "⚠ $audit_n unstable test(s) reported $UNSTABLE_FIX_AFTER time(s) or more (UNSTABLE_FIX_AFTER) → this turn fixes them, the next task waits"
+  fi
+
   # La tâche du tour, lue UNE fois en tête : son identifiant part dans
   # turns.tsv (`task=B08` — coût par tâche et mapping exact du tableau de
   # bord, qui devait le deviner via PROGRESS.md), et son éventuel tag
@@ -4281,6 +4358,10 @@ while hot_settings MAX_TURNS; [ "$turn" -lt "$MAX_TURNS" ]; do
       audit_sha0="$before"
     else say "ℹ ${audit_task:-the previous turn} was committed but not reviewed yet: the next review covers it too"; fi
   fi
+  # Réparation AVANT la fin : elle ne doit jamais arrêter la campagne. Ses tours ne comptent ni
+  # comme échec, ni comme tour sans progrès ; ses examens, bornés, suffisent à la finir.
+  early_fix=0
+  if [ "${task_id:-}" = "$UNSTABLE_TASK" ] && [ "$(todo_done)" -lt "$(todo_count)" ]; then early_fix=1; fi
   [ "$AUDIT" = 0 ] || audit_record "$H/logs/audit-open" "$before"
   if [ "${task_id:-}" != "$tests_allow_task" ]; then
     tests_allow_task="${task_id:-}"; tests_allow_left="$(tests_allowance_for "${task_id:-}")"
@@ -4520,8 +4601,11 @@ CONT
   # coupé non sauvé. Et un TURN_TIMEOUT a son propre motif : « quota, auth ou
   # bug ? » sur un tour simplement trop long était le dernier ❌ — celui que le
   # tableau de bord affiche comme motif d'arrêt.
-  fatal_msg=""
-  if [ "$rc" -ne 0 ]; then
+  fatal_msg=""; capped=0
+  if [ "$watchdog" -eq 1 ] || case "$res" in *error_max_turns*) true ;; *) false ;; esac; then capped=1; fi
+  if [ "$early_fix" -eq 1 ] && [ "$capped" -eq 1 ]; then
+    say "⚠ turn on unstable tests cut off by its own limit — not counted as a failure ($fails/$FAIL_MAX)"
+  elif [ "$rc" -ne 0 ]; then
     fails=$((fails + 1))
     if [ "$watchdog" -eq 1 ]; then
       say "⚠ turn cut off by TURN_TIMEOUT ($fails/$FAIL_MAX) — task too big for one turn, or agent stuck"
@@ -4737,7 +4821,7 @@ CONT
 
     # Un blocage DÉCLARÉ : l'étape n'a pas réussi, quoi qu'en disent la suite et
     # la case. Rien à examiner — c'est à l'humain.
-    if blocker="$(blocker_entry "${task_id:-}")"; then
+    if [ "$early_fix" -eq 0 ] && blocker="$(blocker_entry "${task_id:-}")"; then
       # Seul le dossier de pilotage a bougé : rien à relire, donc pas d'examen dû à la relance —
       # sauf des retouches déjà demandées, qui restent à faire.
       if [ "$audit_pending" -eq 0 ] && [ -n "$audit_sha0" ] && ! dirty && git diff --quiet "$audit_sha0" HEAD -- . ":(exclude)$H" 2>/dev/null; then audit_close; fi
@@ -4766,6 +4850,18 @@ CONT
     fi
   fi
 
+  # Une réparation qui ne livre rien ne se retente pas avant la fin. Une panne de l'agent, si.
+  if [ "$early_fix" -eq 1 ] && [ "$audit_pending" -eq 1 ] && [ "$(head_sha)" = "$before" ] && ! dirty \
+     && { [ "$rc" -eq 0 ] || [ "$capped" -eq 1 ]; } && ! wall_budget_reached; then
+    if [ "$audit_round" -gt 0 ]; then
+      audit_flush "the turn on unstable tests changed nothing" || die "commit of the review debt refused; report kept" 15
+    else
+      unstable_tried
+      audit_pending=0; audit_sha0=""; rm -f "$H/logs/unstable-fix" "$H/logs/audit-en-cours.md" "$H/logs/audit-open"
+    fi
+    say "⚠ the turn on unstable tests delivered nothing → the campaign goes on, they are not tried again before every task is ticked"
+  fi
+
   # L'arrêt différé (cf. plus haut) : le sauvetage a eu sa chance, on peut mourir.
   [ "$BUDGET_STOP" -eq 0 ] || die "$BUDGET_REASON — no new model call; work verified and saved if possible" "$BUDGET_STOP"
   if [ "$WALL_STOP" -eq 1 ] || wall_budget_reached; then
@@ -4774,7 +4870,7 @@ CONT
   if [ "$infra_streak" -ge "$INFRA_FAILURE_MAX" ]; then
     die "infrastructure_failure_repeated: $infra_signature ($infra_streak occurrences), work saved if verifiable" 15
   fi
-  if [ "$rescued_turn" -eq 1 ]; then
+  if [ "$rescued_turn" -eq 1 ] && [ "$early_fix" -eq 0 ]; then
     rescue_key="${task_id:-$task_line}"
     if [ "$rescue_key" = "$rescue_task" ]; then rescue_streak=$((rescue_streak + 1)); else rescue_streak=1; fi
     rescue_task="$rescue_key"
@@ -4796,6 +4892,8 @@ CONT
     if [ "$rc" -ne 0 ]; then
       # Un tour mort n'est pas un tour improductif : ne pas cumuler les peines.
       say "ℹ failed turn: does not count as a turn without a commit (failures: $fails/$FAIL_MAX)"
+    elif [ "$early_fix" -eq 1 ]; then
+      say "ℹ turn on unstable tests: does not count as a turn without a commit"
     else
       stall=$((stall + 1))
       # Un commit qui ne touche que $H/ (un statut, un journal) existe : le dire

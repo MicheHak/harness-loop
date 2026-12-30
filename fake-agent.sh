@@ -347,6 +347,13 @@ except Exception as e:
     [ "${FAKE_TICK_DIRTY:-0}" = 1 ] || { git add -A && git commit -q -m "fake agent: box ticked [T$n]"; } >/dev/null 2>&1
     result success false 0.05 ;;
 
+  # ── Un tour de correction : joue FAKE_FIX, note, commite, ne coche rien ──
+  commit-fix)
+    eval "${FAKE_FIX:-:}"
+    progress "fix $n"
+    git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: fixes [T$n]" >/dev/null 2>&1
+    result success false 0.20 ;;
+
   # ── Un tour purement documentaire : AUCUN signal ne doit crier ──
   commit-doc)
     tool Edit NOTES.md

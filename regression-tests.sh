@@ -2520,6 +2520,86 @@ if [ "$FILTER" = "" ] || case "unstable-tests" in *"$FILTER"*) true ;; *) false 
   ctl_run "$d" "commit-test complete" AUDIT=1 MAX_TURNS=3; got=$?
   [ "$got" -eq 0 ] || x="$x loop=$got"
   verdict "unstable-parallel (code 22, puis loop.sh corrige et finit en 0)" "$x" "$d"
+
+  # ── Réparé AVANT la fin, au seuil UNSTABLE_FIX_AFTER (#63) ──
+  # La suite tombe une fois sur deux tant que src/stable.sh n'existe pas ; le compteur vit HORS du dépôt.
+  # other_test, vu une fois par une session passée, n'est pas au seuil : il doit rester dans la liste.
+  unstable_setup() {   # $1 = nom du cas
+    local d; d="$(setup "$1")" || { echo "$d"; return 1; }
+    mkdir -p "$d/harness/logs"; printf '*\n' > "$d/harness/logs/.gitignore"
+    printf 'other_test — seen once\n' > "$d/harness/logs/unstable-tests"
+    echo "$d"
+  }
+  unstable_run() {   # $1 = dépôt, $2 = scénarios, $3… = environnement
+    local d="$1" scen="$2"; shift 2
+    ctl_run "$d" "$scen" AUDIT=1 "$@"
+  }
+  fix_turns() { grep -c 'FIX turn: ' "$1/harness/logs/loop.log"; }
+  half_red="n=\$(cat ../\$(basename \"\$PWD\").runs 2>/dev/null || echo 0); echo \$((n + 1)) > ../\$(basename \"\$PWD\").runs; [ -f src/stable.sh ] || [ \$((n % 2)) = 1 ] || exit 1; bash run-tests.sh"
+  scen="commit-test commit-test commit-fix commit-test"; audits="audit-flaky audit-flaky audit-clean audit-clean"
+  d="$(unstable_setup unstable-threshold)"; x=""
+  # Deux sessions : le compte des signalements survit à la relance.
+  unstable_run "$d" "$scen" TEST_CMD="$half_red" UNSTABLE_FIX_AFTER=2 FAKE_AUDIT_SCENARIOS="$audits" FAKE_FIX="echo 1 > src/stable.sh"
+  [ "$(fix_turns "$d")" = 0 ] || x="$x repare-des-le-premier"
+  unstable_run "$d" "$scen" TEST_CMD="$half_red" UNSTABLE_FIX_AFTER=2 FAKE_AUDIT_SCENARIOS="$audits" FAKE_FIX="echo 1 > src/stable.sh" MAX_TURNS=3; got=$?
+  [ "$got" -eq 6 ] || x="$x code=$got"
+  [ "$(grep -c "$(printf '\tUNSTABLE\ttest_notes.sh')" "$d/harness/logs/turns.tsv")" = 2 ] || x="$x second-signalement-perdu"
+  grep -q 'à ne pas répéter' "$d"/harness/logs/audit-*.prompt.md && x="$x examinateur-prie-de-se-taire"
+  grep -q 'seen AGAIN by the reviewer: test_notes.sh — 2 reports' "$d.out" || x="$x repetition-muette"
+  [ "$(fix_turns "$d")" = 1 ] || x="$x tours-de-correction=$(fix_turns "$d")"
+  grep -q 'test_notes.sh — red then green' "$d"/harness/logs/turn-2-*.prompt.md || x="$x tour-sans-le-test"
+  grep -q 'other_test\|réécris COMPLETE' "$d"/harness/logs/turn-2-*.prompt.md && x="$x tour-hors-sujet"
+  grep -q '\[ \]' "$d/harness/TODO.md" && x="$x taches-non-reprises"
+  [ "$(cat "$d/harness/logs/unstable-tests")" = 'other_test — seen once' ] || x="$x liste=$(tr '\n' '/' < "$d/harness/logs/unstable-tests")"
+  # Le tour de correction est vérifié et relu comme les autres (#58).
+  [ "$(grep -c "$(printf '\tVERIFY\t')" "$d/harness/logs/turns.tsv")" = 4 ] || x="$x suites"
+  [ "$(cat "$d/harness/logs/.fake-audit")" = 4 ] || x="$x examens=$(cat "$d/harness/logs/.fake-audit")"
+  grep -qE 'unstable tests: 1 still to fix · 2 flake\(s\), .* re-running the suite' "$d.out" || x="$x rapport-de-fin"
+  grep -q '1× other_test' "$d.out" || x="$x rapport-sans-les-noms"
+  verdict "unstable-threshold (un test rouge une fois sur deux : réparé au 2e signalement, sorti de la liste)" "$x" "$d"
+
+  # Réglage vide : compté, jamais imposé.
+  d="$(unstable_setup unstable-unset)"; x=""
+  unstable_run "$d" "commit-test commit-test commit-test" UNSTABLE_FIX_AFTER= MAX_TURNS=3 FAKE_AUDIT_SCENARIOS="audit-flaky audit-flaky audit-flaky"; got=$?
+  [ "$got" -eq 6 ] || x="$x code=$got"
+  [ "$(fix_turns "$d")" = 0 ] || x="$x impose"
+  grep -q '3× test_notes.sh' "$d.out" || x="$x non-compte"
+  verdict "unstable-unset (sans réglage : la réparation attend la fin, comme avant)" "$x" "$d"
+
+  # Irréparable : trois examens refusés, sans rien livrer hors du pilotage, n'arrêtent pas la
+  # campagne (STALL_MAX=3), et le test encore signalé ensuite ne reprend plus de tour.
+  d="$(setup unstable-hopeless)"; x=""
+  unstable_run "$d" "commit-test commit-fix commit-fix commit-fix commit-test commit-test" UNSTABLE_FIX_AFTER=1 MAX_TURNS=6 \
+    FAKE_AUDIT_SCENARIOS="audit-flaky audit-flaky audit-flaky audit-flaky audit-flaky audit-flaky"; got=$?
+  [ "$got" -eq 6 ] || x="$x code=$got"
+  [ "$(fix_turns "$d")" = 3 ] || x="$x tours-de-correction=$(fix_turns "$d")"
+  grep -q '\[ \]' "$d/harness/TODO.md" && x="$x taches-non-reprises"
+  grep -q 'Inconclusive review of unstable-tests' "$d/harness/BUGS.md" || x="$x dette-non-dite"
+  [ "$(grep -c "$(printf '\tVERIFY\t')" "$d/harness/logs/turns.tsv")" = 6 ] || x="$x suites"
+  grep -q 'SUITE-REUSED\|REVIEW-SKIPPED' "$d/harness/logs/turns.tsv" && x="$x verification-sautee"
+  verdict "unstable-hopeless (irréparable : abandonné après trois examens, les tâches suivent)" "$x" "$d"
+
+  # Le tour ne livre rien, ou meurt sur son plafond : un seul essai, le test attend la fin.
+  for scen in nothing max-turns; do
+    d="$(setup "unstable-$scen")"; x=""
+    unstable_run "$d" "commit-test $scen commit-test commit-test" UNSTABLE_FIX_AFTER=1 MAX_TURNS=4 STALL_MAX=1 FAIL_MAX=1 AGENT_CONTINUE_MAX=0 \
+      FAKE_AUDIT_SCENARIOS="audit-flaky audit-flaky audit-flaky"; got=$?
+    [ "$got" -eq 6 ] || x="$x code=$got"
+    [ "$(fix_turns "$d")" = 1 ] || x="$x tours-de-correction=$(fix_turns "$d")"
+    grep -q '\[ \]' "$d/harness/TODO.md" && x="$x taches-non-reprises"
+    grep -q '^test_notes.sh' "$d/harness/logs/unstable-tests" || x="$x liste-perdue"
+    verdict "unstable-$scen (tour de correction sans résultat : un seul essai, rien ne s'arrête)" "$x" "$d"
+  done
+
+  # L'examen du tour d'avant est encore dû : il passe d'abord, sinon personne ne relirait T1.
+  d="$(setup unstable-owed)"; x=""
+  unstable_run "$d" "commit-flaky commit-test commit-fix" UNSTABLE_FIX_AFTER=1 MAX_TURNS=3 API_RETRY_MAX=0 \
+    FAKE_AUDIT_SCENARIOS="audit-crash audit-clean audit-clean"; got=$?
+  [ "$got" -eq 6 ] || x="$x code=$got"
+  grep -q 'Tour de CORRECTION' "$d"/harness/logs/turn-2-*.prompt.md && x="$x passe-avant-l-examen-du"
+  grep -q 'Tour de CORRECTION' "$d"/harness/logs/turn-3-*.prompt.md || x="$x jamais-repare"
+  grep -q "$(printf '\tT1+T2\t')" "$d/harness/logs/audit.tsv" || x="$x T1-non-relue"
+  verdict "unstable-owed (un examen dû passe avant la réparation)" "$x" "$d"
 fi
 
 if [ "$FILTER" = "" ] || case "campaign-signals" in *"$FILTER"*) true ;; *) false ;; esac; then
