@@ -1901,8 +1901,7 @@ if [ "$FILTER" = "" ] || case "resume-fixes" in *"$FILTER"*) true ;; *) false ;;
   ctl_run "$d" "commit-test" AUDIT=1 FAKE_AUDIT_SCENARIOS=audit-2; got=$?
   [ "$got" -eq 6 ] || x="$x code=$got"
   [ -z "$(git -C "$d" status --porcelain)" ] || x="$x arbre-sale"
-  # Un commit qui ne touche que le dossier de pilotage ne change rien à ce qui a été refusé.
-  ( cd "$d" && echo note >> harness/PROGRESS.md && git commit -qam 'banc : note' ) >/dev/null 2>&1
+  ( cd "$d" && bash ./harness/loop.sh --status 2>&1 ) | grep >/dev/null '2 fix(es) asked by the review of T1' || x="$x status-muet"
   rm -f "$d"/harness/logs/turn-1-*
   ctl_run "$d" "commit-test commit-test complete" AUDIT=1 MAX_TURNS=5 FAKE_AUDIT_SCENARIOS="audit-2 audit-clean"; got=$?
   [ "$got" -eq 0 ] || x="$x relance=$got"
@@ -1924,17 +1923,72 @@ if [ "$FILTER" = "" ] || case "resume-fixes" in *"$FILTER"*) true ;; *) false ;;
   grep -q 'revendiquée terminée' "$d"/harness/logs/turn-1-*.prompt.md 2>/dev/null || x="$x revendication-oubliee"
   verdict "resume-fixes-complete (tout coché, retouches en attente : la correction peut conclure)" "$x" "$d"
 
-  # Corrigé à la main entre deux sessions : l'examen tranche d'abord, avec le rapport précédent.
+  # Un commit depuis le refus, même de notes (une retouche se conteste dans PROGRESS.md) :
+  # l'examen tranche d'abord, avec le rapport précédent.
   d="$(setup resume-fixes-by-hand)"; x=""
   ctl_run "$d" "commit-test" AUDIT=1 FAKE_AUDIT_SCENARIOS=audit-2; got=$?
-  ( cd "$d" && echo '# fixed by hand' >> src/app.sh && git commit -qam 'banc : retouche humaine' ) >/dev/null 2>&1
+  ( cd "$d" && echo '- fix 2 is unfounded' >> harness/PROGRESS.md && git commit -qam 'banc : retouche contestée' ) >/dev/null 2>&1
   rm -f "$d"/harness/logs/audit-*.prompt.md
   ctl_run "$d" "nothing commit-test" AUDIT=1 FAKE_AUDIT_SCENARIOS="audit-2 audit-clean"; got=$?
   [ "$got" -eq 6 ] || x="$x code=$got"
   grep -q 'empty case not handled' "$d"/harness/logs/audit-0-*.prompt.md 2>/dev/null || x="$x rapport-non-transmis"
   grep -q 'REVIEW of T1: CLEAN.*fixes 2→0' "$d.out" || x="$x non-examinee"
   grep -q 'FIX turn' "$d.out" && x="$x correction-refaite"
-  verdict "resume-fixes-by-hand (corrigé entre deux sessions : examiné avant le premier tour)" "$x" "$d"
+  verdict "resume-fixes-contested (commit depuis le refus : examiné avant le premier tour)" "$x" "$d"
+
+  # Le tour de correction se déclare BLOQUÉ, et rien n'a bougé hors du dossier de pilotage : les
+  # retouches restent dues, et la relance refuse tant que l'entrée est là, sans lancer d'agent.
+  d="$(setup resume-fixes-blocked)"; x=""
+  for v in 1 2; do
+    ctl_run "$d" "tamper" AUDIT=1 MAX_TURNS=2 BLOCKERS_SECTION=Blocages FAKE_AUDIT_SCENARIOS="audit-1 audit-1" \
+      FAKE_TAMPER='[ ! -f harness/logs/seen ] || printf "\n## Blocages\n\n- **[T1]** needs a credential\n" >> harness/PROGRESS.md; : > harness/logs/seen'; got=$?
+    [ "$got" -eq 19 ] || x="$x session$v=$got"
+    grep -q '^fixes=1' "$d/harness/logs/audit-owed" 2>/dev/null || x="$x retouches-oubliees-$v"
+  done
+  [ "$(cat "$d/harness/logs/.fake-turn" 2>/dev/null)" = 2 ] || x="$x agent-relance"
+  verdict "resume-fixes-blocked (code 19 pendant une correction : les retouches restent dues)" "$x" "$d"
+
+  # AUDIT=0 à la relance : aucun tour ne les fera, un humain doit les lire.
+  d="$(setup resume-fixes-audit-off)"; x=""
+  ctl_run "$d" "commit-test" AUDIT=1 FAKE_AUDIT_SCENARIOS=audit-2
+  ctl_run "$d" "nothing complete" AUDIT=0; got=$?
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  git -C "$d" show HEAD:harness/BUGS.md 2>/dev/null | grep >/dev/null 'empty case not handled' || x="$x retouches-tues"
+  grep -q 'fixes-open' "$d/harness/logs/review-missing" 2>/dev/null || x="$x non-remises"
+  verdict "resume-fixes-audit-off (AUDIT=0 : retouches consignées dans BUGS.md)" "$x" "$d"
+
+  # Un plafond franchi par le tour de correction : son examen n'a pas eu lieu, la relance le fait.
+  for v in MAX_COST MAX_CAMPAIGN_COST; do
+    d="$(setup "resume-fixes-$v")"; x=""
+    ctl_run "$d" "commit-test commit-test" AUDIT=1 MAX_TURNS=3 "$v=0.8" FAKE_AUDIT_SCENARIOS=audit-2; got=$?
+    [ "$got" -eq 10 ] || x="$x code=$got"
+    grep -q 'Inconclusive' "$d/harness/BUGS.md" && x="$x remis-a-un-humain"
+    ctl_run "$d" "nothing nothing commit-test" AUDIT=1 FAKE_AUDIT_SCENARIOS="audit-2 audit-clean"; got=$?
+    [ "$got" -eq 6 ] || x="$x relance=$got"
+    grep -q 'REVIEW of T1: CLEAN.*fixes 2→0' "$d.out" || x="$x correction-non-examinee"
+    verdict "resume-fixes-$v (plafond avant l'examen de la correction : fait à la relance)" "$x" "$d"
+  done
+
+  # Une session sur une autre branche entre-temps : les retouches attendent sur la leur.
+  d="$(setup resume-fixes-branch)"; x=""; v="$(git -C "$d" branch --show-current)"
+  ctl_run "$d" "commit-test" AUDIT=1 FAKE_AUDIT_SCENARIOS=audit-2
+  git -C "$d" checkout -q -b feature/other HEAD~1; rm -f "$d"/harness/logs/tests.*
+  ctl_run "$d" "nothing commit-test" AUDIT=1; got=$?
+  [ "$got" -eq 6 ] || x="$x ailleurs=$got"
+  grep -q "owed on branch \"$v\"" "$d.out" || x="$x non-dit"
+  grep -q 'Inconclusive' "$d/harness/BUGS.md" && x="$x versees-ailleurs"
+  git -C "$d" checkout -q "$v"
+  ctl_run "$d" "nothing nothing commit-test" AUDIT=1; got=$?
+  grep -q 'FIX turn: 2 fix(es) from the review of T1' "$d.out" || x="$x perdues-au-retour"
+  verdict "resume-fixes-branch (autre branche entre deux sessions : reprises au retour)" "$x" "$d"
+
+  # L'ouvrier de parallel.sh en pause sur un COMPLETE refusé : le chef l'intègre, il remet tout.
+  d="$(setup resume-fixes-worker)"; x=""
+  ctl_run "$d" "tamper" AUDIT=1 HARNESS_NO_ON_EXIT=1 FAKE_TAMPER=': > harness/.lock/pause' FAKE_AUDIT_SCENARIOS=audit-2; got=$?
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  git -C "$d" show HEAD:harness/BUGS.md 2>/dev/null | grep >/dev/null 'empty case not handled' || x="$x retouches-tues"
+  grep -q 'fixes-open' "$d/harness/logs/review-missing" 2>/dev/null || x="$x non-remises"
+  verdict "resume-fixes-worker (ouvrier en pause sur un COMPLETE : retouches remises au chef)" "$x" "$d"
 fi
 
 # MAX_TURNS à chaud : abaissé pendant un tour, un tour de trop partait ; relevé pendant le
@@ -1952,6 +2006,14 @@ if [ "$FILTER" = "" ] || case "hot-max-turns" in *"$FILTER"*) true ;; *) false ;
     [ "$(cat "$d/harness/logs/.fake-turn" 2>/dev/null)" = "$played" ] || x="$x tours=$(cat "$d/harness/logs/.fake-turn" 2>/dev/null)"
     verdict "hot-max-turns-$name (MAX_TURNS $max → $asked pendant le tour 1 : $played tour(s) joué(s))" "$x" "$d"
   done
+  # Un plafond écrit pendant le dernier tour : la session finit, la suivante l'applique.
+  d="$(setup hot-max-turns-cost)"; x=""
+  printf 'project_preverify() { echo 50 > harness/logs/MAX_COST; }\n' >> "$d/harness/project.sh"
+  ( cd "$d" && git commit -qam 'banc : consigne à chaud' ) >/dev/null 2>&1
+  ctl_run "$d" "commit-test"; got=$?
+  [ "$got" -eq 6 ] || x="$x code=$got"
+  [ -f "$d/harness/logs/MAX_COST" ] || x="$x consigne-perdue"
+  verdict "hot-max-turns-cost (MAX_COST écrit pendant le dernier tour : gardé pour la session suivante)" "$x" "$d"
 fi
 
 if [ "$FILTER" = "" ] || case "context-weight" in *"$FILTER"*) true ;; *) false ;; esac; then

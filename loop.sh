@@ -2030,9 +2030,9 @@ seal_ntests() {   # $1 = compte mesuré
 # CONSOMMÉ : une consigne ponctuelle à la boucle qui tourne, pas un réglage qui
 # survit à la session. La phrase « plafond de coût : N » est celle que lit le
 # tableau de bord — répétée pour qu'il suive.
-hot_settings() {
+hot_settings() {   # $1 = consigne à lire (défaut : les trois plafonds)
   local f v cur next_cost next_tokens next_wall
-  for f in MAX_COST MAX_TOKENS MAX_WALL_MINUTES MAX_TURNS; do
+  for f in ${1:-MAX_COST MAX_TOKENS MAX_WALL_MINUTES}; do
     [ -f "$H/logs/$f" ] || continue
     v="$(head -1 "$H/logs/$f" 2>/dev/null | tr -d '\r\n\t ')"
     rm -f "$H/logs/$f"
@@ -2545,6 +2545,21 @@ audit_reopen() {
   fi
   rm -f "$open"
 }
+# Un dossier ouvert sur une AUTRE branche, qui le porte toujours : rangé avec son rapport, et rendu
+# à la relance sur sa branche. Le garder en place ne suffirait pas : le premier tour l'écraserait.
+audit_park() {
+  local logs="$H/logs" branch head
+  parked_dir() { printf '%s/owed-on-%s' "$logs" "$(printf '%s' "$1" | tr '/' '_')"; }
+  branch="$(sed -n 's/^branch=//p' "$logs/audit-owed" 2>/dev/null)"; head="$(sed -n 's/^head=//p' "$logs/audit-owed" 2>/dev/null)"
+  if [ -n "$branch" ] && [ "$branch" != "$BRANCH0" ] && ! git merge-base --is-ancestor "$head" HEAD 2>/dev/null \
+     && git merge-base --is-ancestor "$head" "refs/heads/$branch" 2>/dev/null; then
+    mkdir -p "$(parked_dir "$branch")" && mv -f "$logs/audit-owed" "$(parked_dir "$branch")/" || return 0
+    [ ! -s "$logs/audit-en-cours.md" ] || mv -f "$logs/audit-en-cours.md" "$(parked_dir "$branch")/"
+    say "⚠ a review or its fixes are owed on branch \"$branch\" (${head:0:8}) — kept for the next start on that branch"
+  fi
+  [ ! -s "$logs/audit-owed" ] && [ -d "$(parked_dir "$BRANCH0")" ] || return 0
+  mv -f "$(parked_dir "$BRANCH0")"/* "$logs/" && rmdir "$(parked_dir "$BRANCH0")"
+}
 audit_close() {
   audit_sha0=""; audit_gone=""; rm -f "$H/logs/audit-owed" "$H/logs/audit-open"
   # Réglée par un CLEAN ou remise à un humain (BUGS.md, code 22) : la liste a fait son office.
@@ -2665,11 +2680,12 @@ audit_conclude() {
     printf '%s\tT%s\t%s\texamen=—\tretouches=—\tverdict=indisponible\treviewers=%s\tcost_usd=%s\n' \
       "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "$(audit_label)" "$audit_reviewers" "$audit_cost" >> "$H/logs/audit.tsv"
     event review task="$(audit_label)" verdict=unavailable reviewers="$audit_reviewers" cost_usd="$audit_cost" duration_s="$audit_s"
-    if [ "$audit_pending" -eq 1 ]; then
+    if [ "$audit_pending" -eq 1 ] && [ "${BUDGET_STOP:-0}" -eq 0 ]; then
       say "⚠ fix rounds for ${audit_task:-the task} INTERRUPTED for lack of a verdict — fixes $audit_hist, to review by hand"
       audit_flush "review unavailable after the fix" || die "commit of the review debt refused; report kept" 15
-    elif [ "$audit_outage" -eq 1 ]; then
-      # Le dossier reste ouvert, comme après un tour rouge : rien à trancher à la main.
+    elif [ "$audit_outage" -eq 1 ] || [ "${BUDGET_STOP:-0}" -ne 0 ]; then
+      # Panne, ou plafond atteint avant l'appel : rien n'a été payé. Le dossier reste ouvert,
+      # comme après un tour rouge : rien à trancher à la main.
       audit_owe
       say "ℹ the review of ${audit_task:-this turn} stays OWED: the next review covers it, or a restart re-runs it"
     else audit_handover; fi
@@ -2909,13 +2925,13 @@ capabilities_preflight() {
     id="${t%%=*}"
     case "$t" in *=?*) ;; *) die "TEST_CMD_FROM: \"$t\" — expected \"TASK_ID=command\"" ;; esac
     printf '%s\n' "$id" | grep -qE '^[A-Za-z]{1,3}[0-9]+[A-Za-z0-9.-]*$' || die "TEST_CMD_FROM: \"$id\" is not a task id"
-    grep -qF "[$id]" "$H/TODO.md" 2>/dev/null || task_archived "$id" || say "⚠ TEST_CMD_FROM: task $id not found in $H/TODO.md — \"${t#*=}\" will never run"
+    todo_ids | grep >/dev/null -xF -e "$id" || task_archived "$id" || say "⚠ TEST_CMD_FROM: task $id not found in $H/TODO.md — \"${t#*=}\" will never run"
   done
   [ "${#TEST_CMD_FROM[@]}" -eq 0 ] || say "  test command now: $(test_cmd_now)"
   [ -n "$PAID_API_TASKS" ] || return 0
   case "$PAID_API_MAX_TOKENS" in ''|*[!0-9]*) die "invalid PAID_API_MAX_TOKENS: \"$PAID_API_MAX_TOKENS\" (integer, 0 = no cap)" ;; esac
   for t in $PAID_API_TASKS; do
-    grep -qF "[$t]" "$H/TODO.md" 2>/dev/null || task_archived "$t" || say "⚠ PAID_API_TASKS: task $t not found in $H/TODO.md — it will never receive the key"
+    todo_ids | grep >/dev/null -xF -e "$t" || task_archived "$t" || say "⚠ PAID_API_TASKS: task $t not found in $H/TODO.md — it will never receive the key"
   done
   if [ "$PAID_API_MAX_TOKENS" -gt 0 ]; then
     type project_paid_api_tokens >/dev/null 2>&1 || die "PAID_API_MAX_TOKENS=$PAID_API_MAX_TOKENS but project_paid_api_tokens is not declared in $H/project.sh: the cap could not be measured"
@@ -3463,7 +3479,9 @@ status_report() {
   [ ! -s "$H/logs/tests.count" ] || printf 'tests:      %s at the last verified count%s\n' "$(head -1 "$H/logs/tests.count")" \
     "$([ -z "$(seal_field tests)" ] || printf ', %s when the campaign was sealed' "$(seal_field tests)")"
   owed="$(sed -n 's/^task=//p' "$H/logs/audit-owed" 2>/dev/null | head -1)"
-  [ ! -s "$H/logs/audit-owed" ] || printf 'to settle:  review of %s owed, re-run at the next start\n' "${owed:-the last turn}"
+  if grep -q '^fixes=' "$H/logs/audit-owed" 2>/dev/null; then
+    printf 'to settle:  %s fix(es) asked by the review of %s, taken up at the next start\n' "$(sed -n 's/^fixes=//p' "$H/logs/audit-owed")" "${owed:-the last turn}"
+  elif [ -s "$H/logs/audit-owed" ]; then printf 'to settle:  review of %s owed, re-run at the next start\n' "${owed:-the last turn}"; fi
   missing="$(grep -c . "$H/logs/review-missing" 2>/dev/null)"
   [ "${missing:-0}" -eq 0 ] || printf 'to settle:  %s review(s) missing or left with fixes open (%s/logs/review-missing)\n' "$missing" "$H"
   unstable="$(grep -c . "$H/logs/unstable-tests" 2>/dev/null)"
@@ -3636,6 +3654,9 @@ on_exit() {
     say "⚠ session ended with $audit_n unstable test(s) still to fix — a restart takes them up first ($H/logs/unstable-tests)"
     # Déjà examinée et refusée : rejouer l'examen du même code ne corrigerait rien.
     [ "$audit_round" -eq 0 ] || { audit_sha0=""; rm -f "$H/logs/audit-owed" "$H/logs/audit-open"; }
+  elif [ "${audit_pending:-0}" -eq 1 ] && [ "$rc" -eq 0 ] && [ "${HARNESS_NO_ON_EXIT:-0}" = 1 ] && is_complete; then
+    # Un ouvrier de parallel.sh en pause sur un COMPLETE : le chef l'intègre, il n'y aura pas de relance ici.
+    audit_flush "worker ended before the fixes" || say "⚠ review debt kept in $H/logs/audit-en-cours.md only"
   elif [ "${audit_pending:-0}" -eq 1 ]; then
     say "⚠ session ended with the review of ${audit_task:-the task} pending ($audit_n fix(es)) — a restart takes them up first ($H/logs/audit-en-cours.md)"
   fi
@@ -3714,6 +3735,7 @@ heartbeat_start
 # la session sur un tour de correction dont plus personne ne connaît la tâche.
 grep -q '^fixes=' "$H/logs/audit-owed" 2>/dev/null || rm -f "$H/logs/audit-en-cours.md"
 audit_reopen
+audit_park
 # Le compteur de tours repart à 1 à chaque session : sans horodatage, la
 # session suivante écraserait les traces de la précédente — or ce sont des
 # pièces à conviction (c'est `turn-1.log` du 29/07 qui a servi à régler la
@@ -3830,19 +3852,25 @@ if [ -s "$H/logs/audit-owed" ]; then
   owed() { sed -n "s/^$1=//p" "$H/logs/audit-owed" | head -1 | tr -d '\r'; }
   owed_sha0="$(owed sha0)"; owed_head="$(owed head)"
   # Cet examen a déjà eu lieu et demandait des retouches : on reprend l'assèchement où il en était.
-  if [ "$AUDIT" != 0 ] && [ -n "$(owed fixes)" ] && [ -s "$H/logs/audit-en-cours.md" ]; then
+  if [ -n "$(owed fixes)" ] && [ -s "$H/logs/audit-en-cours.md" ]; then
     audit_pending=1; audit_n="$(owed fixes)"; audit_round="$(owed round)"; audit_hist="$(owed hist)"
     [ "$DONE0" -ne "$TODOS" ] || audit_complete_refused=1
   fi
-  if [ "$AUDIT" = 0 ]; then
+  if [ "$AUDIT" = 0 ] && [ "$audit_pending" -eq 1 ]; then
+    audit_task="$(owed task)"
+    say "⚠ $audit_n fix(es) asked by the review of ${audit_task:-the last turn} are still to do, but AUDIT=0: no turn takes them up → recorded in $H/BUGS.md"
+    audit_flush "AUDIT=0" || die "commit of the review debt refused; report kept" 15
+  elif [ "$AUDIT" = 0 ]; then
     say "⚠ review OWED on ${owed_head:0:8} ($(owed task)), but AUDIT=0 — marker kept: $H/logs/audit-owed"
   elif [ -n "$owed_sha0" ] && git cat-file -e "$owed_sha0^{commit}" 2>/dev/null \
        && git merge-base --is-ancestor "$owed_head" HEAD 2>/dev/null; then
     audit_task="$(owed task)"; audit_task_model="$(owed model)"; audit_task_line="$(owed line)"
     audit_sha0="$owed_sha0"
-    # Code inchangé depuis le refus : le relire ne corrigerait rien, le premier tour corrige.
+    # Rien de commité depuis le refus : le relire ne corrigerait rien, le premier tour corrige. Un
+    # commit de notes compte (une retouche s'y conteste) ; status.txt non, la boucle le commite elle-même.
     owed_wait=""
-    if [ "$audit_pending" -eq 1 ] && git diff --quiet "$owed_head" HEAD -- . ":(exclude)$H" 2>/dev/null; then owed_wait=fixes
+    if [ "$audit_pending" -eq 1 ] && git diff --quiet "$owed_head" HEAD -- . ":(exclude)$H/status.txt" 2>/dev/null; then owed_wait=fixes
+    elif [ "$audit_pending" -eq 1 ]; then say "▶ review OWED: ${audit_task:-the last turn} was reviewed and refused ($audit_n fix(es)), then committed again — reviewed before the first turn"
     else say "▶ review OWED: ${audit_task:-the turn} was committed without a review (previous session stopped)"; fi
     audit_dossier
     if [ -n "$owed_wait" ]; then :
@@ -3896,14 +3924,17 @@ fi
 # Une session arrêtée sur un blocage (code 19) ne repart pas tant que l'entrée
 # est là : un tour relancé sur une tâche bloquée se paie pour rien.
 next_id="$(awk '/^[[:space:]]*-[[:space:]]*\[ \]/{print; exit}' "$H/TODO.md" 2>/dev/null | grep -oE '\[[A-Za-z]{1,3}[0-9]+[A-Za-z0-9.-]*\]' | head -1 | tr -d '[]')"
+[ "$audit_pending" -eq 0 ] || next_id="$audit_task"   # le premier tour est celui des retouches
 if blocker="$(blocker_entry "$next_id")"; then
   die "$next_id is still BLOCKED ($H/PROGRESS.md, section \"$BLOCKERS_SECTION\"): $blocker → resolve it, remove the entry, then restart" 19
 fi
 
-# Les consignes à chaud AVANT la limite : un MAX_TURNS abaissé laissait partir un tour de
-# trop, et relevé pendant le dernier tour il n'était jamais lu.
-while hot_settings; [ "$turn" -lt "$MAX_TURNS" ]; do
+# MAX_TURNS AVANT la limite : abaissé, il laissait partir un tour de trop, et relevé pendant
+# le dernier tour il n'était jamais lu. Les plafonds, eux, attendent un tour qui part : lus par
+# une session qui finit, ils seraient perdus pour la suivante.
+while hot_settings MAX_TURNS; [ "$turn" -lt "$MAX_TURNS" ]; do
   turn=$((turn + 1)); before="$(head_sha)"; attempt=0; turn_done_before="$(todo_done)"
+  hot_settings
   branch_guard "at the start of turn $turn"
   stop_checkpoint
   pause_checkpoint
@@ -4385,8 +4416,9 @@ CONT
     # Un blocage DÉCLARÉ : l'étape n'a pas réussi, quoi qu'en disent la suite et
     # la case. Rien à examiner — c'est à l'humain.
     if blocker="$(blocker_entry "${task_id:-}")"; then
-      # Seul le dossier de pilotage a bougé : rien à relire, donc pas d'examen dû à la relance.
-      if [ -n "$audit_sha0" ] && ! dirty && git diff --quiet "$audit_sha0" HEAD -- . ":(exclude)$H" 2>/dev/null; then audit_close; fi
+      # Seul le dossier de pilotage a bougé : rien à relire, donc pas d'examen dû à la relance —
+      # sauf des retouches déjà demandées, qui restent à faire.
+      if [ "$audit_pending" -eq 0 ] && [ -n "$audit_sha0" ] && ! dirty && git diff --quiet "$audit_sha0" HEAD -- . ":(exclude)$H" 2>/dev/null; then audit_close; fi
       die "task $task_id BLOCKED — declared by the agent in $H/PROGRESS.md (section \"$BLOCKERS_SECTION\"): $blocker → resolve it, remove the entry, then restart" 19
     fi
 

@@ -509,6 +509,7 @@ PowerShell.
   `MAX_TURNS`) est lu en tête du tour suivant, appliqué, puis consommé — plus
   besoin d'arrêter et relancer à deux tâches de la fin. Abaissé, `MAX_TURNS`
   arrête la boucle sans tour de trop ; relevé pendant le dernier tour, il la prolonge.
+  Un autre plafond écrit pendant le dernier tour attend la session suivante.
   `MAX_COST` compte **la session** : une relance repart de zéro. Pour borner
   **toute la campagne**, relances comprises, poser `MAX_CAMPAIGN_COST` (0 = coupé,
   par défaut) : le total est relu dans `logs/turns.tsv` depuis sa dernière ligne
@@ -702,9 +703,11 @@ dans `BUGS.md`, commitées, et la campagne avance : un examen sans fin ne rend
 rien. **Une session qui se termine** (limite de tours, plafond de coût, arrêt,
 signal) avec des retouches en attente les garde (`logs/audit-owed`,
 `logs/audit-en-cours.md`) : le premier tour de la relance est le tour de
-correction, au même rang d'examen. Si le code a bougé entre-temps (correction à la
-main, tour coupé après son commit), l'examen passe d'abord, avec le rapport
-précédent. Une revendication
+correction, au même rang d'examen. Si quelque chose a été commité entre-temps
+(correction à la main, retouche contestée dans `PROGRESS.md`, tour coupé après son
+commit), l'examen passe d'abord, avec le rapport précédent. Relancée sur une autre
+branche, la boucle range le dossier et le reprend au retour ; relancée avec
+`AUDIT=0`, elle consigne les retouches dans `BUGS.md`. Une revendication
 `COMPLETE` est **refusée** tant qu'un examen attend ses retouches.
 
 **Un test instable.** L'examinateur qui voit un test échouer puis passer sans que rien
@@ -759,7 +762,8 @@ toute explication (#28). Deux cas :
   cours de mise à jour, réseau, quota). Il est rejoué comme un tour
   (`API_RETRY_MAX`, `API_RETRY_WAIT` : 30 s, 60 s, 120 s). Si la panne dure,
   l'examen reste **dû** (`logs/audit-owed`) : le suivant couvre les deux tours, ou
-  la relance le rejoue. Rien à trancher à la main. Deux exceptions : pendant un tour de
+  la relance le rejoue. Rien à trancher à la main ; un plafond de coût ou de jetons
+  atteint avant l'examen fait de même. Deux exceptions à la panne : pendant un tour de
   correction, les retouches en attente partent dans `BUGS.md` ; et l'ouvrier
   parallèle déjà COMPLETE s'intègre, son examen passe à un humain ;
 - **l'examen payé puis perdu** (plafond d'outils, délai, aucun verdict lisible) :
