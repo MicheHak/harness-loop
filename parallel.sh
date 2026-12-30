@@ -45,6 +45,7 @@
 #                         worker starts once one is reached, and each new
 #                         worker gets what is left (workers already running
 #                         can still overshoot it together)
+#   MAX_CAMPAIGN_COST     the same for cost, earlier launches included
 #   PAR_REPLAY_MAX=1      retries of a task before stopping on a permanent failure
 #   PAR_POLL=5            seconds between two inspections of the workers
 #   PARALLEL_ISOLATED=1   declares that the test suite supports simultaneous runs
@@ -158,9 +159,9 @@ eval "$(sed -n '/^review_missing_gate()/,/^}/p; /^audit_reopen()/,/^}/p' "$H/loo
 eval "$(sed -n '/^flake_reminder()/,/^}/p; /^campaign_time()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^campaign_signals()/,/^}/p; /^ignored_code()/,/^}/p; /^collect_why()/p' "$H/loop.sh")"
 eval "$(sed -n '/^blocker_entry()/,/^}/p' "$H/loop.sh")"
-eval "$(sed -n '/^pause_requested()/p; /^stop_requested()/p; /^runtime_write()/,/^}/p; /^heartbeat_start()/,/^}/p; /^detect_provider()/,/^}/p' "$H/loop.sh")"
+eval "$(sed -n '/^pause_requested()/p; /^stop_requested()/p; /^runtime_write()/,/^}/p; /^heartbeat_start()/,/^}/p; /^detect_provider()/,/^}/p; /^campaign_spent()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^cmd_words()/p; /^cmd_scripts()/,/^}/p; /^control_name()/,/^}/p; /^control_init()/,/^}/p; /^control_sums()/p' "$H/loop.sh")"
-for fn in control_gate agent_rights cmd_words cmd_scripts control_name control_sums control_init stop_agent_tree bounded_run verify_script test_count dirty tests_declarations campaign_name seal_field seal_is_current seal_check prot_sha on_exit_hook review_missing_gate audit_reopen flake_reminder campaign_time campaign_signals ignored_code collect_why blocker_entry pause_requested stop_requested runtime_write heartbeat_start detect_provider; do
+for fn in control_gate agent_rights cmd_words cmd_scripts control_name control_sums control_init stop_agent_tree bounded_run verify_script test_count dirty tests_declarations campaign_name seal_field seal_is_current seal_check prot_sha on_exit_hook review_missing_gate audit_reopen flake_reminder campaign_time campaign_signals ignored_code collect_why blocker_entry pause_requested stop_requested runtime_write heartbeat_start detect_provider campaign_spent; do
   [ "$(type -t "$fn")" = function ] || {
     echo "❌ cannot extract \"$fn\" from $H/loop.sh (engine modified?) — re-run ./$H/lint.sh" >&2
     exit 1
@@ -289,13 +290,20 @@ keep_worker_logs() {   # $1 = id, $2 = worktree
   return 0
 }
 
-# Ce que CE lancement a consommé : les lignes de turns.tsv écrites depuis son
-# départ, chez le chef (ouvriers intégrés) et chez les ouvriers en vol. Sortie :
+# Les lignes de turns.tsv du chef et de chaque ouvrier, interrompu ou en échec compris,
+# que keep_worker_logs n'a pas encore versé au chef (`kept`).
+campaign_rows() {
+  local p id
+  cat "$H/logs/turns.tsv" 2>/dev/null
+  for p in "$PDIR"/tasks/*; do
+    id="$(basename "$p")"
+    [ "$(trec_get "$id" kept)" = 1 ] || cat "$(trec_get "$id" wt)/$H/logs/turns.tsv" 2>/dev/null
+  done
+}
+# Ce que CE lancement a consommé : les lignes écrites depuis son départ. Sortie :
 # « coût jetons appels-sans-prix tours ».
 campaign_usage() {
-  { cat "$H/logs/turns.tsv" 2>/dev/null
-    for id in $(running_ids); do cat "$(trec_get "$id" wt)/$H/logs/turns.tsv" 2>/dev/null; done
-  } | awk -F'\t' -v since="${PAR_STARTED_TS:-}" '
+  campaign_rows | awk -F'\t' -v since="${PAR_STARTED_TS:-}" '
     $1 < since { next }
     $5 ~ /^rc=/ { turns++ }
     { if (match($0, /cost_usd=[^ \t]*/)) { v = substr($0, RSTART+9, RLENGTH-9)
@@ -333,6 +341,15 @@ campaign_budget() {   # → 0 et WORKER_CAPS, ou 1 et BUDGET_STOP/BUDGET_REASON
     left="$(awk -v m="$MAX_COST" -v s="$spent" 'BEGIN{printf "%.2f", m-s}')"
     if awk -v l="$left" 'BEGIN{exit !(l<=0)}'; then
       BUDGET_STOP=10; BUDGET_REASON="campaign cost cap reached: $spent \$ ≥ $MAX_COST \$ (MAX_COST, all workers together)"; return 1
+    fi
+    WORKER_CAPS="MAX_COST=$left"
+  fi
+  # Les lancements précédents comptent aussi : l'ouvrier part avec le plus petit reste.
+  if awk -v m="${MAX_CAMPAIGN_COST:-0}" 'BEGIN{exit !(m+0>0)}'; then
+    spent="$(campaign_rows | campaign_spent)"
+    left="$(awk -v m="$MAX_CAMPAIGN_COST" -v s="$spent" -v l="${WORKER_CAPS#MAX_COST=}" 'BEGIN{r = m-s; if (l != "" && l+0 < r) r = l; printf "%.2f", r}')"
+    if awk -v l="$left" 'BEGIN{exit !(l<=0)}'; then
+      BUDGET_STOP=10; BUDGET_REASON="campaign cost cap reached: $spent \$ ≥ $MAX_CAMPAIGN_COST \$ (MAX_CAMPAIGN_COST, all launches together)"; return 1
     fi
     WORKER_CAPS="MAX_COST=$left"
   fi

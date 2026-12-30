@@ -492,6 +492,13 @@ PowerShell.
   mesure n'est pas publiée arrête la session en le disant au lieu de compter
   silencieusement zéro. Sous un abonnement Codex, les dollars ne sont pas une
   mesure par tour : utiliser `MAX_TOKENS`, `MAX_WALL_MINUTES` et `MAX_TURNS`.
+  Un tour Claude coupé (`TURN_TIMEOUT`, CLI tué) meurt sans publier son coût :
+  il est **estimé**, aux jetons de son flux et au prix du jeton payé par les
+  appels finis du même modèle parmi les 20 derniers de `logs/`. L'estimation est
+  dite dans `loop.log`, marquée `cost_estimated=1` dans `turns.tsv`, et comptée
+  par `MAX_COST` ; sans cette base, l'appel reste « sans prix », comme sous Codex :
+  c'est le cas d'un ouvrier parallèle coupé à son premier tour, ses `logs/` sont
+  vides. Un tour interrompu par `--stop-now` ou Ctrl-C n'est pas compté.
   Les trois limites sont vérifiées après le sauvetage et la vérification du
   tour : aucune ne sacrifie le travail en cours.
 - **La facture est bornée** (`MAX_COST`), vérifiée en fin de tour sur un arbre
@@ -500,7 +507,18 @@ PowerShell.
   code 10 sur une campagne finie obligeait à repayer une session pour rien.
   Le plafond se **modifie à chaud** : `echo 80 > harness/logs/MAX_COST` (idem
   `MAX_TURNS`) est lu en tête du tour suivant, appliqué, puis consommé — plus
-  besoin d'arrêter et relancer à deux tâches de la fin.
+  besoin d'arrêter et relancer à deux tâches de la fin. Abaissé, `MAX_TURNS`
+  arrête la boucle sans tour de trop ; relevé pendant le dernier tour, il la prolonge.
+  Un autre plafond écrit pendant le dernier tour attend la session suivante.
+  `MAX_COST` compte **la session** : une relance repart de zéro. Pour borner
+  **toute la campagne**, relances comprises, poser `MAX_CAMPAIGN_COST` (0 = coupé,
+  par défaut) : le total est relu dans `logs/turns.tsv` depuis sa dernière ligne
+  `CAMPAIGN` (écrite quand le sceau change de campagne), examens compris, et
+  l'arrêt sort aussi en code 10. Sans fichier protégé en vigueur, ou sans « nom »
+  dans le titre de `TODO.md`, cette ligne n'est pas écrite : le total ne repart pas
+  de zéro d'une campagne à l'autre. Les deux plafonds
+  se cumulent, le premier atteint arrête. Il ne se modifie pas à chaud, et les
+  appels sans prix publié n'y comptent pas ; effacer `logs/turns.tsv` le remet à zéro.
 - **Une vérification rouge se rejoue une fois** (`VERIFY_RETRIES`, défaut 1,
   0 = coupé) : un flake d'environnement (worker zombie, verrou résiduel) ne
   survit pas à deux runs, une vraie régression échoue les deux. Le « rouge
@@ -533,17 +551,18 @@ PowerShell.
   `TODO.md` vers `TODO-archive.md` — chaque tour repaie la lecture du TODO, et
   les cases cochées d'une campagne enchaînée sont de l'histoire. Entre deux
   sessions seulement (le verrou l'interdit pendant), et jamais au prix d'une
-  case perdue (total vérifié avant écriture).
+  case perdue (total vérifié avant écriture). Une tâche archivée reste faite : sa
+  commande de `TEST_CMD_FROM` continue de se jouer.
 - **Le poids du chemin de lecture est surveillé** : consigne + campagne
-  (`SPEC`, `PROGRESS`, `DECISIONS`, `TODO`) + `CLAUDE.md` sont pesés à chaque
+  (`SPEC`, `PROGRESS`, `TODO` à partir de la première case non cochée, comme la
+  consigne le fait lire) + `CLAUDE.md` et `AGENTS.md` sont pesés à chaque
   tour ; au-delà de `CONTEXT_BUDGET` (60 Ko par défaut, 0 = coupé), la boucle
   nomme les fichiers à résumer. Signal, jamais blocage — des journaux qui
   enflent renchérissent et dégradent chaque tour suivant, et les règles
   « journaux maigres » de la consigne ne se vérifient pas toutes seules.
-  `DECISIONS.md` en fait partie depuis la v1.5.0 : la consigne ne l'impose pas
-  explicitement, mais un fichier dont la raison d'être est « qu'un tour suivant
-  ne défasse pas un choix délibéré » n'a d'effet que relu — mesuré à 45 Ko sur
-  une campagne de 39 tours, plus lourd que `TODO.md`, et jusque-là invisible.
+  `DECISIONS.md` n'est pas compté : la consigne n'impose pas de le lire. Si la
+  tienne le fait lire en entier à chaque tour, ajoute-le :
+  `CONTEXT_FILES=("$H/DECISIONS.md")` dans `project.sh`.
 - **3 tours sans commit ⇒ arrêt** (code 5). `COMPLETE` est re-vérifié par la
   boucle — suite rejouée **et** toutes les cases de `TODO.md` cochées : une
   revendication fausse est rejetée. Le « tout coché » reposait sur la parole de
@@ -552,6 +571,13 @@ PowerShell.
 - **La publication est refusée mécaniquement** : `DISALLOWED_PATTERNS`
   (motifs à espaces séparés par `|`, ex. `Bash(git push:*)`) complète
   `DISALLOWED` — la consigne interdit de publier, la denylist le REFUSE.
+- **Un alias de modèle qui change de version se voit** : `opus` ou `sonnet` peut
+  désigner une autre version du jour au lendemain. Quand le modèle qui a répondu
+  n'est plus celui du dernier appel de même rôle (rédacteur, examinateur) sous le
+  même nom demandé, la boucle l'écrit (`⚠ "opus" now runs …`), sans s'arrêter.
+  Claude seulement : Codex ne publie pas ce nom. Un ouvrier de `parallel.sh`, dont
+  les journaux partent vides, ne compare qu'à ses propres appels. Pour figer la
+  version, donner le nom complet du modèle.
 - **Chaque tour connaît sa tâche** : l'identifiant part dans `turns.tsv`
   (`task=B08` — coût par tâche, mapping exact du tableau de bord), et un tag
   `[model:…]` sur la ligne de tâche choisit le modèle de CE tour — les tâches
@@ -692,9 +718,15 @@ corrigée, retouche 2 ignorée, `CLEAN` sur un diff propre. Jusqu'au `CLEAN`, ou
 jusqu'à `AUDIT_MAX_ROUNDS` — au-delà, les retouches restantes sont consignées
 dans `BUGS.md`, commitées, et la campagne avance : un examen sans fin ne rend
 rien. **Une session qui se termine** (limite de tours, plafond de coût, arrêt,
-signal) avec des retouches en attente les consigne de la même façon : elles ne
-vivaient qu'en mémoire, et une session courte finissait sur une case cochée
-dont personne ne savait plus qu'elle avait été refusée. Une revendication
+signal) avec des retouches en attente les garde (`logs/audit-owed`,
+`logs/audit-en-cours.md`) : le premier tour de la relance est le tour de
+correction, au même rang d'examen. Si quelque chose a été commité entre-temps
+(correction à la main, retouche contestée dans `PROGRESS.md`, tour coupé après son
+commit), l'examen passe d'abord, avec le rapport précédent. Relancée sur une
+branche qui n'a pas ce commit, ou avec `AUDIT=0`, la boucle consigne les
+retouches dans `BUGS.md` et ajoute une ligne `fixes-open` à `logs/review-missing`.
+Tant que l'entrée de blocage de la tâche est là, la relance s'arrête en 19 sans
+payer d'examen. Une revendication
 `COMPLETE` est **refusée** tant qu'un examen attend ses retouches.
 
 **Un test instable.** L'examinateur qui voit un test échouer puis passer sans que rien
@@ -749,15 +781,16 @@ toute explication (#28). Deux cas :
   cours de mise à jour, réseau, quota). Il est rejoué comme un tour
   (`API_RETRY_MAX`, `API_RETRY_WAIT` : 30 s, 60 s, 120 s). Si la panne dure,
   l'examen reste **dû** (`logs/audit-owed`) : le suivant couvre les deux tours, ou
-  la relance le rejoue. Rien à trancher à la main. Deux exceptions : pendant un tour de
+  la relance le rejoue. Rien à trancher à la main ; un plafond de coût ou de jetons
+  atteint avant l'examen fait de même. Deux exceptions à la panne : pendant un tour de
   correction, les retouches en attente partent dans `BUGS.md` ; et l'ouvrier
   parallèle déjà COMPLETE s'intègre, son examen passe à un humain ;
 - **l'examen payé puis perdu** (plafond d'outils, délai, aucun verdict lisible) :
   jamais rejoué, il ajoute une ligne à `logs/review-missing` (tâche, tour,
   session, commit), d'une session à l'autre.
 
-Un examen **abandonné** — plafond `AUDIT_MAX_ROUNDS`, ou session finie avec des
-retouches en attente — y ajoute aussi la sienne, marquée `fixes-open` : le
+Un examen **abandonné** — plafond `AUDIT_MAX_ROUNDS`, ou examinateur indisponible
+après la correction — y ajoute aussi la sienne, marquée `fixes-open` : le
 rapport est dans `BUGS.md`, la campagne avance, mais elle ne finit pas en 0.
 Deux arrêts en code 22, au motif distinct :
 
@@ -1113,7 +1146,9 @@ ouvrier 2 : worktree ../projet-par-t4, branche par/t4, loop.sh NORMAL ─┤─�
   ouvrier une fois l'un d'eux atteint (codes 10, 13, 14, le travail intégré
   est gardé), et chaque nouvel ouvrier part avec ce qui reste. Limite : des
   ouvriers déjà en vol peuvent ensemble dépasser ce reste, d'au plus N−1 fois
-  lui. `MAX_TURNS` ne s'applique pas : chaque ouvrier a `WORKER_MAX_TURNS`.
+  lui. `MAX_COST` compte CE lancement ; `MAX_CAMPAIGN_COST` compte aussi les
+  précédents, et tout worktree gardé : lancer `--clean` avant une nouvelle campagne,
+  sinon elle paie aussi l'ancienne. `MAX_TURNS` ne s'applique pas : chaque ouvrier a `WORKER_MAX_TURNS`.
 - **Journaux** : ceux de chaque ouvrier sont gardés dans
   `logs/parallel/logs/<tâche>-r<rejeu>/` avant que son worktree disparaisse (ceux
   d'une campagne d'avant au même identifiant y prennent leur date en suffixe), et
@@ -1329,7 +1364,7 @@ portent pas s'affiche `n/a` (`null` en JSON), jamais `0` : une campagne ancienne
 | `tasks worked` · `reviewed` · `ticked` | tâches (`task=`) qui ont eu une tentative ; tâches qui ont reçu un verdict (`audit.tsv`) ; le tour `unstable-tests` de la boucle n'est pas une tâche, son coût reste compté ; cases cochées (`n/a` pour une campagne passée : `TODO.md` est celui de la campagne en cours ; `n/a` aussi quand son titre « … » n'est plus celui du sceau, la campagne suivante étant écrite mais pas lancée) |
 | `attempts`, `turns`, `… per task` | une ligne `essaiN` est une tentative ; un tour est un couple (session, `T<n>`) par tâche, car `turn` repart à zéro à chaque session. Les moyennes « par tâche » divisent le total de la campagne par `tasks worked` |
 | `cost` / `tokens`, `execution` / `review` | exécution : les lignes de tentative ; examen : les notes `REVIEW`, une par appel d'examinateur (deux en double examen). `(+N unpriced)` : des appels sans prix publié manquent au total, qui n'est qu'un minimum |
-| `unpriced calls` | appels dont `cost_usd` n'est pas un nombre : Codex, tour coupé, CLI mort sans ligne de bilan |
+| `unpriced calls` | appels dont `cost_usd` n'est pas un nombre : Codex, ou tour coupé sans base pour l'estimer. Un coût estimé (`cost_estimated=1` dans `turns.tsv`) entre dans les totaux |
 | `first-pass CLEAN rate` | parmi les premiers examens d'une tâche (`examen=1/…`), la part rendue `CLEAN` |
 | `review rounds per reviewed task` | examens rendus (`clean` ou `retouches`) par tâche examinée |
 | `fixes per reviewed task` | retouches demandées, toutes rondes cumulées, par tâche examinée |
@@ -1340,7 +1375,7 @@ portent pas s'affiche `n/a` (`null` en JSON), jamais `0` : une campagne ancienne
 | `quota waits` | notes `QUOTA` et attente cumulée annoncée |
 | `declared test drops`, `commits without test` | notes `TESTS-DROP` et `SANS-TEST` |
 | `stops on request` | lignes `ARRET` (`--stop`) |
-| `execution, provider …` · `review, model …` | la ventilation. `turns.tsv` n'écrit **pas** le modèle d'exécution, seulement le fournisseur (`provider=`) ; une note `REVIEW` porte le modèle de l'examinateur (`model=`, `default` pour celui du CLI) |
+| `execution, provider …` · `review, model …` | la ventilation. `turns.tsv` n'écrit **pas** le modèle d'exécution demandé, seulement le fournisseur (`provider=`) et, avec Claude, le modèle qui a répondu (`ran_model=`) ; une note `REVIEW` porte le modèle de l'examinateur (`model=`, `default` pour celui du CLI) |
 
 Les notes de `turns.tsv` ne portent ni session ni tâche : elles héritent de
 celles de la ligne de tentative la plus proche au-dessus. En chantier parallèle,
@@ -1378,7 +1413,8 @@ prix. Un écart sur trois tâches ne prouve rien.
 | `regression-tests.sh` | cas d'exploitation exécutés par `selftest.sh` | personne |
 | `logs/review-integrity.block`, `logs/stop-unconfirmed` | marqueurs BLOQUANTS (codes 17 et 18) : à lever à la main après inspection, ou par `--confirm-stopped` | la boucle |
 | `logs/control.block` | un tour a modifié un fichier de contrôle (code 2) : l'empreinte d'avant ; levé seul une fois le fichier rendu, à supprimer pour accepter le changement | la boucle |
-| `logs/audit-owed` | l'examen encore dû d'un tour commité ; rejoué par la boucle, rien à faire à la main | la boucle |
+| `logs/audit-owed` | l'examen encore dû d'un tour commité, ou des retouches demandées et pas encore faites (`fixes=`) ; repris par la boucle, rien à faire à la main | la boucle |
+| `logs/audit-en-cours.md` | le rapport des retouches demandées, consigne du tour de correction ; repris à la relance avec `audit-owed` | la boucle |
 | `logs/audit-open` | le point de départ du tour en cours ; ne survit qu'à une boucle tuée net, et la relance en tire `audit-owed` | la boucle |
 | `logs/unstable-tests` | les tests instables vus par l'examen ou déclarés par l'agent, à corriger avant COMPLETE ; à supprimer pour passer outre | la boucle |
 | `logs/tests.count`, `logs/tests.names`, `logs/collect.err` | le dernier compte vérifié, les noms qui vont avec, et ce qu'a dit la dernière découverte des tests | la boucle |
@@ -1416,7 +1452,7 @@ publié).
 | `kind` | Quand | Champs |
 |---|---|---|
 | `session_start` | préflight passé | `engine`, `project`, `branch`, `provider`, `model`, `audit`, `collab_mode`, `reviewer`, `review_model`, `max_turns`, `max_cost`, `max_tokens`, `max_wall_minutes` |
-| `attempt` | chaque passage de l'agent | `model` (celui passé au CLI : tag `[model:…]` de la tâche, sinon `MODEL`, sinon `default`), `attempt`, `rc`, `duration_s`, et les paires de `HARNESS_RESULT` : `subtype`, `is_error`, `num_turns`, `duration_ms`, `cost_usd`, `cli_session` (la session du CLI), `provider`, `input_tokens`, `cached_tokens`, `output_tokens`, `total_tokens` |
+| `attempt` | chaque passage de l'agent | `model` (celui passé au CLI : tag `[model:…]` de la tâche, sinon `MODEL`, sinon `default`), `attempt`, `rc`, `duration_s`, et les paires de `HARNESS_RESULT` : `subtype`, `is_error`, `num_turns`, `duration_ms`, `cost_usd`, `cli_session` (la session du CLI), `provider`, `input_tokens`, `cached_tokens`, `output_tokens`, `total_tokens`, `cost_estimated` (`1` si `cost_usd` est une estimation), `ran_model` (le modèle qui a répondu ; absent avec Codex, qui ne le publie pas) |
 | `verify` | chaque vérification de la suite | `duration_s`, `verdict` (`green`, `red`, `flake`), `runs`, `context` |
 | `flake` | rouge puis vert au rejeu | `red_run`, `green_run`, `context` |
 | `review_call` | chaque appel d'un examinateur | `reviewer`, `model` (`default` = celui du CLI), `rc`, et les paires de `HARNESS_RESULT` comme `attempt` |
