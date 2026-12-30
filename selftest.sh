@@ -2287,6 +2287,19 @@ if [ "$FILTER" = "" ] || case "archive" in *"$FILTER"*) true ;; *) false ;; esac
     ko "archive-done-idempotent"
   fi
   rm -f "$d/harness/TODO.avant"
+  # Une tâche archivée reste FAITE : sa commande de TEST_CMD_FROM continue de se jouer. Un
+  # identifiant repris par une case encore ouverte (A2) n'est pas fait pour autant.
+  printf '\n## Lot C — suite\n\n- [ ] **[A2]** reprise\n' >> "$d/harness/TODO.md"
+  printf "TEST_CMD_FROM=('A1=bash stage-a.sh' 'A2=bash stage-b.sh')\nPAID_API_TASKS=A1\n" >> "$d/harness/project.sh"
+  printf 'exit 0\n' | tee "$d/stage-a.sh" > "$d/stage-b.sh"
+  ( cd "$d" && git add -A && git commit -q -m "banc : lot archivé" ) >/dev/null 2>&1
+  ( cd "$d" && env AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh --check > "$d.out4" 2>&1 )
+  arch_ko=""
+  grep -q 'test command now: bash run-tests.sh && bash stage-a.sh$' "$d.out4" \
+    || arch_ko="$arch_ko commande=[$(sed -n 's/.*test command now: //p' "$d.out4")]"
+  grep -q 'task A1 not found' "$d.out4" && arch_ko="$arch_ko dite-introuvable"
+  [ -z "$arch_ko" ] && ok "archive-done-garde-la-commande (TEST_CMD_FROM : tâche archivée = tâche faite)" \
+                    || { ko "archive-done-garde-la-commande :$arch_ko"; tail -4 "$d.out4" | sed 's/^/      /'; }
   # Verrou présent = boucle en cours : refus obligatoire.
   mkdir -p "$d/harness/.lock"
   ( cd "$d" && bash ./harness/loop.sh --archive-done >"$d.out3" 2>&1 )

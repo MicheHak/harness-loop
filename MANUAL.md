@@ -525,7 +525,8 @@ PowerShell.
   `TODO.md` vers `TODO-archive.md` — chaque tour repaie la lecture du TODO, et
   les cases cochées d'une campagne enchaînée sont de l'histoire. Entre deux
   sessions seulement (le verrou l'interdit pendant), et jamais au prix d'une
-  case perdue (total vérifié avant écriture).
+  case perdue (total vérifié avant écriture). Une tâche archivée reste faite : sa
+  commande de `TEST_CMD_FROM` continue de se jouer.
 - **Le poids du chemin de lecture est surveillé** : consigne + campagne
   (`SPEC`, `PROGRESS`, `DECISIONS`, `TODO`) + `CLAUDE.md` sont pesés à chaque
   tour ; au-delà de `CONTEXT_BUDGET` (60 Ko par défaut, 0 = coupé), la boucle

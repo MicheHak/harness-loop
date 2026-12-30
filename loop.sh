@@ -1514,12 +1514,19 @@ todo_done()   { grep -cE '^[[:space:]]*-[[:space:]]*\[[xX]\]' "$H/TODO.md" || tr
 # la description ne comptent pas). Pas d'intervalle {1,3} dans le regex awk :
 # awk BSD < 2019 et mawk < 2020 le prennent à la lettre, et le contrôle devenait
 # muet sans le dire (vérifié : gawk --traditional rend vide). `?` est partout.
-todo_ids() {   # $1 = cases retenues (défaut « xX » et l'espace : toutes)
+todo_ids() {   # $1 = cases retenues (défaut « xX » et l'espace : toutes), $2 = fichier (défaut : TODO.md)
   awk -v box="${1:- xX}" '$0 ~ ("^[[:space:]]*-[[:space:]]*[[][" box "][]]") {
     if (match($0, /\[[A-Za-z][A-Za-z]?[A-Za-z]?[0-9]+[A-Za-z0-9.-]*\]/))
       print substr($0, RSTART+1, RLENGTH-2)
-  }' "$H/TODO.md" | LC_ALL=C sort -u
+  }' "${2:-$H/TODO.md}" | LC_ALL=C sort -u
 }
+# Cochée, dans TODO.md ou dans l'archive où --archive-done range les lots finis. TODO.md
+# prime : une campagne enchaînée peut reprendre l'identifiant d'une tâche archivée.
+task_done() {   # $1 = identifiant
+  todo_ids xX | grep >/dev/null -xF -e "$1" && return 0
+  ! todo_ids | grep >/dev/null -xF -e "$1" && task_archived "$1"
+}
+task_archived() { [ -f "$H/TODO-archive.md" ] && todo_ids xX "$H/TODO-archive.md" | grep >/dev/null -xF -e "$1"; }
 is_complete() { [ "$(tr -d '[:space:]' < "$H/status.txt" 2>/dev/null)" = "COMPLETE" ]; }
 # Les fichiers que CHAQUE tour paie en lecture : la consigne, la campagne, et
 # les CLAUDE.md que le CLI charge de lui-même (racine + dossier du harness).
@@ -2735,7 +2742,7 @@ test_cmd_now() {
   local entry id cmd="$TEST_CMD"
   for entry in ${TEST_CMD_FROM[@]+"${TEST_CMD_FROM[@]}"}; do
     id="${entry%%=*}"
-    if [ "$id" = "${task_id:-}" ] || grep -E '^[[:space:]]*-[[:space:]]*\[[xX]\]' "$H/TODO.md" 2>/dev/null | grep -qF "[$id]"; then
+    if [ "$id" = "${task_id:-}" ] || task_done "$id"; then
       cmd="$cmd && ${entry#*=}"
     fi
   done
@@ -2866,13 +2873,13 @@ capabilities_preflight() {
     id="${t%%=*}"
     case "$t" in *=?*) ;; *) die "TEST_CMD_FROM: \"$t\" — expected \"TASK_ID=command\"" ;; esac
     printf '%s\n' "$id" | grep -qE '^[A-Za-z]{1,3}[0-9]+[A-Za-z0-9.-]*$' || die "TEST_CMD_FROM: \"$id\" is not a task id"
-    grep -qF "[$id]" "$H/TODO.md" 2>/dev/null || say "⚠ TEST_CMD_FROM: task $id not found in $H/TODO.md — \"${t#*=}\" will never run"
+    grep -qF "[$id]" "$H/TODO.md" 2>/dev/null || task_archived "$id" || say "⚠ TEST_CMD_FROM: task $id not found in $H/TODO.md — \"${t#*=}\" will never run"
   done
   [ "${#TEST_CMD_FROM[@]}" -eq 0 ] || say "  test command now: $(test_cmd_now)"
   [ -n "$PAID_API_TASKS" ] || return 0
   case "$PAID_API_MAX_TOKENS" in ''|*[!0-9]*) die "invalid PAID_API_MAX_TOKENS: \"$PAID_API_MAX_TOKENS\" (integer, 0 = no cap)" ;; esac
   for t in $PAID_API_TASKS; do
-    grep -qF "[$t]" "$H/TODO.md" 2>/dev/null || say "⚠ PAID_API_TASKS: task $t not found in $H/TODO.md — it will never receive the key"
+    grep -qF "[$t]" "$H/TODO.md" 2>/dev/null || task_archived "$t" || say "⚠ PAID_API_TASKS: task $t not found in $H/TODO.md — it will never receive the key"
   done
   if [ "$PAID_API_MAX_TOKENS" -gt 0 ]; then
     type project_paid_api_tokens >/dev/null 2>&1 || die "PAID_API_MAX_TOKENS=$PAID_API_MAX_TOKENS but project_paid_api_tokens is not declared in $H/project.sh: the cap could not be measured"
