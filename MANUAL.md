@@ -405,6 +405,19 @@ PowerShell.
   tour de grâce pour réparer. Sa sortie est **gardée** dans
   `logs/verify-N-<session>.log`, que le code 11 nomme : un « rouge deux fois »
   sans le pourquoi obligeait à rejouer `TEST_CMD` à la main.
+- **…sauf si le tour n'a touché que les documents du pilotage** (`harness/*.md`,
+  `status.txt`) et que ce contenu est déjà vert : la suite n'est pas rejouée
+  (`ℹ suite not re-run`, tag `SUITE-REUSED`). Cocher la case mère d'une tâche découpée
+  coûtait une suite entière et un examen. Au moindre doute, elle est rejouée : un seul
+  fichier changé ailleurs, même un `.md` ou un script de `harness/` ; un fichier ignoré
+  par git écrit ou supprimé hors de `harness/` depuis ce vert (la boucle le nomme ou le
+  dit) ; un vert obtenu au rejeu (`FLAKE`) ou un test instable connu ; une commande de
+  `TEST_CMD_FROM` que la case active ; un examen dû ou des retouches en attente ; une
+  nouvelle session, car la preuve ne vit qu'en mémoire. Un agent ou un examinateur qui
+  lance lui-même un build ou des tests écrit souvent de tels fichiers ignorés : la suite est
+  alors rejouée. Fichiers gelés et fichiers de contrôle sont comparés comme à chaque tour,
+  et `COMPLETE` rejoue toujours la suite. Une suite qui lirait elle-même les `.md` de
+  `harness/` ne serait pas rejouée quand eux seuls changent.
 - **Un vert s'ATTESTE.** Le shell qui exécute `TEST_CMD` écrit lui-même son code
   de fin (trap `EXIT`) ; un code 0 vu par le parent sans cette attestation est
   refusé. Un shell tué par HUP, INT ou TERM n'atteste jamais : bash déroulerait
@@ -618,7 +631,14 @@ assertion. Rien de tout cela ne casse quoi que ce soit — donc rien ne le voyai
 jusqu'à la relecture humaine de fin de campagne, quand c'est le plus cher à
 défaire.
 
-Après chaque tour vérifié, la boucle lance donc un **second agent** :
+**Un seul tour vérifié n'est pas relu** : celui dont la suite a été réutilisée
+(`SUITE-REUSED`), qui n'a changé que `TODO.md`, `PROGRESS.md` et `status.txt`, sans toucher
+à un énoncé, et qui n'a coché que des cases mères (`T5`) dont toutes les sous-tâches
+(`T5.1`, `T5.2`…) étaient déjà cochées avant lui, sans ligne dans `logs/review-missing`
+(tag `REVIEW-SKIPPED`). Une case cochée sans code et sans sous-tâche reste relue : rien ne
+dit que le travail existe.
+
+Après tout autre tour vérifié, la boucle lance donc un **second agent** :
 
 - **à contexte minimal** — la ligne de tâche, le diff de la tâche, et le NOM des
   fichiers gelés (`PROTECTED_FILES`), qu'il doit ouvrir : c'est l'humain qui les a
@@ -1427,6 +1447,8 @@ publié).
 | `tests_gone` | des tests ont disparu par leur nom, à compte égal | `names` |
 | `unstable_test` | test instable signalé par l'examen ou par l'agent | `test` |
 | `ticked_only` | case cochée sans rien changer hors de `harness/` | — |
+| `suite_reused` | suite non rejouée : le tour n'a changé que les documents du pilotage | `log` (le journal du vert réutilisé) |
+| `review_skipped` | tour non relu : il n'a coché que des cases mères | — |
 | `no_test` | tour commité sans nouveau test | `tests`, `commit` |
 | `stop` | `--stop` avant vérification | `rc` (130), `reason`, `sha` |
 | `session_end` | toute sortie de session, préflight raté compris | `exit_code`, `phase`, `reason`, `cost_usd`, `tokens`, `unpriced_calls`, `unmeasured_calls`, `reviews`, `reviews_unavailable` |

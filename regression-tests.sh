@@ -2314,6 +2314,133 @@ if [ "$FILTER" = "" ] || case "campaign-signals" in *"$FILTER"*) true ;; *) fals
   verdict "signal-debt-settled (sauvetage couvert par un examen CLEAN : coché dans BUGS.md)" "$x" "$d"
 fi
 
+if [ "$FILTER" = "" ] || case "ticked-only" in *"$FILTER"*) true ;; *) false ;; esac; then
+  echo "── Un tour qui ne fait que cocher : le vert réutilisé, et tout ce qui l'interdit (#58) ──"
+  # Une sous-tâche, sa mère, une tâche à part. TEST_CMD compte ses passages hors du dépôt et
+  # écrit une sortie ignorée par git, comme un vrai build.
+  tick_setup() {   # $1 = nom du cas
+    local d; d="$(setup "$1")" || { echo "$d"; return 1; }
+    printf '# TODO\n\n- [ ] **[T2.1]** la partie\n- [ ] **[T2]** le tout\n- [ ] **[T3]** à part\n' > "$d/harness/TODO.md"
+    printf 'build/\n*.env\n' > "$d/.gitignore"; mkdir "$d/build"; echo SECRET=1 > "$d/local.env"
+    ( cd "$d" && git add -A && git commit -qm 'banc : tâche découpée' ) >/dev/null 2>&1
+    echo "$d"
+  }
+  tick_run() {   # $1 = dépôt, $2 = scénarios, $3… = environnement ; code en retour
+    local d="$1" scen="$2"; shift 2
+    ctl_run "$d" "$scen" AUDIT=1 MAX_TURNS=2 TEST_CMD="echo run >> '$d.runs'; date > build/out.txt; bash run-tests.sh" "$@"
+  }
+  # tick_expect <dépôt> <suites jouées> <examens> : les écarts, vide si tout y est.
+  tick_expect() {
+    local suites reviews
+    suites="$(grep -c . "$1.runs" 2>/dev/null)"; reviews="$(cat "$1/harness/logs/.fake-audit" 2>/dev/null || echo 0)"
+    [ "$suites" = "$2" ] || printf ' suites=%s/%s' "$suites" "$2"
+    [ "$reviews" = "$3" ] || printf ' examens=%s/%s' "$reviews" "$3"
+  }
+
+  d="$(tick_setup ticked-parent)"; x=""
+  tick_run "$d" "commit-test tick-only"; got=$?
+  [ "$got" -eq 6 ] || x="$x code=$got"
+  x="$x$(tick_expect "$d" 1 1)"
+  grep -q '^- \[x\] \*\*\[T2\]' "$d/harness/TODO.md" || x="$x non-cochee"
+  [ -z "$(git -C "$d" status --porcelain)" ] || x="$x arbre-sale"
+  for v in SUITE-REUSED REVIEW-SKIPPED TICKED-ONLY; do grep -q "$(printf '\tT2\t%s\ttask=T2' "$v")" "$d/harness/logs/turns.tsv" || x="$x note-$v"; done
+  { grep -q 'suite not re-run: this turn changed nothing outside harness/' "$d/harness/logs/loop.log" && grep -q 'no review for this turn' "$d/harness/logs/loop.log"; } || x="$x journal-muet"
+  ls "$d"/harness/logs/audit-o* >/dev/null 2>&1 && x="$x examen-du"
+  verdict "ticked-parent (case mère, sous-tâche déjà relue : ni suite, ni examen, commit gardé)" "$x" "$d"
+
+  # La relance n'a plus de preuve : elle rejoue.
+  rm -f "$d/harness/logs/.fake-turn"
+  tick_run "$d" "tick-only" MAX_TURNS=1; x="$(tick_expect "$d" 2 2)"
+  verdict "ticked-restart (nouvelle session : la suite est rejouée)" "$x" "$d"
+
+  # La boucle commite elle-même : la case cochée attend dans l'arbre.
+  d="$(tick_setup ticked-parent-commit)"; x=""
+  tick_run "$d" "dirty-green-ticked metadata-only" COMMIT_MODE=harness; got=$?
+  [ "$got" -eq 6 ] || x="$x code=$got"
+  x="$x$(tick_expect "$d" 1 1)"
+  [ -z "$(git -C "$d" status --porcelain)" ] || x="$x arbre-sale"
+  verdict "ticked-parent-commit (COMMIT_MODE=harness : vert réutilisé avant le commit de la boucle)" "$x" "$d"
+
+  # Ce que le tour ajoute à sa coche, et qui doit rejouer la suite et faire relire le tour, comme avant.
+  while IFS='|' read -r name tick label; do
+    d="$(tick_setup "$name")"; x=""
+    tick_run "$d" "commit-test tick-only" FAKE_TICK="$tick"; got=$?
+    [ "$got" -eq 6 ] || x="$x code=$got"
+    x="$x$(tick_expect "$d" 2 2)"
+    grep -q 'SUITE-REUSED' "$d/harness/logs/turns.tsv" && x="$x note"
+    verdict "$name ($label)" "$x" "$d"
+  done <<'EOS'
+ticked-one-file|echo more >> NOTES.md|un seul .md hors du harness : suite rejouée et tour relu
+ticked-harness-script|echo true > harness/helper.sh|un script rangé dans le harness : suite rejouée et tour relu
+ticked-ignored|echo SECRET=2 > local.env; touch -t 200001010000 local.env|fichier ignoré réécrit, date reculée : suite rejouée
+ticked-ignored-gone|rm local.env|fichier ignoré supprimé : suite rejouée
+EOS
+  grep -q 'files ignored by git did since the last green run (the list of ignored files)' "$d.out" \
+    && ok "ticked-ignored-said (la raison du rejeu est dite)" || { ko "ticked-ignored-said"; tail -6 "$d.out"; }
+
+  # Le vert d'avant ne prouve rien : instable, ou rouge.
+  d="$(tick_setup ticked-after-flake)"; x=""
+  tick_run "$d" "commit-test tick-only" TEST_CMD="echo run >> '$d.runs'; [ \$(grep -c . '$d.runs') -gt 1 ] && bash run-tests.sh"; got=$?
+  x="$(tick_expect "$d" 3 2)"
+  verdict "ticked-after-flake (vert au rejeu seulement : la suite est rejouée)" "$x" "$d"
+  d="$(tick_setup ticked-after-red)"; x=""
+  tick_run "$d" "break tick-only" VERIFY_RETRIES=0; got=$?
+  [ "$got" -eq 11 ] || x="$x code=$got"
+  x="$x$(tick_expect "$d" 2 0)"
+  verdict "ticked-after-red (suite rouge au tour d'avant : rejouée, code 11)" "$x" "$d"
+
+  # La case cochée active une commande de plus : ce n'est plus la même suite.
+  d="$(tick_setup ticked-new-stage)"; x=""
+  echo "TEST_CMD_FROM=(\"T2=echo stage >> '$d.stage'\")" >> "$d/harness/project.sh"; git -C "$d" commit -qam 'banc : étape'
+  tick_run "$d" "commit-test tick-only"; got=$?
+  x="$(tick_expect "$d" 2 2)"; [ "$(grep -c . "$d.stage" 2>/dev/null)" = 1 ] || x="$x etape-non-jouee"
+  verdict "ticked-new-stage (TEST_CMD_FROM activé par la case : suite jouée)" "$x" "$d"
+
+  # Le code n'a pas bougé, mais la case ne se justifie pas seule : la suite est réutilisée, l'examen non.
+  while IFS='|' read -r name audits tick label; do
+    d="$(tick_setup "$name")"; x=""
+    case "$name" in ticked-no-work) sed 's/T2\.1/T1/' "$d/harness/TODO.md" > "$d.todo" && mv "$d.todo" "$d/harness/TODO.md"; git -C "$d" commit -qam 'banc : sans sous-tâche' ;; esac
+    tick_run "$d" "commit-test tick-only" FAKE_AUDIT_SCENARIOS="$audits" FAKE_TICK="$tick"; got=$?
+    [ "$got" -eq 6 ] || x="$x code=$got"
+    x="$x$(tick_expect "$d" 1 2)"
+    grep -q 'REVIEW-SKIPPED' "$d/harness/logs/turns.tsv" && x="$x examen-saute"
+    verdict "$name ($label)" "$x" "$d"
+  done <<'EOS'
+ticked-no-work|audit-clean|:|tâche cochée sans aucun code : relue
+ticked-reworded|audit-clean|sed 's/à part/presque rien/' harness/TODO.md > todo.part && mv todo.part harness/TODO.md|énoncé d'une autre tâche allégé : relu
+ticked-child-unreviewed|audit-muet audit-clean|:|sous-tâche dont l'examen manque : mère relue
+EOS
+
+  # Un examen encore dû : le tour suit le chemin complet, et l'examen couvre les deux.
+  d="$(tick_setup ticked-review-owed)"; x=""
+  tick_run "$d" "commit-test tick-only" FAKE_AUDIT_SCENARIOS="audit-crash audit-clean" API_RETRY_MAX=0; got=$?
+  x="$(tick_expect "$d" 2 2)"
+  grep -q '^+FEATURE_1=1' "$d"/harness/logs/audit-2-*.diff || x="$x code-non-relu"
+  verdict "ticked-review-owed (examen dû : rejoué sur les deux tours)" "$x" "$d"
+
+  # Objectif gelé : comparé avant toute réutilisation.
+  d="$(tick_setup ticked-frozen)"; x=""
+  tick_run "$d" "commit-test tick-only" FAKE_TICK='echo moins >> harness/SPEC.md'; got=$?
+  [ "$got" -eq 2 ] || x="$x code=$got"
+  verdict "ticked-frozen (SPEC.md réécrit par le tour qui coche : code 2)" "$x" "$d"
+
+  # Le projet dans un sous-dossier du dépôt : ce qui est au-dessus compte aussi. Les traces du
+  # cas restent hors du dépôt, donc pas de tick_run.
+  for v in 1 2; do
+    d="$(tick_setup "ticked-subdir-$v")"; x=""; rm -rf "$d/.git"; mkdir "$d/app"
+    ( cd "$d" && mv ./.gitignore ./[!a]* app/ && git init -q . && git config user.email b@b.local && git config user.name b \
+        && echo a > above.txt && git add -A && git commit -qm 'banc : sous-dossier' ) >/dev/null 2>&1
+    [ "$v" = 1 ] && tick=: || tick='echo b >> ../above.txt'
+    ( cd "$d/app" && env FAKE_SCENARIOS="commit-test tick-only" FAKE_TICK="$tick" AGENT_BIN=./harness/fake-agent.sh AUDIT=1 MAX_TURNS=2 \
+        TEST_CMD="echo run >> '$d.runs'; date > build/out.txt; bash run-tests.sh" RETRY_WAIT=0 API_RETRY_WAIT=1 TURN_TIMEOUT=120 \
+        bash ./harness/loop.sh > "$d.out" 2>&1 ); got=$?
+    [ "$got" -eq 6 ] || x="$x code=$got"
+    [ "$(grep -c . "$d.runs")" = "$v" ] || x="$x suites=$(grep -c . "$d.runs")/$v"
+    [ "$(cat "$d/app/harness/logs/.fake-audit" 2>/dev/null)" = "$v" ] || x="$x examens"
+    verdict "ticked-subdir-$v (projet dans un sous-dossier : $([ "$v" = 1 ] && echo 'vert réutilisé' || echo 'fichier au-dessus touché, suite rejouée'))" "$x" "$d"
+  done
+fi
+
 if [ "$FILTER" = "" ] || case "operator-view" in *"$FILTER"*) true ;; *) false ;; esac; then
   echo "── Ce que lit l'humain : --status, limite atteinte, causes citées ──"
   d="$(setup operator-status)"; x=""
