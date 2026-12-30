@@ -613,6 +613,33 @@ launch_worker() {   # $1 = id, $2 = worktree, $3 = slug — lance loop.sh et enr
   trec_set "$1" pid "$!"
   trec_set "$1" status running
 }
+# Ce que project.sh accorde à un agent, une ligne par réglage. Lu par un bash NEUF, comme le
+# fera loop.sh : dans celui-ci, les valeurs du chef rempliraient les `${X:-…}` de l'autre fichier.
+AGENT_RIGHTS="ALLOWED_HOSTS DOCKER_MODE DOCKER_IMAGES DOCKER_ALLOW_NON_VM DISALLOWED DISALLOWED_PATTERNS"
+agent_rights() {   # $1 = dossier de travail
+  # shellcheck disable=SC2016 # développé par le bash neuf
+  ( cd "$1" && bash -c 'H="$1"; . "$H/project.sh" >/dev/null 2>&1
+      : "${DOCKER_MODE:=off}" "${DOCKER_ALLOW_NON_VM:=0}"
+      for name in $2; do printf "%s=%s\n" "$name" "$(printf "%s" "${!name:-}" | tr -s "[:space:]" " " | sed "s/^ //; s/ \$//")"; done' \
+      agent_rights "$H" "$AGENT_RIGHTS" </dev/null )
+}
+# Un ouvrier lit le project.sh de SON worktree : gardé pendant un arrêt, il a pu vieillir ; neuf,
+# il n'a que ce que git suit. Jamais d'agent dont les droits ne sont pas ceux que le chef lit.
+rights_match() {   # $1 = id — sinon 1, et le chantier s'arrête (FATAL_*)
+  local wt here there name changed=""
+  wt="$(trec_get "$1" wt)"; here="$(agent_rights .)"; there="$(agent_rights "$wt")"
+  for name in $AGENT_RIGHTS; do
+    [ "$(printf '%s\n' "$here" | sed -n "s/^$name=//p")" = "$(printf '%s\n' "$there" | sed -n "s/^$name=//p")" ] || changed="$changed $name"
+  done
+  [ -n "$changed" ] || return 0
+  FATAL_TASK="$1"; FATAL_CODE=1
+  if [ "$(trec_get "$1" status)" = interrupted ]; then
+    FATAL_REASON="[$1] not relaunched: the $H/project.sh of its kept worktree gives the agent other rights than the current one (${changed# }) — apply the current file there: git -C \"$wt\" checkout \"$BRANCH0\" -- \"$H/project.sh\" && git -C \"$wt\" commit -m \"$COMMIT_PREFIX: current project.sh\" -- \"$H/project.sh\" — or put the previous values back here and commit; then relaunch"
+  else
+    FATAL_REASON="[$1] not started: in a new worktree, $H/project.sh gives the agent other rights than here (${changed# }) — it is not tracked by git, or it reads a file that is not: write these settings in a committed $H/project.sh, then relaunch"
+  fi
+  return 1
+}
 spawn_task() {   # $1 = id — chantier neuf, ou RELANCE d'un worktree interrompu
   local id="$1" slug wt br line replays note wl wlpid camp
   camp="$(campaign_name)"; camp="${camp:-$PROJECT_NAME}"
@@ -664,6 +691,7 @@ spawn_task() {   # $1 = id — chantier neuf, ou RELANCE d'un worktree interromp
   trec_set "$id" slot ""
   git worktree add -q -b "$br" "$wt" HEAD >/dev/null 2>&1 || die "git worktree add failed for [$id] ($wt)" 1
   trec_set "$id" base "$(head_sha)"
+  rights_match "$id" || return 1
 
   note=""
   mkdir -p "$wt/$H/logs"; printf '*\n' > "$wt/$H/logs/.gitignore"
@@ -1071,7 +1099,7 @@ while :; do
     [ -n "$FATAL_TASK" ] && break
   done
   if [ -n "$FATAL_TASK" ]; then
-    say "✘ parallel run stopping on the permanent failure of [$FATAL_TASK] — the other workers finish their turn"
+    [ "${FATAL_CODE:-}" = 1 ] || say "✘ parallel run stopping on the permanent failure of [$FATAL_TASK] — the other workers finish their turn"
     for id in $(running_ids); do
       wt="$(trec_get "$id" wt)"; pid="$(trec_get "$id" pid)"
       [ -d "$wt/$H/.lock" ] && touch "$wt/$H/.lock/stop" 2>/dev/null
@@ -1083,12 +1111,17 @@ while :; do
     done
     [ "${FATAL_CODE:-}" = 22 ] && die "the reviewer is unavailable ([$FATAL_TASK] stopped on code 22) — fix it, then relaunch: the worktree resumes as is" 22
     [ "${FATAL_CODE:-}" = 19 ] && die "task $FATAL_TASK BLOCKED ($H/PROGRESS.md, section \"$BLOCKERS_SECTION\"): $BLOCKER → nothing of it was integrated (its code, if any: $PDIR/blocked-$FATAL_TASK.diff); resolve it, remove the entry, commit, then relaunch" 19
+    [ "${FATAL_CODE:-}" = 1 ] && die "$FATAL_REASON" 1
     die "task [$FATAL_TASK] failed after retries — see $PDIR/parallel.log" 20
   fi
 
   # 2. Dispatcher ce qui est éligible, dans la limite de N — sauf si un arrêt
   #    vient d'être demandé : rien ne part après la demande.
+  #    Les worktrees gardés d'abord : un seul refusé, et aucun agent ne part.
   dispatched=0; budget_hit=0
+  for id in $(eligible_ids); do
+    [ "$(trec_get "$id" status)" != interrupted ] || rights_match "$id" || continue 2
+  done
   for id in $(eligible_ids); do
     stop_wanted && break
     [ "$(running_count)" -lt "$N" ] || break
@@ -1096,6 +1129,7 @@ while :; do
     case "$st" in preparing|launching|running|integrated|failed) continue ;; esac
     campaign_budget || { budget_hit=1; break; }
     spawn_task "$id" && dispatched=1
+    [ -z "$FATAL_TASK" ] || continue 2
   done
   stop_wanted && continue
 

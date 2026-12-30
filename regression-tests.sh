@@ -1630,6 +1630,68 @@ EOS
   [ -z "$x" ] && ok "par-egress (deux ouvriers : deux proxys, deux ports, deux journaux ; aucun ne survit, ni à l'arrêt ni à la fin)" \
               || { ko "par-egress :$x"; tail -8 "$d.par.out"; cat "$d"/harness/logs/parallel/logs/T?-r0/egress.log 2>/dev/null; }
 
+  # ── Des droits changés pendant l'arrêt : un worktree gardé porte l'ANCIEN project.sh ──
+  # L'ouvrier relancé tournait sans le proxy que l'humain venait d'imposer, en code 0. Un
+  # changement sans rapport (MAX_COST), ou une valeur venue de l'environnement, ne bloque rien.
+  d="$(setup par-rights)"; x=""
+  cat > "$d/harness/agent.sh" <<'EOS'
+#!/usr/bin/env bash
+if [ "${1:-}" = -p ]; then
+  base="../$(basename "$PWD" | sed 's/-par-.*//')"; i=0
+  echo "${HTTP_PROXY:-none}" | sed 's/:[0-9]*$//' >> "$base.agent"
+  if [ ! -e "$base.final" ]; then
+    touch "$base/harness/logs/parallel/stop"
+    until [ -e harness/.lock/stop ] || [ "$i" -ge 240 ]; do sleep 1; i=$((i+1)); done
+  fi
+fi
+exec ./harness/fake-agent.sh "$@"
+EOS
+  chmod +x "$d/harness/agent.sh"
+  printf 'ALLOWED_HOSTS="${ALLOWED_HOSTS:-}"\nDOCKER_IMAGES="alpine"\n' >> "$d/harness/project.sh"
+  ( cd "$d" && git add -A && git commit -qm 'banc : agent qui note son proxy' ) >/dev/null 2>&1
+  par_todo "$d" '- [ ] **[T1]** [P] première'
+  cp "$d/harness/project.sh" "$d.project"
+  rights_run() {   # $1 = lignes ajoutées au project.sh d'origine, $2 = environnement
+    { cat "$d.project"; printf '%b\n' "$1"; } > "$d/harness/project.sh"
+    ( cd "$d" && git commit -qam 'banc : réglages' ) >/dev/null 2>&1
+    ENV="AGENT_BIN=./harness/agent.sh ${2:-}" run_par "$d" 1 'nothing nothing commit-task complete'
+  }
+  rights_run ''; got=$?
+  [ "$got" -eq 130 ] || x="$x arret=$got"
+  for v in 'ALLOWED_HOSTS:ALLOWED_HOSTS="a.invalid"' 'DOCKER_MODE:DOCKER_MODE=harness\nPARALLEL_ISOLATED=1' 'DOCKER_IMAGES:DOCKER_IMAGES='; do
+    rights_run "${v#*:}"; got=$?
+    { [ "$got" -eq 1 ] && grep '\[T1\] not relaunched' "$d.par.out" | grep -q "(${v%%:*})"; } || x="$x ${v%%:*}=$got"
+    [ "$(grep -c . "$d.agent")" -eq 1 ] || { x="$x agent-lance-${v%%:*}"; break; }
+  done
+  if [ -z "$x" ]; then
+    rights_run 'MAX_COST=50' 'ALLOWED_HOSTS=env.invalid'; got=$?
+    { [ "$got" -eq 130 ] && [ "$(tr '\n' ';' < "$d.agent")" = 'none;http://127.0.0.1;' ]; } || x="$x sans-rapport=$got"
+    rights_run 'ALLOWED_HOSTS="a.invalid"'; got=$?
+    [ "$got" -eq 1 ] || x="$x second-refus=$got"
+    # Le geste que dit le message, joué tel quel.
+    fix="$(sed -n 's/^❌ .*apply the current file there: \(git .*\) — or .*/\1/p' "$d.par.out")"
+    ( cd "$d" && [ -n "$fix" ] && eval "$fix" ) >/dev/null 2>&1 || x="$x geste=[$fix]"
+    touch "$d.final"
+    ENV="AGENT_BIN=./harness/agent.sh" run_par "$d" 1 'nothing nothing commit-task complete'; got=$?
+    [ "$got" -eq 0 ] || x="$x reprise=$got"
+    [ "$(sort "$d.agent" | uniq -c | awk '$2 == "none" { print $1 }')" = 1 ] || x="$x agent-sans-proxy"
+  fi
+  [ -z "$x" ] && ok "par-rights (droits changés à l'arrêt : relance refusée sans agent, geste indiqué ; MAX_COST ou environnement : elle passe)" \
+              || { ko "par-rights :$x"; cat "$d.agent"; tail -8 "$d.par.out"; }
+
+  # Un worktree NEUF ne porte que ce que git suit : un réglage lu ailleurs n'y est pas.
+  d2="$d"; d="$(setup par-rights-untracked)"; x=""
+  cp "$d2/harness/agent.sh" "$d/harness/"; touch "$d.final"
+  printf '[ ! -f harness/local.sh ] || . harness/local.sh\n' >> "$d/harness/project.sh"
+  ( cd "$d" && git add -A && git commit -qm 'banc : réglages locaux' ) >/dev/null 2>&1
+  echo 'harness/local.sh' >> "$d/.git/info/exclude"; echo 'ALLOWED_HOSTS="a.invalid"' > "$d/harness/local.sh"
+  par_todo "$d" '- [ ] **[T1]** [P] première'
+  ENV="AGENT_BIN=./harness/agent.sh" run_par "$d" 1 'commit-task complete'; got=$?
+  { [ "$got" -eq 1 ] && grep '\[T1\] not started' "$d.par.out" | grep -q '(ALLOWED_HOSTS)'; } || x="$x code=$got"
+  [ ! -e "$d.agent" ] || x="$x agent=$(tr '\n' ';' < "$d.agent")"
+  [ -z "$x" ] && ok "par-rights-untracked (réglage lu dans un fichier hors git : refusé, aucun agent)" \
+              || { ko "par-rights-untracked :$x"; tail -6 "$d.par.out"; }
+
   # ── VERIFY_RETRIES au chef, aligné sur verify_suite (#34) ──
   # Suite rouge chez le CHEF seulement (l'ouvrier n'a pas de logs/parallel), runs
   # comptés HORS du dépôt : `1+1` → averti, aucun rejeu (1 run) ; `08` → 8 rejeux (9 runs).

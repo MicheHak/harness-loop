@@ -987,8 +987,25 @@ coordinateur) et `TEST_CMD_FROM` (la suite intégrée l'ignorerait). Il accepte 
   worktree de l'ouvrier. À elle de faire son ménage, ou à `project_preverify`, joué
   avant chaque passage au poste de celui qui vérifie. L'exigence d'une VM est contrôlée
   par chaque ouvrier, pas par `parallel.sh --check` : lancer d'abord `loop.sh --check`,
-  sinon le refus n'apparaît que dans `logs/parallel/worker-<tâche>.out`, et le chantier
+  sinon le refus n'apparaît que dans `logs/parallel/worker-t1.out` (pour T1), et le chantier
   s'arrête en code 20.
+
+Un ouvrier lit le `project.sh` de son worktree, pas celui du chef. Avant de le lancer,
+le chef compare ce que les deux fichiers accordent à l'agent : `ALLOWED_HOSTS`,
+`DOCKER_MODE`, `DOCKER_IMAGES`, `DOCKER_ALLOW_NON_VM`, `DISALLOWED` et
+`DISALLOWED_PATTERNS`. S'ils diffèrent, il s'arrête en code 1 sans lancer d'agent pour
+cette tâche, et nomme la tâche et les réglages :
+
+- **Worktree gardé** (après `--stop`, par exemple), créé avant que `project.sh` change :
+  le message donne la commande `git` qui y porte le fichier actuel. L'autre issue est de
+  remettre ici les valeurs d'avant. Le travail de l'ouvrier est gardé dans les deux cas.
+- **Worktree neuf** : `project.sh`, ou un fichier qu'il lit, n'est pas suivi par git, donc
+  absent du worktree. Écrire ces réglages dans un `project.sh` commité.
+
+Tout autre réglage changé pendant l'arrêt (`TEST_CMD`, `MODEL`…) ne bloque rien, mais un
+worktree gardé continue avec ce qu'écrit l'ancien fichier. C'est vrai aussi de
+`CODEX_EXTRA_ARGS`, qui peut ouvrir le réseau de Codex : après l'avoir changé, porter le
+fichier actuel dans chaque worktree gardé avec la même commande.
 
 ## Le chantier parallèle — plusieurs tâches de front (`parallel.sh`)
 
