@@ -472,9 +472,10 @@ PowerShell.
   nouvelle session, car la preuve ne vit qu'en mémoire. Un agent ou un examinateur qui
   lance lui-même un build ou des tests écrit souvent de tels fichiers ignorés : la suite est
   alors rejouée. Fichiers gelés et fichiers de contrôle sont comparés comme à chaque tour,
-  et `COMPLETE` rejoue toujours la suite. Trois changements ne font pas
+  et `COMPLETE` rejoue toujours la suite. Quatre changements ne font pas
   rejouer : les `.md` de `harness/`, sous-dossiers compris, même si la suite les lit ; un
-  fichier ignoré à l'intérieur d'un sous-module git ; ce qui vit hors du dépôt (base de
+  fichier ignoré à l'intérieur d'un sous-module git ; un fichier ignoré que `COLLECT_CMD`
+  écrit en comptant les tests, juste après la suite ; ce qui vit hors du dépôt (base de
   données, service), vu à la prochaine suite jouée, au plus tard à `COMPLETE`.
 - **Un vert s'ATTESTE.** Le shell qui exécute `TEST_CMD` écrit lui-même son code
   de fin (trap `EXIT`) ; un code 0 vu par le parent sans cette attestation est
