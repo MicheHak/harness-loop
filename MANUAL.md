@@ -526,15 +526,15 @@ PowerShell.
   sessions seulement (le verrou l'interdit pendant), et jamais au prix d'une
   case perdue (total vérifié avant écriture).
 - **Le poids du chemin de lecture est surveillé** : consigne + campagne
-  (`SPEC`, `PROGRESS`, `DECISIONS`, `TODO`) + `CLAUDE.md` sont pesés à chaque
+  (`SPEC`, `PROGRESS`, `TODO` à partir de la première case non cochée, comme la
+  consigne le fait lire) + `CLAUDE.md` et `AGENTS.md` sont pesés à chaque
   tour ; au-delà de `CONTEXT_BUDGET` (60 Ko par défaut, 0 = coupé), la boucle
   nomme les fichiers à résumer. Signal, jamais blocage — des journaux qui
   enflent renchérissent et dégradent chaque tour suivant, et les règles
   « journaux maigres » de la consigne ne se vérifient pas toutes seules.
-  `DECISIONS.md` en fait partie depuis la v1.5.0 : la consigne ne l'impose pas
-  explicitement, mais un fichier dont la raison d'être est « qu'un tour suivant
-  ne défasse pas un choix délibéré » n'a d'effet que relu — mesuré à 45 Ko sur
-  une campagne de 39 tours, plus lourd que `TODO.md`, et jusque-là invisible.
+  `DECISIONS.md` n'est pas compté : la consigne n'impose pas de le lire. Si la
+  tienne le fait lire en entier à chaque tour, ajoute-le :
+  `CONTEXT_FILES=("$H/DECISIONS.md")` dans `project.sh`.
 - **3 tours sans commit ⇒ arrêt** (code 5). `COMPLETE` est re-vérifié par la
   boucle — suite rejouée **et** toutes les cases de `TODO.md` cochées : une
   revendication fausse est rejetée. Le « tout coché » reposait sur la parole de
@@ -543,6 +543,13 @@ PowerShell.
 - **La publication est refusée mécaniquement** : `DISALLOWED_PATTERNS`
   (motifs à espaces séparés par `|`, ex. `Bash(git push:*)`) complète
   `DISALLOWED` — la consigne interdit de publier, la denylist le REFUSE.
+- **Un alias de modèle qui change de version se voit** : `opus` ou `sonnet` peut
+  désigner une autre version du jour au lendemain. Quand le modèle qui a répondu
+  n'est plus celui du dernier appel de même rôle (rédacteur, examinateur) sous le
+  même nom demandé, la boucle l'écrit (`⚠ "opus" now runs …`), sans s'arrêter.
+  Claude seulement : Codex ne publie pas ce nom. Un ouvrier de `parallel.sh`, dont
+  les journaux partent vides, ne compare qu'à ses propres appels. Pour figer la
+  version, donner le nom complet du modèle.
 - **Chaque tour connaît sa tâche** : l'identifiant part dans `turns.tsv`
   (`task=B08` — coût par tâche, mapping exact du tableau de bord), et un tag
   `[model:…]` sur la ligne de tâche choisit le modèle de CE tour — les tâches
@@ -1218,7 +1225,7 @@ portent pas s'affiche `n/a` (`null` en JSON), jamais `0` : une campagne ancienne
 | `quota waits` | notes `QUOTA` et attente cumulée annoncée |
 | `declared test drops`, `commits without test` | notes `TESTS-DROP` et `SANS-TEST` |
 | `stops on request` | lignes `ARRET` (`--stop`) |
-| `execution, provider …` · `review, model …` | la ventilation. `turns.tsv` n'écrit **pas** le modèle d'exécution, seulement le fournisseur (`provider=`) ; une note `REVIEW` porte le modèle de l'examinateur (`model=`, `default` pour celui du CLI) |
+| `execution, provider …` · `review, model …` | la ventilation. `turns.tsv` n'écrit **pas** le modèle d'exécution demandé, seulement le fournisseur (`provider=`) et, avec Claude, le modèle qui a répondu (`ran_model=`) ; une note `REVIEW` porte le modèle de l'examinateur (`model=`, `default` pour celui du CLI) |
 
 Les notes de `turns.tsv` ne portent ni session ni tâche : elles héritent de
 celles de la ligne de tentative la plus proche au-dessus. En chantier parallèle,
@@ -1294,7 +1301,7 @@ publié).
 | `kind` | Quand | Champs |
 |---|---|---|
 | `session_start` | préflight passé | `engine`, `project`, `branch`, `provider`, `model`, `audit`, `collab_mode`, `reviewer`, `review_model`, `max_turns`, `max_cost`, `max_tokens`, `max_wall_minutes` |
-| `attempt` | chaque passage de l'agent | `model` (celui passé au CLI : tag `[model:…]` de la tâche, sinon `MODEL`, sinon `default`), `attempt`, `rc`, `duration_s`, et les paires de `HARNESS_RESULT` : `subtype`, `is_error`, `num_turns`, `duration_ms`, `cost_usd`, `cli_session` (la session du CLI), `provider`, `input_tokens`, `cached_tokens`, `output_tokens`, `total_tokens` |
+| `attempt` | chaque passage de l'agent | `model` (celui passé au CLI : tag `[model:…]` de la tâche, sinon `MODEL`, sinon `default`), `attempt`, `rc`, `duration_s`, et les paires de `HARNESS_RESULT` : `subtype`, `is_error`, `num_turns`, `duration_ms`, `cost_usd`, `cli_session` (la session du CLI), `provider`, `input_tokens`, `cached_tokens`, `output_tokens`, `total_tokens`, `ran_model` (le modèle qui a répondu ; absent avec Codex, qui ne le publie pas) |
 | `verify` | chaque vérification de la suite | `duration_s`, `verdict` (`green`, `red`, `flake`), `runs`, `context` |
 | `flake` | rouge puis vert au rejeu | `red_run`, `green_run`, `context` |
 | `review_call` | chaque appel d'un examinateur | `reviewer`, `model` (`default` = celui du CLI), `rc`, et les paires de `HARNESS_RESULT` comme `attempt` |

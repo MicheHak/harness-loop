@@ -1854,3 +1854,68 @@ if [ "$FILTER" = "" ] || case "operator-view" in *"$FILTER"*) true ;; *) false ;
   { [ "$got" -ne 0 ] && grep -q 'slow start of the CLI, not a refused login' "$d.out"; } || x="$x connexion-lente=$got"
   verdict "operator-causes (découverte cassée et CLI lent : la cause est dans le message)" "$x" "$d"
 fi
+
+if [ "$FILTER" = "" ] || case "context-weight" in *"$FILTER"*) true ;; *) false ;; esac; then
+  echo "── Capteur de contexte : ce que la consigne fait lire, rien d'autre ──"
+  # Ni les cases cochées ni DECISIONS.md ne sont à lire (étape 1 de la consigne).
+  d="$(setup context-unread)"; x=""
+  big="$(printf '%90000s' '' | tr ' ' x)"
+  printf '# TODO\n\n- [x] **[T0]** faite\n      %s\n- [ ] **[T1]** première\n- [ ] **[T2]** deuxième\n' "$big" > "$d/harness/TODO.md"
+  printf '%s\n' "$big" >> "$d/harness/DECISIONS.md"
+  git -C "$d" commit -qam "banc : historique lourd" >/dev/null 2>&1
+  ctl_run "$d" "commit-test" CONTEXT_POLICY=fail; got=$?
+  [ "$got" -eq 6 ] || x="$x code=$got"
+  grep -qE 'mandatory reading path|prepared context' "$d.out" && x="$x fausse-alerte"
+  verdict "context-unread (cases cochées et DECISIONS.md lourds : ni alerte ni arrêt)" "$x" "$d"
+
+  for heavy in progress pending listed; do
+    d="$(setup "context-$heavy")"; x=""
+    case "$heavy" in
+      progress) printf '%s\n' "$big" >> "$d/harness/PROGRESS.md" ;;
+      pending) printf '      %s\n' "$big" >> "$d/harness/TODO.md" ;;
+      listed) printf '%s\n' "$big" >> "$d/harness/DECISIONS.md"
+              printf 'CONTEXT_FILES=(harness/DECISIONS.md)\n' >> "$d/harness/project.sh" ;;
+    esac
+    git -C "$d" commit -qam "banc : lecture lourde" >/dev/null 2>&1
+    ctl_run "$d" "commit-test" CONTEXT_POLICY=fail; got=$?
+    { [ "$got" -eq 16 ] && grep -q 'mandatory reading path: 8[0-9] KB' "$d.out" && [ ! -f "$d/harness/logs/.fake-turn" ]; } || x="$x code=$got"
+    verdict "context-$heavy (lecture vraiment trop lourde : arrêt 16 avant l'agent)" "$x" "$d"
+  done
+fi
+
+if [ "$FILTER" = "" ] || case "model-drift" in *"$FILTER"*) true ;; *) false ;; esac; then
+  echo "── Un alias de modèle qui change de version en cours de campagne ──"
+  # Les appels d'une session précédente ; le modèle du tour vient du tag de la tâche, pas de MODEL.
+  drift_seed() {
+    mkdir -p "$1/logs"; printf '*\n' > "$1/logs/.gitignore"
+    printf '{"v":1,"kind":"%s","model":"%s","ran_model":"%s"}\n' attempt sonnet sonnet-9 attempt opus opus-1 \
+      review_call sonnet sonnet-1 > "$1/logs/events.jsonl"
+  }
+  d="$(setup model-drift)"; x=""; drift_seed "$d/harness"
+  printf '# TODO\n\n- [ ] **[T1]** [model:opus] a\n- [ ] **[T2]** b\n' > "$d/harness/TODO.md"
+  git -C "$d" commit -qam "banc : une tâche à son propre modèle" >/dev/null 2>&1
+  ctl_run "$d" "commit-test" AUDIT=1 MODEL=haiku CLAUDE_REVIEW_MODEL=sonnet FAKE_MODEL=opus-2 FAKE_AUDIT_MODEL=sonnet-2
+  [ "$(grep ' now runs ' "$d.out")" = '⚠ "opus" now runs opus-2, opus-1 until now (attempt): the model changed, the setting did not
+⚠ "sonnet" now runs sonnet-2, sonnet-1 until now (review_call): the model changed, the setting did not' ] || x="$x glissement-tu"
+  [ "$(grep -c '"ran_model"' "$d/harness/logs/events.jsonl")" -eq 5 ] || x="$x appels"
+  verdict "model-drift (alias qui change de version : une ligne par rôle)" "$x" "$d"
+
+  x="$(
+    H="$ROOT/drift-unit"; SESSION=x; drift_seed "$H"; say() { printf '%s\n' "$*"; }
+    eval "$(sed -n -e '/^event()/,/^}/p' -e '/^model_drift_check()/,/^}/p' "$HERE/loop.sh")"
+    drift_call() { model_drift_check attempt "$1" "rc=0 ran_model=$2"; event attempt model="$1" result="rc=0 ran_model=$2"; }
+    # L'appel d'avant était sous un autre nom, et l'examinateur reçoit autre chose sous celui-ci.
+    [ -z "$(drift_call sonnet sonnet-9)" ] || printf ' modele-de-tache'
+    [ -z "$(drift_call haiku haiku-1)" ] || printf ' premier-appel'
+    case "$(drift_call opus opus-2)" in *'"opus" now runs opus-2'*) ;; *) printf ' glissement-tu' ;; esac
+    [ -z "$(drift_call opus opus-2)" ] || printf ' repete'
+  )"
+  [ -z "$x" ] && ok "model-drift-unit (rien pour un modèle choisi, ni une seconde fois)" || ko "model-drift-unit :$x"
+
+  if python3 -c 'import json' >/dev/null 2>&1; then test_python=python3; else test_python=python; fi
+  printf '%s\n' '{"type":"assistant","message":{"model":"<synthetic>","content":[]}}' \
+    '{"type":"assistant","parent_tool_use_id":"t1","message":{"model":"small-1","content":[]}}' \
+    '{"type":"assistant","parent_tool_use_id":null,"message":{"model":"big-1","content":[]}}' > "$ROOT/ran-model.jsonl"
+  line="$("$test_python" "$HERE/digest.py" "$ROOT/ran-model.jsonl" | grep '^HARNESS_RESULT')"
+  case "$line" in *" ran_model=big-1") ok "model-drift-digest (ni sous-agent ni message du CLI)" ;; *) ko "model-drift-digest : $line" ;; esac
+fi

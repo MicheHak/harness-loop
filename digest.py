@@ -290,6 +290,7 @@ def main():
     result = {}
     provider = ""
     session = ""
+    ran_model = ""
     lines = 0
 
     # Un même événement `system` se répète parfois des centaines de fois de
@@ -340,6 +341,10 @@ def main():
 
             flush_system()
             if kind == "assistant":
+                # Ni un sous-agent, ni « <synthetic> » (un message du CLI lui-même).
+                name = str(event.get("message", {}).get("model") or "")
+                if not ran_model and not event.get("parent_tool_use_id") and not name.startswith("<"):
+                    ran_model = "".join(name.split())
                 for block in event.get("message", {}).get("content", []) or []:
                     if block.get("type") == "text":
                         text = block.get("text", "").strip()
@@ -459,7 +464,7 @@ def main():
     total_tokens = usage.get("total_tokens", "?")
     if total_tokens == "?" and isinstance(input_tokens, int) and isinstance(output_tokens, int):
         total_tokens = input_tokens + output_tokens
-    print("HARNESS_RESULT subtype={} is_error={} num_turns={} duration_ms={} cost_usd={} session={} provider={} input_tokens={} cached_tokens={} output_tokens={} total_tokens={}".format(
+    print("HARNESS_RESULT subtype={} is_error={} num_turns={} duration_ms={} cost_usd={} session={} provider={} input_tokens={} cached_tokens={} output_tokens={} total_tokens={}{}".format(
         result.get("subtype", "aucun"),
         result.get("is_error", "?"),
         result.get("num_turns", "?"),
@@ -471,6 +476,7 @@ def main():
         cached_tokens,
         output_tokens,
         total_tokens,
+        " ran_model=" + ran_model if ran_model else "",
     ))
     return 0
 

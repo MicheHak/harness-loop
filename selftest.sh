@@ -2557,7 +2557,7 @@ EOF
   if cap_want capacites-proxy-unitaire; then
     mkdir -p "$ROOT/proxy-unitaire"
     if out="$("$cap_py" - "$HERE/egress-proxy.py" "$ROOT/proxy-unitaire" 2>&1 <<'PY'
-import os, socket, subprocess, sys, threading, time
+import os, socket, struct, subprocess, sys, threading, time
 proxy, work = sys.argv[1], sys.argv[2]
 os.makedirs(work + "/lock", exist_ok=True)
 up = socket.socket(); up.bind(("127.0.0.1", 0)); up.listen(1)
@@ -2566,7 +2566,7 @@ def serve():
     c.sendall(b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok"); c.close()
 threading.Thread(target=serve, daemon=True).start()
 p = subprocess.Popen([sys.executable, proxy, "--port-file", work + "/port", "--log", work + "/log",
-                      "--watch", work + "/lock", "127.0.0.1"])
+                      "--watch", work + "/lock", "127.0.0.1"], stderr=open(work + "/err", "wb"))
 for _ in range(150):
     if os.path.exists(work + "/port"): break
     time.sleep(0.1)
@@ -2587,13 +2587,23 @@ r = ask(b"CONNECT denied.invalid:443 HTTP/1.1\r\n\r\n")
 if b" 403 " not in r: errors.append("deny-connect=%r" % r)
 log = open(work + "/log", encoding="utf-8").read()
 if "DENY\tdenied.invalid:443" not in log or "ALLOW\t127.0.0.1:" not in log: errors.append("log=%r" % log)
+# L'hôte coupe un tunnel ouvert (SO_LINGER à zéro : fermer envoie un RST).
+s = socket.create_connection(("127.0.0.1", port), timeout=10)
+s.sendall(b"CONNECT 127.0.0.1:%d HTTP/1.1\r\n\r\n" % up.getsockname()[1]); s.recv(65536)
+c, _ = up.accept(); c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh" if os.name == "nt" else "ii", 1, 0))
+c.close(); s.recv(1); s.close()
+# Une vraie panne, elle, se voit : le journal n'est plus un fichier.
+os.remove(work + "/log"); os.mkdir(work + "/log"); ask(b"GET http://denied.invalid/ HTTP/1.1\r\n\r\n")
 os.rmdir(work + "/lock")
 try: p.wait(timeout=10)
 except subprocess.TimeoutExpired: p.kill(); errors.append("survit-au-verrou")
+err = open(work + "/err", encoding="utf-8", errors="replace").read()
+if "ConnectionResetError" in err: errors.append("coupure-bruyante")
+if "Traceback" not in err: errors.append("vraie-panne-muette")
 print(" ".join(errors)); sys.exit(1 if errors else 0)
 PY
 )"; then
-      ok "capacites-proxy-unitaire (hôte listé : 200 ; autre : 403 en HTTP et CONNECT ; journal ; arrêt avec le verrou)"
+      ok "capacites-proxy-unitaire (hôte listé : 200 ; autre : 403 en HTTP et CONNECT ; journal ; coupure muette, vraie panne visible ; arrêt avec le verrou)"
     else
       ko "capacites-proxy-unitaire : $out"
     fi

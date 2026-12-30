@@ -1173,6 +1173,19 @@ event() {   # $1 = kind, then key=value…
     >> "$H/logs/events.jsonl" 2>/dev/null
   return 0
 }
+# Un alias (`opus`) peut passer à une autre version en pleine campagne, sans un mot
+# du CLI. Comparé au dernier appel de même rôle et de même modèle DEMANDÉ : un
+# réglage changé ou un tag [model:…] n'est pas un glissement. Avant `event`.
+model_drift_check() {   # $1 = kind, $2 = requested model, $3 = HARNESS_RESULT line
+  local ran last
+  ran="$(printf '%s\n' "$3" | sed -n 's/.* ran_model=\([^ ]*\).*/\1/p')"
+  [ -n "$ran" ] || return 0
+  last="$(grep -aF "\"kind\":\"$1\"" "$H/logs/events.jsonl" 2>/dev/null | grep -aF "\"model\":\"$2\"" \
+    | sed -n 's/.*"ran_model":"\([^"]*\)".*/\1/p' | tail -1)"
+  [ -z "$last" ] || [ "$last" = "$ran" ] \
+    || say "⚠ \"$2\" now runs $ran, $last until now ($1): the model changed, the setting did not"
+  return 0
+}
 # État durable pour le monitor. Le fichier décrit le dernier état connu ; le
 # heartbeat, séparé, prouve que le processus qui l'a écrit vit encore. Écriture
 # par renommage : le navigateur ne voit jamais un demi-fichier.
@@ -1521,31 +1534,33 @@ todo_ids() {   # $1 = cases retenues (défaut « xX » et l'espace : toutes)
   }' "$H/TODO.md" | LC_ALL=C sort -u
 }
 is_complete() { [ "$(tr -d '[:space:]' < "$H/status.txt" 2>/dev/null)" = "COMPLETE" ]; }
-# Les fichiers que CHAQUE tour paie en lecture : la consigne, la campagne, et
-# les CLAUDE.md que le CLI charge de lui-même (racine + dossier du harness).
+# Ce que CHAQUE tour paie en lecture : la consigne, la campagne qu'elle fait lire,
+# et les CLAUDE.md que le CLI charge de lui-même (racine + dossier du harness).
 # Mesure brute en octets — il ne s'agit pas de compter des tokens, mais de
 # voir la DÉRIVE : un journal qui triple se voit très bien en octets.
 ctx_files() { local f
-  # DECISIONS.md en fait partie : la consigne ne l'impose pas explicitement,
-  # mais un fichier dont la raison d'être est « qu'un tour suivant ne défasse
-  # pas un choix délibéré » n'a d'effet QUE relu — et il grossit d'une entrée
-  # par décision. Mesuré sur une campagne de 39 tours : 45 Ko, plus lourd que
-  # TODO.md, et totalement invisible au capteur tant qu'il n'était pas compté.
+  # Sans DECISIONS.md : la consigne n'impose pas de le lire, et le compter arrêtait
+  # une campagne saine en code 16. Un projet qui le fait lire à chaque tour le
+  # déclare dans CONTEXT_FILES.
   for f in "$H/prompt.md" "$H/CLAUDE.md" "$H/SPEC.md" "$H/PROGRESS.md" \
-           "$H/DECISIONS.md" "$H/TODO.md" CLAUDE.md AGENTS.md "$H/AGENTS.md" \
+           "$H/TODO.md" CLAUDE.md AGENTS.md "$H/AGENTS.md" \
            ${CONTEXT_FILES[@]+"${CONTEXT_FILES[@]}"}; do
     [ -f "$f" ] && printf '%s\n' "$f"
   done; return 0; }
+ctx_weight() {   # TODO.md se lit à partir de la première case non cochée (étape 1 de la consigne)
+  if [ "$1" = "$H/TODO.md" ]; then LC_ALL=C sed -n '/^[[:space:]]*-[[:space:]]*\[ \]/,$p' "$1" | wc -c
+  else wc -c < "$1"; fi
+}
 ctx_bytes() { local f t=0
   while IFS= read -r f; do
     [ "$f" != "$H/prompt.md" ] || f="${1:-$f}"
-    t=$((t + $(wc -c < "$f")))
+    t=$((t + $(ctx_weight "$f")))
   done < <(ctx_files | sort -u)
   printf '%s\n' "$t"
 }
 # Les deux plus lourds, pour que l'avertissement dise OÙ résumer.
 ctx_top() { local f
-  while IFS= read -r f; do printf '%s %s\n' "$(wc -c < "$f")" "$f"; done < <(ctx_files | sort -u) \
+  while IFS= read -r f; do printf '%s %s\n' "$(ctx_weight "$f")" "$f"; done < <(ctx_files | sort -u) \
     | sort -rn | head -2 | awk '{printf "%s%s %d KB", s, $2, int($1/1024); s=", "}'; }
 context_check() { # prompt effectivement envoyé ; reviewer sans campagne injectée
   local bytes
@@ -2317,6 +2332,7 @@ run_audit_one() { # sha fournisseur binaire suffixe
   # additionne turns.tsv, taisait le coût et les jetons des examens (#34).
   printf '%s\tT%s\tREVIEW\tmodel=%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" \
     "${review_model:-default}" "${res:-—}" >> "$H/logs/turns.tsv"
+  model_drift_check review_call "${review_model:-default}" "$res"
   event review_call task="${audit_task:-}" reviewer="$review_provider" model="${review_model:-default}" rc="$rc" result="$res"
   runtime_write
 
@@ -3899,7 +3915,7 @@ while [ "$turn" -lt "$MAX_TURNS" ]; do
   # NOUVELLE : le tableau de bord ignore ce qu'il ne connaît pas, rien ne casse.
   if [ "$CONTEXT_BUDGET" -gt 0 ] 2>/dev/null; then
     ctx="$(ctx_bytes)"
-    [ "$ctx" -gt "$CONTEXT_BUDGET" ] && say "⚠ mandatory reading path: $((ctx / 1024)) KB (budget: $((CONTEXT_BUDGET / 1024)) KB) — the heaviest: $(ctx_top) → summarise the logs, and \"./$H/loop.sh --archive-done\" between two sessions to move out the ticked batches; every turn pays for this weight again"
+    [ "$ctx" -gt "$CONTEXT_BUDGET" ] && say "⚠ mandatory reading path: $((ctx / 1024)) KB (budget: $((CONTEXT_BUDGET / 1024)) KB) — the heaviest: $(ctx_top) → summarise these files, or raise CONTEXT_BUDGET; every turn pays for this weight again"
     [ "$CONTEXT_POLICY" = fail ] && [ "$ctx" -gt "$CONTEXT_BUDGET" ] && die "mandatory context over budget (CONTEXT_POLICY=fail): $ctx > $CONTEXT_BUDGET bytes" 16
   fi
 
@@ -3998,6 +4014,7 @@ CONT
     # (monitor, digest) parsent des paires `\w+=\S+` — aucun format ne casse.
     printf '%s\t%s\t%s\t%ss\t%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "T$turn" "essai$attempt" \
         "$elapsed" "rc=$rc" "${res:-—}${task_id:+ task=$task_id} campaign_session=$SESSION" >> "$H/logs/turns.tsv"
+    model_drift_check attempt "${TURN_MODEL:-default}" "$res"
     event attempt task="${task_id:-}" model="${TURN_MODEL:-default}" attempt="$attempt" rc="$rc" duration_s="$elapsed" result="$res"
 
     # Facture cumulée : le seul garde-fou qui protège d'une nuit à 300 $.

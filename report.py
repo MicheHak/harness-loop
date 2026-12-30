@@ -296,7 +296,7 @@ ROWS = [
 def render(metrics):
     rows = [("", [m["campaign"] for m in metrics])]
     rows += [(label, [cell(m) for m in metrics]) for label, cell in ROWS]
-    # Le modèle d'exécution n'est pas écrit dans turns.tsv : seul le fournisseur l'est.
+    # turns.tsv n'écrit pas le modèle d'exécution DEMANDÉ : ventilé par fournisseur.
     for group, title in (("by_provider", "execution, provider "), ("by_review_model", "review, model ")):
         for key in sorted({k for m in metrics for k in m[group]}):
             rows.append((title + key, [calls(m[group].get(key)) for m in metrics]))

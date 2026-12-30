@@ -137,6 +137,9 @@ if [ "$n" -le "${#list[@]}" ]; then scenario="${list[$((n - 1))]}"
 elif [ "$is_audit" -eq 1 ]; then scenario="audit-clean"
 else scenario="nothing"; fi
 
+# FAKE_MODEL / FAKE_AUDIT_MODEL : le nom réel du modèle, que Claude écrit dans chaque message.
+if [ "$is_audit" -eq 1 ]; then model="${FAKE_AUDIT_MODEL:-}"; else model="${FAKE_MODEL:-}"; fi
+model="${model:+\"model\":\"$model\",}"
 emit() {
   if [ "${FAKE_OMIT_USAGE:-0}" = 1 ]; then
     printf '%s\n' "$1" | sed 's/,"usage":{[^}]*}//'
@@ -146,14 +149,14 @@ tool() {
   if [ "$FAKE_STREAM_PROVIDER" = codex ]; then
     emit "{\"type\":\"item.completed\",\"item\":{\"id\":\"tool_1\",\"type\":\"command_execution\",\"command\":\"$1 $2\",\"status\":\"completed\"}}"
   else
-    emit "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"$1\",\"input\":{\"file_path\":\"$2\"}}]}}"
+    emit "{\"type\":\"assistant\",\"message\":{$model\"content\":[{\"type\":\"tool_use\",\"name\":\"$1\",\"input\":{\"file_path\":\"$2\"}}]}}"
   fi
 }
 text() {
   if [ "$FAKE_STREAM_PROVIDER" = codex ]; then
     emit "{\"type\":\"item.completed\",\"item\":{\"id\":\"msg_1\",\"type\":\"agent_message\",\"text\":\"$1\"}}"
   else
-    emit "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"$1\"}]}}"
+    emit "{\"type\":\"assistant\",\"message\":{$model\"content\":[{\"type\":\"text\",\"text\":\"$1\"}]}}"
   fi
 }
 result() {   # $1 = subtype, $2 = is_error, $3 = coût
