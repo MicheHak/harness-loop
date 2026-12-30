@@ -1902,6 +1902,8 @@ if [ "$FILTER" = "" ] || case "resume-fixes" in *"$FILTER"*) true ;; *) false ;;
   [ "$got" -eq 6 ] || x="$x code=$got"
   [ -z "$(git -C "$d" status --porcelain)" ] || x="$x arbre-sale"
   ( cd "$d" && bash ./harness/loop.sh --status 2>&1 ) | grep >/dev/null '2 fix(es) asked by the review of T1' || x="$x status-muet"
+  # La boucle commite BUGS.md elle-même : ce n'est pas une correction à relire.
+  ( cd "$d" && echo 'note' >> harness/BUGS.md && git add harness/BUGS.md && git commit -qm 'banc : dette notée' ) >/dev/null 2>&1
   rm -f "$d"/harness/logs/turn-1-*
   ctl_run "$d" "commit-test commit-test complete" AUDIT=1 MAX_TURNS=5 FAKE_AUDIT_SCENARIOS="audit-2 audit-clean"; got=$?
   [ "$got" -eq 0 ] || x="$x relance=$got"
@@ -1946,6 +1948,7 @@ if [ "$FILTER" = "" ] || case "resume-fixes" in *"$FILTER"*) true ;; *) false ;;
     grep -q '^fixes=1' "$d/harness/logs/audit-owed" 2>/dev/null || x="$x retouches-oubliees-$v"
   done
   [ "$(cat "$d/harness/logs/.fake-turn" 2>/dev/null)" = 2 ] || x="$x agent-relance"
+  [ "$(cat "$d/harness/logs/.fake-audit" 2>/dev/null)" = 1 ] || x="$x examen-repaye"
   verdict "resume-fixes-blocked (code 19 pendant une correction : les retouches restent dues)" "$x" "$d"
 
   # AUDIT=0 à la relance : aucun tour ne les fera, un humain doit les lire.
@@ -1963,24 +1966,31 @@ if [ "$FILTER" = "" ] || case "resume-fixes" in *"$FILTER"*) true ;; *) false ;;
     ctl_run "$d" "commit-test commit-test" AUDIT=1 MAX_TURNS=3 "$v=0.8" FAKE_AUDIT_SCENARIOS=audit-2; got=$?
     [ "$got" -eq 10 ] || x="$x code=$got"
     grep -q 'Inconclusive' "$d/harness/BUGS.md" && x="$x remis-a-un-humain"
+    grep -q 'pending (2 fix(es))' "$d.out" || x="$x compte-faux"
     ctl_run "$d" "nothing nothing commit-test" AUDIT=1 FAKE_AUDIT_SCENARIOS="audit-2 audit-clean"; got=$?
     [ "$got" -eq 6 ] || x="$x relance=$got"
     grep -q 'REVIEW of T1: CLEAN.*fixes 2→0' "$d.out" || x="$x correction-non-examinee"
     verdict "resume-fixes-$v (plafond avant l'examen de la correction : fait à la relance)" "$x" "$d"
   done
 
-  # Une session sur une autre branche entre-temps : les retouches attendent sur la leur.
+  # Une session sur une autre branche entre-temps : retouches remises à un humain, et plus jamais
+  # de code 0 : ni au retour sur la première branche, ni une fois celle-ci fusionnée et supprimée.
   d="$(setup resume-fixes-branch)"; x=""; v="$(git -C "$d" branch --show-current)"
+  git -C "$d" checkout -q -b feat/x
   ctl_run "$d" "commit-test" AUDIT=1 FAKE_AUDIT_SCENARIOS=audit-2
-  git -C "$d" checkout -q -b feature/other HEAD~1; rm -f "$d"/harness/logs/tests.*
-  ctl_run "$d" "nothing commit-test" AUDIT=1; got=$?
+  git -C "$d" checkout -q "$v"; rm -f "$d"/harness/logs/tests.*
+  ctl_run "$d" "nothing nothing" AUDIT=1; got=$?
   [ "$got" -eq 6 ] || x="$x ailleurs=$got"
-  grep -q "owed on branch \"$v\"" "$d.out" || x="$x non-dit"
-  grep -q 'Inconclusive' "$d/harness/BUGS.md" && x="$x versees-ailleurs"
-  git -C "$d" checkout -q "$v"
-  ctl_run "$d" "nothing nothing commit-test" AUDIT=1; got=$?
-  grep -q 'FIX turn: 2 fix(es) from the review of T1' "$d.out" || x="$x perdues-au-retour"
-  verdict "resume-fixes-branch (autre branche entre deux sessions : reprises au retour)" "$x" "$d"
+  git -C "$d" show HEAD:harness/BUGS.md 2>/dev/null | grep >/dev/null 'empty case not handled' || x="$x retouches-tues"
+  grep -q 'made on feat/x' "$d/harness/BUGS.md" 2>/dev/null || x="$x branche-tue"
+  grep -q 'fixes-open' "$d/harness/logs/review-missing" 2>/dev/null || x="$x non-remises"
+  git -C "$d" checkout -q feat/x; rm -f "$d"/harness/logs/tests.*
+  ctl_run "$d" "nothing nothing complete" AUDIT=1; got=$?
+  [ "$got" -eq 22 ] || x="$x retour=$got"
+  git -C "$d" checkout -q "$v"; git -C "$d" merge -q --no-edit feat/x >/dev/null 2>&1 && git -C "$d" branch -q -d feat/x || x="$x fusion"
+  ctl_run "$d" "nothing" AUDIT=1; got=$?
+  [ "$got" -eq 22 ] || x="$x fusionnee=$got"
+  verdict "resume-fixes-branch (autre branche entre deux sessions : remises à un humain, COMPLETE sort en 22)" "$x" "$d"
 
   # L'ouvrier de parallel.sh en pause sur un COMPLETE refusé : le chef l'intègre, il remet tout.
   d="$(setup resume-fixes-worker)"; x=""

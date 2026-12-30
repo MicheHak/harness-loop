@@ -705,9 +705,11 @@ signal) avec des retouches en attente les garde (`logs/audit-owed`,
 `logs/audit-en-cours.md`) : le premier tour de la relance est le tour de
 correction, au même rang d'examen. Si quelque chose a été commité entre-temps
 (correction à la main, retouche contestée dans `PROGRESS.md`, tour coupé après son
-commit), l'examen passe d'abord, avec le rapport précédent. Relancée sur une autre
-branche, la boucle range le dossier et le reprend au retour ; relancée avec
-`AUDIT=0`, elle consigne les retouches dans `BUGS.md`. Une revendication
+commit), l'examen passe d'abord, avec le rapport précédent. Relancée sur une
+branche qui n'a pas ce commit, ou avec `AUDIT=0`, la boucle consigne les
+retouches dans `BUGS.md` et ajoute une ligne `fixes-open` à `logs/review-missing`.
+Tant que l'entrée de blocage de la tâche est là, la relance s'arrête en 19 sans
+payer d'examen. Une revendication
 `COMPLETE` est **refusée** tant qu'un examen attend ses retouches.
 
 **Un test instable.** L'examinateur qui voit un test échouer puis passer sans que rien
