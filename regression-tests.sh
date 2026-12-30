@@ -1637,17 +1637,24 @@ EOS
   [ -z "$x" ] && ok "par-id-repris (ancien « integrated » ignoré, la tâche est refaite)" \
               || { ko "par-id-repris :$x"; tail -6 "$d.par.out"; }
 
-  # ── Les capacités que loop.sh seul sait tenir : refusées, même suite isolée ──
+  # ── Une capacité que loop.sh seul sait tenir : refusée, même suite isolée ──
   d="$(setup par-capacites)"; x=""
   par_todo "$d" '- [ ] **[T1]** [P] première'
   cp "$d/harness/project.sh" "$d.project"
-  for v in "TEST_CMD_FROM=('T1=true')" 'PAID_API_TASKS="T1"'; do
+  # « code attendu | réglage | ce que --check en dit »
+  while IFS='|' read -r want v said; do
     { cat "$d.project"; printf 'PARALLEL_ISOLATED=1\n%s\n' "$v"; } > "$d/harness/project.sh"
     ( cd "$d" && git commit -qam 'banc : capacité' ) >/dev/null 2>&1
     ( cd "$d" && bash ./harness/parallel.sh 1 --check > "$d.check.out" 2>&1 ); got=$?
-    { [ "$got" -eq 1 ] && grep "${v%%=*}" "$d.check.out" | grep -q 'not supported by parallel.sh'; } || x="$x ${v%%=*}(code=$got)"
-  done
-  [ -z "$x" ] && ok "par-capacites (TEST_CMD_FROM et PAID_API_TASKS refusés : loop.sh seul les tient)" \
+    { [ "$got" -eq "$want" ] && grep -qF "$said" "$d.check.out"; } || x="$x [$v]=$got"
+  done <<'EOF'
+1|PAID_API_TASKS="T1"|PAID_API_TASKS is not supported by parallel.sh
+1|TEST_CMD_FROM="T1=true"|TEST_CMD_FROM must be a Bash array
+1|TEST_CMD_FROM=(true)|TEST_CMD_FROM: "true"
+0|TEST_CMD_FROM=('T9=true')|TEST_CMD_FROM: task T9 not found
+0|TEST_CMD_FROM=('T1=true')|test command now: bash run-tests.sh
+EOF
+  [ -z "$x" ] && ok "par-capacites (PAID_API_TASKS refusé ; TEST_CMD_FROM accepté, contrôlé par le chef comme par la boucle)" \
               || { ko "par-capacites :$x"; tail -4 "$d.check.out"; }
 
   # ── Docker : refusé tant que le projet n'atteste pas une suite isolée, puis accepté ──
@@ -1849,12 +1856,14 @@ EOS
   d="$(rights_setup par-rights-old-engine </dev/null)"; x=""
   rights_run ''; got=$?
   [ "$got" -eq 130 ] || x="$x arret=$got"
-  sed -i.bak 's/HARNESS_PARENT_RIGHTS/HARNESS_UNKNOWN/g' "$d-par-t1/harness/loop.sh"; rm -f "$d-par-t1/harness/loop.sh.bak"
-  echo '# ancien moteur' >> "$d-par-t1/harness/loop.sh"
-  git -C "$d-par-t1" commit -qam 'banc : ancien moteur' >/dev/null 2>&1
-  rights_run ''; got=$?
-  { [ "$got" -eq 1 ] && grep '\[T1\] not relaunched' "$d.par.out" | grep -q 'harness/loop.sh'; } || x="$x refus=$got"
-  [ "$(rights_calls)" -eq 1 ] || x="$x agent-lance"
+  # Les fonctions y sont, mais rien ne les appelle ; puis elles ne lisent pas ce que le chef transmet.
+  for v in '/^rights_gate$/d' 's/HARNESS_PARENT_RIGHTS/HARNESS_UNKNOWN/g'; do
+    { sed "$v" "$d/harness/loop.sh"; echo '# ancien moteur'; } > "$d-par-t1/harness/loop.sh"
+    git -C "$d-par-t1" commit -qam 'banc : ancien moteur' >/dev/null 2>&1
+    rights_run ''; got=$?
+    { [ "$got" -eq 1 ] && grep '\[T1\] not relaunched' "$d.par.out" | grep -q 'harness/loop.sh'; } || x="$x refus[$v]=$got"
+    [ "$(rights_calls)" -eq 1 ] || { x="$x agent-lance[$v]"; break; }
+  done
   fix="$(sed -n 's/^❌ .*campaign files excepted: \(git .*\); then relaunch$/\1/p' "$d.par.out")"
   ( cd "$d" && [ -n "$fix" ] && eval "$fix" ) >/dev/null 2>&1 || x="$x geste=[$fix]"
   grep -q 'chantier parallèle' "$d-par-t1/harness/TODO.md" || x="$x campagne-ecrasee"
@@ -1870,6 +1879,18 @@ EOS
   touch "$d.final"; rights_run 'ALLOWED_HOSTS="a.invalid"'; got=$?
   [ "$got" -eq 0 ] || x="$x reprise=$got"
   rights_verdict "par-rights-removed (worktree retiré à la main : la tâche repart de zéro)" "$x"
+
+  # Gardé, avec un project.sh d'avant ; le nouveau ne filtre que les postes d'ouvrier. Le chef
+  # (poste 0) et l'ancien fichier sont d'accord sur « aucun filtre » : l'agent partait sans.
+  d="$(rights_setup par-rights-slot </dev/null)"; x=""
+  rights_run ''; got=$?
+  [ "$got" -eq 130 ] || x="$x arret=$got"
+  rights_run '[ "$HARNESS_SLOT" = 0 ] || ALLOWED_HOSTS="a.invalid"'; got=$?
+  { [ "$got" -eq 1 ] && grep '\[T1\] not launched' "$d.par.out" | grep 'slot 1' | grep -q '(ALLOWED_HOSTS)'; } || x="$x refus=$got"
+  [ "$(rights_calls)" -eq 1 ] || x="$x agent-lance"
+  touch "$d.final"; rights_run 'export PORT=$((5000 + HARNESS_SLOT))'; got=$?
+  [ "$got" -eq 0 ] || x="$x reprise=$got"
+  rights_verdict "par-rights-slot (droits propres aux ouvriers ajoutés à l'arrêt : refusés avant tout agent ; un port par poste : non)" "$x"
 
   # Ce qui est comparé, sans agent : deux copies du même dépôt, `--status` pour toute commande.
   d="$(setup par-rights-values)"; x=""; mkdir "$d-par-t1"; cp -R "$d/harness" "$d-par-t1/"
@@ -1892,11 +1913,12 @@ EOS
 24|DISALLOWED="WebFetch WebSearch"|DISALLOWED=(WebFetch WebSearch)
 24|DISALLOWED="*"|DISALLOWED="harness"
 24|DISALLOWED_PATTERNS="Bash(git push:*)"|DISALLOWED_PATTERNS=
+24|unset HARNESS_PARENT_RIGHTS; ALLOWED_HOSTS="slot\$HARNESS_SLOT.invalid"|
 24|ALLOWED_HOSTS="slot\$HARNESS_SLOT.invalid"|
 EOS
   [ "$(sed -n 's/^❌ agent rights differ from the coordinator: //p' "$d.par.out")" = ALLOWED_HOSTS ] || x="$x reglage-non-nomme"
   ( cd "$d-par-t1" && bash ./harness/loop.sh --status > "$d.par.out" 2>&1 ) || x="$x seule"
-  rights_verdict "par-rights-values (tableaux, espaces, valeurs par défaut, racine du dépôt, poste ; boucle seule inchangée)" "$x"
+  rights_verdict "par-rights-values (tableaux, espaces, valeurs par défaut, racine du dépôt, poste, valeur du chef effacée ; boucle seule inchangée)" "$x"
 
   # ── VERIFY_RETRIES au chef, aligné sur verify_suite (#34) ──
   # Suite rouge chez le CHEF seulement (l'ouvrier n'a pas de logs/parallel), runs
@@ -1921,19 +1943,21 @@ EOS
                 || { ko "par-verify-retries-$v :$x"; tail -6 "$d.par.out"; }
   done
 
-  # ── Le temps des ouvriers compte dans celui de la campagne : leurs lignes suivent, examens compris ──
+  # ── Le temps des ouvriers compte dans celui de la campagne, examens compris ; celui du chef aussi ──
   d="$(setup par-time)"; x=""
   par_todo "$d" '- [ ] **[T1]** [P] première' '- [ ] **[T2]** [P] deuxième'
   ENV="AUDIT=1" PAR_TEST_CMD='sleep 1; bash run-tests.sh' run_par "$d" 2 'commit-task complete'; got=$?
   [ "$got" -eq 0 ] || x="$x code=$got"
-  worker_s="$(cat "$d"/harness/logs/parallel/logs/T[12]-r0/turns.tsv | awk -F '\t' '$3 == "VERIFY" { sub(/^duree=/, "", $4); s += $4 } END { print s + 0 }')"
+  lead="$d.lead"; grep 'VERIFY.*contexte=integration-\[T[12]\]$' "$d/harness/logs/turns.tsv" > "$lead"
+  [ "$(grep -cE 'T0.VERIFY.duree=[1-9][0-9]*s verdict=vert runs=1 ' "$lead")" -eq 2 ] || x="$x notes-du-chef=$(cat "$lead")"
+  total_s="$(cat "$lead" "$d"/harness/logs/parallel/logs/T[12]-r0/turns.tsv | awk -F '\t' '$3 == "VERIFY" { sub(/^duree=/, "", $4); s += $4 } END { print s + 0 }')"
   for tag in VERIFY AUDIT; do
-    got="$(awk -F '\t' -v tag="$tag" '$3 == tag' "$d/harness/logs/turns.tsv" | grep -c .)"
+    got="$(awk -F '\t' -v tag="$tag" '$3 == tag' "$d/harness/logs/turns.tsv" | grep -vc 'contexte=integration-')"
     { [ "$got" -ge 2 ] && [ "$got" = "$(cat "$d"/harness/logs/parallel/logs/T[12]-r0/turns.tsv | awk -F '\t' -v tag="$tag" '$3 == tag' | grep -c .)" ]; } || x="$x lignes-$tag=$got"
   done
-  shown="$worker_s s"; [ "$worker_s" -lt 60 ] || shown="$((worker_s / 60)) min $((worker_s % 60)) s"
+  shown="$total_s s"; [ "$total_s" -lt 60 ] || shown="$((total_s / 60)) min $((total_s % 60)) s"
   grep -q "^ℹ campaign time: agent turns .* · verification $shown (.*%) · review " "$d.par.out" || x="$x temps ($shown)"
-  [ -z "$x" ] && ok "par-time (vérifications et examens des ouvriers comptés dans le temps de la campagne)" \
+  [ -z "$x" ] && ok "par-time (vérifications des ouvriers et du chef, examens : comptés dans le temps de la campagne)" \
               || { ko "par-time :$x"; tail -8 "$d.par.out"; cut -c1-120 "$d/harness/logs/turns.tsv"; }
 
   # ── Les flakes rappelés à la fin : un chez l'ouvrier, un chez le chef, marqueurs HORS du dépôt ──
@@ -1991,6 +2015,70 @@ project_preverify() { [ ! -f ../par-lanes-hook.seen ] || grep -q GEN NOTES.md ||
   grep -q 'campaign COMPLETE' "$d.par.out" && x="$x certifie"
   [ -z "$x" ] && ok "par-lanes-hook (contenu changé par project_preverify : tous rejoués, pas de certification)" \
               || { ko "par-lanes-hook :$x"; tail -8 "$d.par.out"; }
+
+  # ── TEST_CMD_FROM à la fusion : ce que la boucle jouerait à ce tour-là (#59) ──
+  # T2 est mené seul dans son worktree : sans la commande de T1, son vert vaudrait moins que celui
+  # du chef. Chaque commande note qui la joue. A1 est archivée, T2 encore ouverte à la première fusion.
+  d="$(setup par-from)"; x=""
+  par_todo "$d" '- [ ] **[T1]** première' '- [ ] **[T2]** deuxième'
+  printf '# Archive\n\n- [x] **[A1]** faite\n' > "$d/harness/TODO-archive.md"
+  cat >> "$d/harness/project.sh" <<'EOF'
+note() { printf '%s=echo "$(basename "$PWD") %s" >> ../par-from.runs' "$1" "$1"; }
+TEST_CMD_FROM=("$(note A1)" "$(note T1)" "$(note T2)")
+EOF
+  ( cd "$d" && git add -A && git commit -qm 'banc : étapes' ) >/dev/null 2>&1
+  run_par "$d" 1 'commit-task complete'; got=$?
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  [ "$(grep '^par-from ' "$d.runs" 2>/dev/null | cut -d' ' -f2 | tr '\n' ' ')" = 'A1 T1 A1 T1 T2 ' ] \
+    || x="$x chef=[$(grep '^par-from ' "$d.runs" 2>/dev/null | tr '\n' ';')]"
+  [ "$(grep -v '^par-from ' "$d.runs" 2>/dev/null | sort -u | tr '\n' ';')" = \
+    'par-from-par-t1 A1;par-from-par-t1 T1;par-from-par-t2 A1;par-from-par-t2 T1;par-from-par-t2 T2;' ] \
+    || x="$x ouvriers=[$(grep -v '^par-from ' "$d.runs" 2>/dev/null | sort -u | tr '\n' ';')]"
+  grep -h 'TEST_CMD_FROM: task' "$d"/harness/logs/parallel/worker-t?.out && x="$x ouvrier-dit-introuvable"
+  [ "$(grep -c '^- \[x\]' "$d/harness/TODO.md")" -eq 2 ] || x="$x TODO=$(grep -c . "$d/harness/TODO.md")"
+  [ -z "$x" ] && ok "par-from (tâche fusionnée, cochée ou archivée : sa commande jouée à la fusion et chez l'ouvrier ; pas celle d'une tâche ouverte)" \
+              || { ko "par-from :$x"; tail -8 "$d.par.out"; }
+
+  # Verte chez l'ouvrier, rouge sur l'arbre fusionné ; en commande unique, puis en couloirs.
+  for v in "TEST_CMD=\"\$TEST_CMD\"" "TEST_CMD_LANES=('bash run-tests.sh')"; do
+    d="$(setup "par-from-red-${v%%=*}")"; x=""
+    par_todo "$d" '- [ ] **[T1]** première'
+    printf "%s\nTEST_CMD_FROM=('T1=[ \"\$HARNESS_SLOT\" != 0 ]')\n" "$v" >> "$d/harness/project.sh"
+    ( cd "$d" && git add -A && git commit -qm 'banc : étape rouge à la fusion' ) >/dev/null 2>&1
+    before="$(git -C "$d" rev-parse HEAD)"
+    ENV="PAR_REPLAY_MAX=0 VERIFY_RETRIES=1" run_par "$d" 1 'commit-task complete'; got=$?
+    [ "$got" -eq 20 ] || x="$x code=$got"
+    grep -q '\[T1\].*suite RED after merge' "$d.par.out" || x="$x motif"
+    { [ "$(git -C "$d" rev-parse HEAD)" = "$before" ] && [ -z "$(git -C "$d" status --porcelain)" ]; } || x="$x fusion-gardee"
+    grep -qE 'T0.VERIFY.duree=[0-9]+s verdict=rouge runs=2 contexte=integration-\[T1\]( lanes=.*)?$' "$d/harness/logs/turns.tsv" || x="$x note"
+    [ -z "$x" ] && ok "par-from-red-${v%%=*} (commande de T1 rouge sur l'arbre fusionné : fusion abandonnée, verdict noté)" \
+                || { ko "par-from-red-${v%%=*} :$x"; tail -8 "$d.par.out"; }
+  done
+
+  x=""
+  lanes_certify par-from-certify "TEST_CMD_FROM=('T1=touch ../par-from-certify.played')" || x="$x temoin-refuse"
+  [ -e "$d.played" ] || x="$x non-jouee"
+  grep -q 'VERIFY.*verdict=vert runs=1 contexte=final-certification$' "$d/harness/logs/turns.tsv" || x="$x note"
+  lanes_certify par-from-certify-red "TEST_CMD_FROM=('T1=false')" && x="$x code-0"
+  grep -q 'COMPLETE refused' "$d.par.out" || x="$x non-refuse"
+  [ "$(tr -d '[:space:]' < "$d/harness/status.txt")" = COMPLETE ] && x="$x certifie"
+  [ -z "$x" ] && ok "par-from-certify (la certification finale joue TEST_CMD_FROM : verte jouée, rouge COMPLETE refusé)" \
+              || { ko "par-from-certify :$x"; tail -8 "$d.par.out"; }
+
+  # ── La suite du chef qui s'allonge alerte comme celle de la boucle ── l'horloge avance de 90 s
+  # par passe ; quatre mesures de 30 s avant elle.
+  x=""; d="$(setup par-slow)"; par_todo "$d" '- [x] **[T1]** première'
+  mkdir -p "$d/harness/logs" "$d.bin"; printf '*\n' > "$d/harness/logs/.gitignore"
+  printf '2026-01-01 00:00:00\tT1\tVERIFY\tduree=30s verdict=vert runs=1 contexte=turn-1\n%.0s' 1 2 3 4 > "$d/harness/logs/turns.tsv"
+  real_date="$(command -v date)"
+  printf '#!/usr/bin/env bash\n[ "$*" = +%%s ] || exec "%s" "$@"\necho $(( $("%s" +%%s) + $(cat "%s" 2>/dev/null || echo 0) ))\n' \
+    "$real_date" "$real_date" "$d.clock" > "$d.bin/date"; chmod +x "$d.bin/date"
+  ( PATH="$d.bin:$PATH"; export PATH; PAR_TEST_CMD="echo 90 > '$d.clock'; bash run-tests.sh" run_par "$d" 1 complete ); got=$?
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  grep -qE '^⚠ SLOW SUITE: [0-9]+ s per run, 3\.[0-9] times the median' "$d.par.out" || x="$x muette"
+  grep -qE 'VERIFY.duree=9[0-9]s ' "$d/harness/logs/turns.tsv" || x="$x note"
+  [ -z "$x" ] && ok "par-slow (suite du chef trois fois plus longue : alerte)" \
+              || { ko "par-slow :$x"; tail -8 "$d.par.out"; tail -2 "$d/harness/logs/turns.tsv"; }
 fi
 
 ctl_run() {   # $1 = dépôt, $2 = scénarios, $3… = environnement ; code en retour

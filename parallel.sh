@@ -91,7 +91,7 @@ cd "$HERE/.." || exit 1
 
 [ -f "$H/loop.sh" ] || { echo "❌ $H/loop.sh missing: incomplete copy of the harness" >&2; exit 1; }
 # Un fichier de contrôle modifié par un tour et pas restauré (cf. loop.sh) : avant de lire project.sh.
-eval "$(sed -n '/^control_sum()/p; /^control_gate()/,/^}/p; /^agent_rights()/,/^)/p' "$H/loop.sh")"
+eval "$(sed -n '/^control_sum()/p; /^control_gate()/,/^}/p; /^agent_rights()/,/^)/p; /^rights_diff()/p' "$H/loop.sh")"
 case " $* " in *" --check "*|*" --stop "*|*" --status "*|*" --clean "*) ;; *) control_gate ;; esac
 if [ ! -f "$H/project.sh" ]; then
   echo "❌ $H/project.sh missing — run \"./$H/init.sh\" first" >&2; exit 1
@@ -137,6 +137,8 @@ TURN_TIMEOUT="${TURN_TIMEOUT:-1800}"
 VERIFY_TIMEOUT="${VERIFY_TIMEOUT:-1800}"
 PREFLIGHT_TIMEOUT="${PREFLIGHT_TIMEOUT:-30}"
 [ -n "${TEST_CMD_LANES[*]+x}" ] || TEST_CMD_LANES=()   # contrôlé par lanes_preflight
+[ -n "${TEST_CMD_FROM[*]+x}" ] || TEST_CMD_FROM=()   # contrôlé par test_from_preflight
+VERIFY_SLOW_FACTOR="${VERIFY_SLOW_FACTOR:-2}"
 HEARTBEAT_INTERVAL="${HEARTBEAT_INTERVAL:-5}"
 STOP_TIMEOUT="${STOP_TIMEOUT:-10}"
 
@@ -153,6 +155,7 @@ eval "$(sed -n '/^bounded_run()/,/^) 3</p' "$H/loop.sh")"
 eval "$(sed -n '/^verify_script()/,/^}/p; /^work_tree_sha()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^todo_ids()/,/^}/p; /^task_done()/,/^}/p; /^task_archived()/p' "$H/loop.sh")"
 eval "$(sed -n '/^LANES=()/p; /^from_active()/,/^}/p; /^lanes_preflight()/,/^}/p; /^lanes_init()/,/^}/p; /^stop_lanes()/,/^}/p; /^lanes_pass()/,/^}/p' "$H/loop.sh")"
+eval "$(sed -n '/^test_cmd_now()/,/^}/p; /^test_from_preflight()/,/^}/p; /^verify_slow_alert()/,/^}/p; /^verify_note()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^test_count()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^dirty()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^tests_declarations()/,/^}/p' "$H/loop.sh")"
@@ -164,7 +167,7 @@ eval "$(sed -n '/^campaign_signals()/,/^}/p; /^ignored_code()/,/^}/p; /^collect_
 eval "$(sed -n '/^blocker_entry()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^pause_requested()/p; /^stop_requested()/p; /^runtime_write()/,/^}/p; /^heartbeat_start()/,/^}/p; /^detect_provider()/,/^}/p; /^campaign_spent()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^cmd_words()/p; /^cmd_scripts()/,/^}/p; /^control_name()/,/^}/p; /^control_init()/,/^}/p; /^control_sums()/p' "$H/loop.sh")"
-for fn in control_gate agent_rights cmd_words cmd_scripts control_name control_sums control_init stop_agent_tree bounded_run verify_script work_tree_sha from_active lanes_preflight lanes_init stop_lanes lanes_pass todo_ids task_done task_archived test_count dirty tests_declarations campaign_name seal_field seal_is_current seal_check prot_sha on_exit_hook review_missing_gate audit_reopen flake_reminder campaign_time campaign_signals ignored_code collect_why blocker_entry pause_requested stop_requested runtime_write heartbeat_start detect_provider campaign_spent; do
+for fn in control_gate agent_rights rights_diff cmd_words cmd_scripts control_name control_sums control_init stop_agent_tree bounded_run verify_script work_tree_sha from_active lanes_preflight lanes_init stop_lanes lanes_pass test_cmd_now test_from_preflight verify_slow_alert verify_note todo_ids task_done task_archived test_count dirty tests_declarations campaign_name seal_field seal_is_current seal_check prot_sha on_exit_hook review_missing_gate audit_reopen flake_reminder campaign_time campaign_signals ignored_code collect_why blocker_entry pause_requested stop_requested runtime_write heartbeat_start detect_provider campaign_spent; do
   [ "$(type -t "$fn")" = function ] || {
     echo "❌ cannot extract \"$fn\" from $H/loop.sh (engine modified?) — re-run ./$H/lint.sh" >&2
     exit 1
@@ -392,7 +395,7 @@ par_verify() {   # $1 = étiquette
     {
       printf '\n═══ %s · %s ═══\n' "$(date '+%Y-%m-%d %H:%M:%S')" "${1:-integration}"
       export HARNESS_VERIFY_ATTEST="$attest"
-      bounded_run "$VERIFY_TIMEOUT" bash -c "$(verify_script "$TEST_CMD")"
+      bounded_run "$VERIFY_TIMEOUT" bash -c "$(verify_script "$(test_cmd_now)")"
     } >> "$PDIR/verify.log" 2>&1
     rc=$?
     got="$(head -1 "$attest" 2>/dev/null | tr -d '\r\n ')"
@@ -412,32 +415,40 @@ par_verify() {   # $1 = étiquette
   return 0
 }
 # Même validation et même annonce du coût que verify_suite (loop.sh, #30) : sans
-# elles, `1+1` faisait 0 rejeu sans le dire et `08` était refusé (issue #34). Pas
-# de note VERIFY : le journal du chef est parallel.log. Un flake, lui, va dans turns.tsv
-# à côté de ceux des ouvriers : c'est là que flake_reminder et report.py le comptent.
+# elles, `1+1` faisait 0 rejeu sans le dire et `08` était refusé (issue #34). Le flake et
+# la note VERIFY vont dans turns.tsv à côté de ceux des ouvriers : c'est là que
+# flake_reminder, campaign_time, verify_slow_alert et report.py les lisent.
 par_suite() {   # $1 = contexte — rejeu d'un rouge, comme verify_suite
-  local n="$VERIFY_RETRIES" i=1 t0 rerun="full re-run" scope=""
+  local n="$VERIFY_RETRIES" i=1 t0 t_all verdict=rouge rerun="full re-run" scope="" lanes=""
   case "$n" in ''|*[!0-9]*|????*) say "⚠ VERIFY_RETRIES=\"$n\" is not an integer from 0 to 999: no re-run"; n=0 ;; esac
   n=$((10#$n))
   lanes_init
   [ "${#LANES[@]}" -eq 0 ] || { rerun=re-run; scope=" — ${#LANES[@]} lanes at the same time, only the red ones re-run"; }
   say "… verification ($1) — $rerun(s) if red: $n$scope"
+  t_all="$(date +%s)"
   while :; do
     t0="$(date +%s)"
     if par_verify "$1 · run $i"; then
+      verdict=vert
       if [ "$i" -gt 1 ]; then
+        verdict=flake
         say "⚠ FLAKE: suite red on run $((i-1)), green on run $i ($1) — keep an eye on the health of the test suite"
         printf '%s\tT0\tFLAKE\tred on run %s, green on run %s (%s)\n' \
           "$(date '+%Y-%m-%d %H:%M:%S')" "$((i-1))" "$i" "$1" >> "$H/logs/turns.tsv"
       fi
-      return 0
+      break
     fi
     [ "$i" -gt "$n" ] && break
     say "⚠ suite red (run $i, $(( $(date +%s) - t0 )) s) — re-runs left: $((n - i + 1)), re-run $i/$n started: a flake does not survive two runs"
     [ "$i" -eq 1 ] && say "   long suite or reproducible failure? VERIFY_RETRIES=0 (project.sh) skips this $rerun — log: $PDIR/verify.log"
     i=$((i + 1))
   done
-  say "   test suite output (run $i red in $(( $(date +%s) - t0 )) s, no re-run left): $PDIR/verify.log"
+  t0=$(( $(date +%s) - t0 )); t_all=$(( $(date +%s) - t_all ))
+  [ "${#LANES[@]}" -eq 0 ] || lanes="$(IFS=,; printf '%s' "${LANE_TIMES[*]}")"
+  verify_slow_alert "$t_all" "$i" "$lanes"   # avant la note : la médiane est celle d'avant
+  verify_note "$t_all" "$verdict" "$i" "$1" "$lanes"
+  [ "$verdict" = rouge ] || return 0
+  say "   test suite output (run $i red in $t0 s, no re-run left): $PDIR/verify.log"
   return 1
 }
 
@@ -503,11 +514,10 @@ fi
 
 lanes_preflight
 [ -n "$TEST_CMD" ] || [ "${#TEST_CMD_LANES[@]}" -gt 0 ] || die "TEST_CMD empty in $H/project.sh: without a test suite, nothing can be verified"
-# Deux capacités du projet (cf. loop.sh) ne sont tenues que par la boucle seule : ici, la clé
-# resterait dans l'environnement du coordinateur, et la suite intégrée ignorerait TEST_CMD_FROM.
-if [ -n "${PAID_API_TASKS:-}" ] || [ -n "${TEST_CMD_FROM[*]+x}" ]; then
-  die "project capabilities PAID_API_TASKS and TEST_CMD_FROM are not supported by parallel.sh — run the campaign with loop.sh"
-fi
+test_from_preflight
+# Une capacité du projet (cf. loop.sh) n'est tenue que par la boucle seule : ici, la clé
+# resterait dans l'environnement du coordinateur.
+[ -z "${PAID_API_TASKS:-}" ] || die "project capability PAID_API_TASKS is not supported by parallel.sh — run the campaign with loop.sh"
 # ALLOWED_HOSTS n'a rien à régler ici : le proxy filtre les commandes d'un AGENT, et chaque
 # ouvrier démarre le sien ; le chef n'a pas d'agent, et sa suite sort sans filtre comme dans loop.sh.
 # Docker, lui, partage ports, noms et volumes entre les N+1 suites : seul le projet sait s'il les sépare.
@@ -645,6 +655,7 @@ tests_allowance_for() { [ -n "$1" ] && printf '%s\n' "$TODO_DECL" | awk -v id="$
 launch_worker() {   # $1 = id, $2 = worktree, $3 = slug — lance loop.sh et enregistre
   local slot; engine_match "$1" "$2" || return 1
   slot="$(slot_for "$1")"
+  slot_match "$1" "$slot" || return 1
   trec_set "$1" launched_from "$(trec_get "$1" status)"   # interrupted (gardé) | preparing (neuf)
   trec_set "$1" slot "$slot"
   # `launching` AVANT le fork : un chef tué entre les deux ne doit pas faire
@@ -664,7 +675,11 @@ launch_worker() {   # $1 = id, $2 = worktree, $3 = slug — lance loop.sh et enr
 }
 # L'ouvrier exécute le loop.sh de SON worktree. Un moteur d'avant ce contrôle (mis à jour pendant
 # l'arrêt) ignorerait HARNESS_PARENT_RIGHTS, et son silence passerait pour un accord.
-rights_code() { sed -n '/^agent_rights()/,/^)/p; /^rights_gate()/,/^}/p' "$1" 2>/dev/null | tr -d '\r'; }
+# L'appel et la lecture de la variable comptent autant que les fonctions.
+rights_code() {
+  cat "$1" 2>/dev/null | tr -d '\r' \
+    | sed -n '/^coordinator_rights=/p; /^agent_rights()/,/^)/p; /^rights_gate()/,/^}/p; /^rights_gate$/p'
+}
 engine_match() {   # $1 = id, $2 = worktree — sinon 1, et le chantier s'arrête (FATAL_*)
   local f paths="\"$H\""
   [ "$(rights_code "$2/$H/loop.sh")" != "$(rights_code "$H/loop.sh")" ] || return 0
@@ -676,6 +691,21 @@ engine_match() {   # $1 = id, $2 = worktree — sinon 1, et le chantier s'arrêt
   else
     FATAL_REASON="[$1] not started: $H/loop.sh is missing or different in a new worktree — commit $H/ here, then relaunch"
   fi
+  return 1
+}
+# Un droit réservé aux postes d'ouvrier (`[ "$HARNESS_SLOT" = 0 ] || ALLOWED_HOSTS=…`), ajouté
+# pendant un arrêt : le chef, au poste 0, et l'ancien project.sh d'un worktree gardé seraient
+# d'accord pour s'en passer. Le project.sh d'ici se relit donc au poste de l'ouvrier, dans un
+# shell neuf (une seconde lecture dans celui-ci doublerait `X="$X …"`).
+slot_match() {   # $1 = id, $2 = poste — sinon 1, et le chantier s'arrête (FATAL_*)
+  local own parent="${PARENT_RIGHTS#*$'\n'}"
+  own="$(HERE="$HERE" H="$H" HARNESS_SLOT="$2" bash -c 'set -uo pipefail
+    eval "$(sed -n "/^agent_rights()/,/^)/p" "$H/loop.sh")"
+    . "$H/project.sh" >/dev/null 2>&1 || exit 1
+    agent_rights "$PWD"' </dev/null)"
+  [ "$own" != "$parent" ] || return 0
+  FATAL_TASK="$1"; FATAL_CODE=1
+  FATAL_REASON="[$1] not launched: read at slot $2, $H/project.sh gives the agent other rights than at slot 0 when this run started ($(rights_diff "$own" "$parent")) — they depend on HARNESS_SLOT, or the file has changed since: write them the same for every slot, commit, then relaunch"
   return 1
 }
 # Code 24 : l'ouvrier a comparé après SA lecture de project.sh, et rien n'a tourné. L'état
@@ -696,7 +726,7 @@ rights_reason() {   # $1 = id, juste après rights_refused
   fi
 }
 spawn_task() {   # $1 = id — chantier neuf, ou RELANCE d'un worktree interrompu
-  local id="$1" slug wt br line replays note wl wlpid camp
+  local id="$1" slug wt br line replays note wl wlpid camp entry
   camp="$(campaign_name)"; camp="${camp:-$PROJECT_NAME}"
   slug="$(printf '%s' "$id" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9.-')"
   [ -n "$slug" ] || { say "⚠ [$id]: identifier cannot be turned into a branch name — skipped"; return 1; }
@@ -765,6 +795,11 @@ spawn_task() {   # $1 = id — chantier neuf, ou RELANCE d'un worktree interromp
     printf '> appartiennent au chef de chantier. Ne prends aucune autre initiative.\n'
     printf '> Les critères de SPEC.md qui portent sur d'"'"'AUTRES tâches ne te concernent\n'
     printf '> pas : COMPLETE dès que TA tâche est faite et la suite verte.\n\n'
+    # Celles dont TEST_CMD_FROM attend la case : absentes, la suite de l'ouvrier serait plus courte
+    # que celle de la fusion, et son vert finirait en rejeu.
+    for entry in ${TEST_CMD_FROM[@]+"${TEST_CMD_FROM[@]}"}; do
+      task_done "${entry%%=*}" && printf -- '- [x] **[%s]** déjà intégrée : sa commande fait partie de la suite\n' "${entry%%=*}"
+    done | LC_ALL=C sort -u
     printf '%s%s\n' "$(printf '%s' "$line" | sed 's/\[P\]//')" "$note"
   } > "$wt/$H/TODO.md"
   echo IN_PROGRESS > "$wt/$H/status.txt"
@@ -866,6 +901,9 @@ rollback_merge() {
 }
 integrate_task() {   # $1 = id — 0 intégré, 1 renvoyé en file/échec
   local id="$1" wt br base n allow conflicts c camp_only f add subject
+  # Sa case ne se coche qu'une fois la suite verte : comme dans la boucle, c'est la tâche du tour
+  # (cf. from_active), et la suite est celle du TODO.md que la fusion va commiter.
+  local task_id="$id"
   wt="$(trec_get "$id" wt)"; br="$(trec_get "$id" branch)"; base="$(trec_get "$id" base)"
   [ "$(cur_branch)" = "$BRANCH0" ] || die "the branch changed under the coordinator (\"$BRANCH0\" → \"$(cur_branch)\") — another session in this directory?" 12
   dirty && die "the integration tree is dirty when merging [$id] — is someone else writing here?" 12

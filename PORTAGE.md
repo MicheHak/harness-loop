@@ -181,8 +181,7 @@ la boucle ne peut pas démarrer sur un dépôt rouge, elle n'aurait aucun repèr
 Demande aussi ce que la suite prouve : si elle n'a que des tests unitaires, un
 comportement visible de l'utilisateur peut casser suite verte. Propose une tâche
 qui crée un test **de bout en bout** (l'application pilotée comme un utilisateur),
-puis `TEST_CMD_FROM=('T8=<sa commande>')`, qui la joue à partir de cette tâche
-(`loop.sh` seulement : `parallel.sh` refuse ce réglage).
+puis `TEST_CMD_FROM=('T8=<sa commande>')`, qui la joue à partir de cette tâche.
 
 ### `COLLECT_CMD` + `COLLECT_PATTERN` — le garde-fou anti-triche
 

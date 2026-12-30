@@ -324,14 +324,13 @@ TEST_CMD_LANES=(
   formule de l'exemple donne un port unique jusqu'à 99 couloirs — à condition que tous les
   ports du projet la suivent : `5000 + HARNESS_SLOT` seul donnerait à l'ouvrier 1 celui du
   couloir 1 de la boucle. La charge se multiplie : ouvriers × couloirs.
-- **Avec `TEST_CMD_FROM`** (que `parallel.sh` refuse), chaque commande devenue active est
-  un couloir de plus, après les autres : elle ne peut plus compter sur ce que la suite a
-  construit avant elle.
+- **Avec `TEST_CMD_FROM`**, chaque commande devenue active est un couloir de plus, après les
+  autres : elle ne peut plus compter sur ce que la suite a construit avant elle.
 - **Journaux** : un par couloir, `logs/verify-N-<session>-lane<n>.log` (chez le chef,
   `logs/parallel/verify-lane<n>.log`) ; le journal habituel, sans suffixe, donne le verdict de
   chacun et où le lire, et `loop.log` nomme les rouges. La note `VERIFY` de `turns.tsv` finit
   par `lanes=12s,40s+38s,33s` : la durée de chaque couloir, une par exécution (ici le
-  deuxième a été rejoué). Le chef, lui, n'écrit pas de note `VERIFY`.
+  deuxième a été rejoué). Le chef note de même chacune de ses suites.
 - **Arrêts** : `--stop-now` ou Ctrl-C pendant la vérification arrête tous les couloirs
   avec leurs processus. Un `--rescue` ne prend pas de verrou, `--stop-now` ne l'atteint
   donc pas : seul Ctrl-C (ou un signal `TERM`) l'arrête, couloirs compris. Chez le chef,
@@ -603,7 +602,9 @@ PowerShell.
   dure le double sans avoir ralenti. En couloirs, c'est le plus lent qui compte. Les vérifications rouges et la suite
   d'acceptation n'entrent pas dans la médiane ; il en faut trois, et une passe
   d'au moins 30 s, pour alerter. En chantier parallèle, un ouvrier n'a que ses
-  propres mesures (rarement trois) : l'alerte y est donc rare.
+  propres mesures (rarement trois) : l'alerte y est donc rare. Le chef compare chacune
+  de ses suites aux siennes et à celles des ouvriers dont il a repris les journaux ; son
+  alerte va au terminal et dans `logs/parallel/parallel.log`, que le monitor ne lit pas.
 - **`--archive-done`** déplace les lots (`## `) intégralement cochés de
   `TODO.md` vers `TODO-archive.md` — chaque tour repaie la lecture du TODO, et
   les cases cochées d'une campagne enchaînée sont de l'histoire. Entre deux
@@ -1055,8 +1056,14 @@ reçoit jamais la clé.
 ### Avec le chantier parallèle
 
 `parallel.sh` refuse `PAID_API_TASKS` (la clé resterait dans l'environnement du
-coordinateur) et `TEST_CMD_FROM` (la suite intégrée l'ignorerait). Il accepte :
+coordinateur). Il accepte :
 
+- **`TEST_CMD_FROM`.** À chaque fusion, le chef joue `TEST_CMD` (ou les couloirs) et les
+  commandes des tâches faites, celle qu'il fusionne et les archivées comprises ; la
+  certification finale joue la même suite. Une commande rouge abandonne la fusion, ou refuse
+  COMPLETE. L'ouvrier la joue aussi : son `TODO.md` d'une tâche porte en plus, cochées,
+  les tâches de `TEST_CMD_FROM` déjà faites quand son worktree a été créé. Une tâche
+  fusionnée pendant qu'il travaille n'y est pas : sa commande ne le juge qu'à la fusion.
 - **`ALLOWED_HOSTS`.** Chaque ouvrier démarre son propre proxy, sur un port libre,
   avec son journal, gardé dans `logs/parallel/logs/<tâche>-r<rejeu>/egress.log`. Le
   chef n'en a pas : le proxy ne vise que les commandes d'un agent, et il n'en lance
@@ -1099,8 +1106,11 @@ tour. Les causes possibles :
 - **Worktree neuf** : `project.sh`, ou un fichier qu'il lit, n'est pas suivi par git, donc
   absent du worktree : écrire ces réglages dans un `project.sh` commité. Ou il a changé
   sur la branche depuis le lancement du chef : relancer suffit.
-- **Réglage tiré de `HARNESS_SLOT`** : le chef est au poste 0, l'ouvrier à un autre, leurs
-  valeurs diffèrent toujours. Ces six réglages doivent être les mêmes à tous les postes.
+- **Réglage tiré de `HARNESS_SLOT`** : ces six réglages doivent être les mêmes à tous les
+  postes. Avant chaque lancement, le chef relit son propre `project.sh` au poste de l'ouvrier ;
+  si les droits n'y sont pas ceux du poste 0, il s'arrête en code 1 sans lancer l'ouvrier.
+  Sans cette lecture, un `[ "$HARNESS_SLOT" = 0 ] || ALLOWED_HOSTS=…` ajouté pendant un arrêt
+  passerait inaperçu : ni le chef, ni l'ancien `project.sh` d'un worktree gardé ne le verraient.
 
 La racine du dépôt peut figurer dans une valeur (`Read($PWD/secret)`) : chaque côté la
 remplace par un même repère avant de comparer. L'ordre des hôtes ou des outils compte.
@@ -1212,8 +1222,7 @@ ouvrier 2 : worktree ../projet-par-t4, branche par/t4, loop.sh NORMAL ─┤─�
   ses lignes rejoignent `turns.tsv`, `audit.tsv` et `events.jsonl` du chef : le monitor voit
   les tours, le coût, les jetons et les examens de la campagne. La fin du chef
   affiche le total (`ℹ campaign total: …`), le temps par poste (`ℹ campaign time: …`,
-  temps cumulé des ouvriers, pas du chantier ; la suite que le chef rejoue à chaque
-  intégration n'y est pas, il ne la note pas) et rappelle les flakes, les siens et
+  temps cumulé des ouvriers et des suites du chef, pas la durée du chantier) et rappelle les flakes, les siens et
   ceux des ouvriers. Il écrit aussi `logs/runtime.state` et `logs/heartbeat`, comme
   `loop.sh` : `loop.sh --status` et le monitor montrent l'état et le coût du chantier.
 - **Fichiers de contrôle** (cf. `CONTROL_FILES`) : l'ouvrier qui les modifie sort

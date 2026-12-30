@@ -191,6 +191,9 @@ if ! bash -n "$H/project.sh" 2>/dev/null; then
   fi
   exit 1
 fi
+# Les droits lus par le chef (cf. rights_gate), mis de côté AVANT project.sh, qui pourrait les effacer.
+# Retirés de l'environnement : une suite qui lance elle-même un loop.sh n'est pas un ouvrier.
+coordinator_rights="${HARNESS_PARENT_RIGHTS:-}"; unset HARNESS_PARENT_RIGHTS
 # shellcheck disable=SC1090
 . "$H/project.sh" || { echo "❌ $H/project.sh failed to load" >&2; exit 1; }
 
@@ -214,16 +217,15 @@ agent_rights() (   # $@ = racines du dépôt, écrites @root@ : `$PWD/secret` di
     printf '%s=%s\n' "$name" "$value"
   done
 )
+# Les réglages qui diffèrent entre deux sorties d'agent_rights.
+rights_diff() { printf '%s\n' "$1" "$2" | sort | uniq -u | sed 's/=.*//' | sort -u | tr '\n' ' ' | sed 's/ $//'; }
 # Chez un ouvrier seulement. HARNESS_PARENT_RIGHTS : la racine du chef, puis ses agent_rights.
-# Retirée de l'environnement : une suite qui lance elle-même un loop.sh n'est pas un ouvrier.
 rights_gate() {
-  local parent="${HARNESS_PARENT_RIGHTS:-}" own changed
-  unset HARNESS_PARENT_RIGHTS
+  local parent="$coordinator_rights" own
   [ -n "$parent" ] || return 0
   own="$(agent_rights "$PWD" "${parent%%$'\n'*}")"; parent="${parent#*$'\n'}"
   [ "$own" != "$parent" ] || return 0
-  changed="$(printf '%s\n' "$own" "$parent" | sort | uniq -u | sed 's/=.*//' | sort -u | tr '\n' ' ')"
-  echo "❌ agent rights differ from the coordinator: ${changed% }" >&2
+  echo "❌ agent rights differ from the coordinator: $(rights_diff "$own" "$parent")" >&2
   exit 24
 }
 rights_gate
@@ -1411,6 +1413,23 @@ lanes_preflight() {
   done
   say "  $count test lane(s) (TEST_CMD_LANES), run at the same time and instead of TEST_CMD — they must not share a port, a database or a file they write (HARNESS_LANE is the lane number)"
 }
+# Même partage : le chef, qui certifie parfois sans ouvrier, contrôle TEST_CMD_FROM lui-même.
+test_from_preflight() {
+  local entry id
+  case "$(declare -p TEST_CMD_FROM)" in
+    'declare -a '*) ;;
+    *) die "TEST_CMD_FROM must be a Bash array in project.sh, not a shell string" ;;
+  esac
+  for entry in ${TEST_CMD_FROM[@]+"${TEST_CMD_FROM[@]}"}; do
+    id="${entry%%=*}"
+    case "$entry" in *=?*) ;; *) die "TEST_CMD_FROM: \"$entry\" — expected \"TASK_ID=command\"" ;; esac
+    printf '%s\n' "$id" | grep -qE '^[A-Za-z]{1,3}[0-9]+[A-Za-z0-9.-]*$' || die "TEST_CMD_FROM: \"$id\" is not a task id"
+    # Un ouvrier n'a qu'une tâche dans son TODO.md : c'est au chef de le dire.
+    [ "${HARNESS_NO_ON_EXIT:-0}" = 1 ] || todo_ids | grep >/dev/null -xF -e "$id" || task_archived "$id" \
+      || say "⚠ TEST_CMD_FROM: task $id not found in $H/TODO.md — \"${entry#*=}\" will never run"
+  done
+  [ "${#TEST_CMD_FROM[@]}" -eq 0 ] || say "  test command now: $(test_cmd_now)"
+}
 lanes_init() {   # LANES : les commandes du moment, vide sans TEST_CMD_LANES
   local entry
   LANES=(${TEST_CMD_LANES[@]+"${TEST_CMD_LANES[@]}"}); LANE_GREEN=(); LANE_TIMES=()
@@ -1589,6 +1608,11 @@ work_tree_sha() {
     && GIT_INDEX_FILE="$index.harness.$$" git write-tree 2>/dev/null
   rm -f "$index.harness.$$"
 }
+# La note VERIFY, au format que lisent verify_slow_alert, campaign_time, report.py et le monitor.
+verify_note() {   # $1 = durée totale (s), $2 = verdict, $3 = nombre de passes, $4 = contexte, $5 = durées des couloirs
+  [ -d "$H/logs" ] && printf '%s\tT%s\tVERIFY\tduree=%ss verdict=%s runs=%s contexte=%s%s\n' \
+    "$(date '+%Y-%m-%d %H:%M:%S')" "${turn:-0}" "$1" "$2" "$3" "$(printf '%s' "$4" | tr ' ' '-')" "${5:+ lanes=$5}" >> "$H/logs/turns.tsv"
+}
 verify_suite() {   # $1 = contexte (tour N, sauvetage, complete) ; $2 = acceptance, cf. tests_pass
   local n="${VERIFY_RETRIES:-1}" i=1 t0 t_all verdict=rouge rerun="full re-run" scope="" lanes=""
   # Non entier (`1+1`) : `[ -gt ]` échouait sans jamais sortir de la boucle. `????*`
@@ -1624,8 +1648,7 @@ verify_suite() {   # $1 = contexte (tour N, sauvetage, complete) ; $2 = acceptan
   VERIFY_DUR="$t0 s"; [ "$i" -gt 1 ] && VERIFY_DUR="$VERIFY_DUR, $t_all s in $i runs"
   [ "${#LANES[@]}" -eq 0 ] || lanes="$(IFS=,; printf '%s' "${LANE_TIMES[*]}")"
   [ "${2:-}" = acceptance ] || verify_slow_alert "$t_all" "$i" "$lanes"   # avant la note : la médiane est celle d'avant
-  [ -d "$H/logs" ] && printf '%s\tT%s\tVERIFY\tduree=%ss verdict=%s runs=%s contexte=%s%s\n' \
-    "$(date '+%Y-%m-%d %H:%M:%S')" "${turn:-0}" "$t_all" "$verdict" "$i" "$(printf '%s' "$1" | tr ' ' '-')" "${lanes:+ lanes=$lanes}" >> "$H/logs/turns.tsv"
+  verify_note "$t_all" "$verdict" "$i" "$1" "$lanes"
   local verdict_en="${verdict/vert/green}"   # le journal structuré parle anglais
   event verify task="${task_id:-}" duration_s="$t_all" verdict="${verdict_en/rouge/red}" runs="$i" context="$1" lanes="$lanes"
   control_check "the test suite ($1)"
@@ -3128,7 +3151,7 @@ capabilities_block() {
 # Préflight des capacités. Appelé AVANT celui des fournisseurs : la sonde de la
 # clé décide si Claude Code s'authentifie avec elle (PAID_KEY_FOR_CLI).
 capabilities_preflight() {
-  local h t id ev
+  local h t ev
   if [ -n "$ALLOWED_HOSTS" ]; then
     for h in $ALLOWED_HOSTS; do
       case "$h" in *[!A-Za-z0-9.:_-]*) die "ALLOWED_HOSTS: \"$h\" is not a host name (no scheme, path, port or wildcard)" ;; esac
@@ -3150,13 +3173,7 @@ capabilities_preflight() {
   if [ "$PROVIDER" = codex ] && { [ -n "$ALLOWED_HOSTS$PAID_API_TASKS" ] || [ "$DOCKER_MODE" = agent ]; }; then
     say "⚠ ALLOWED_HOSTS, DOCKER_MODE=agent and PAID_API_TASKS are wired for the Claude agent: Codex's workspace-write sandbox cuts the network of its commands, the egress proxy included (its only switch, -c sandbox_workspace_write.network_access=true in CODEX_EXTRA_ARGS, opens every host), and Docker under that sandbox is undocumented — see MANUAL.md"
   fi
-  for t in ${TEST_CMD_FROM[@]+"${TEST_CMD_FROM[@]}"}; do
-    id="${t%%=*}"
-    case "$t" in *=?*) ;; *) die "TEST_CMD_FROM: \"$t\" — expected \"TASK_ID=command\"" ;; esac
-    printf '%s\n' "$id" | grep -qE '^[A-Za-z]{1,3}[0-9]+[A-Za-z0-9.-]*$' || die "TEST_CMD_FROM: \"$id\" is not a task id"
-    todo_ids | grep >/dev/null -xF -e "$id" || task_archived "$id" || say "⚠ TEST_CMD_FROM: task $id not found in $H/TODO.md — \"${t#*=}\" will never run"
-  done
-  [ "${#TEST_CMD_FROM[@]}" -eq 0 ] || say "  test command now: $(test_cmd_now)"
+  test_from_preflight
   [ -n "$PAID_API_TASKS" ] || return 0
   case "$PAID_API_MAX_TOKENS" in ''|*[!0-9]*) die "invalid PAID_API_MAX_TOKENS: \"$PAID_API_MAX_TOKENS\" (integer, 0 = no cap)" ;; esac
   for t in $PAID_API_TASKS; do
