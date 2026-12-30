@@ -1613,6 +1613,32 @@ EOF
   grep -q 'FLAKE.*integration \[T1\]' "$d/harness/logs/turns.tsv" || x="$x flake-non-note"
   [ -z "$x" ] && ok "par-lanes (suite de fusion en couloirs, rejeu du seul rouge, poste et couloir combinés)" \
               || { ko "par-lanes :$x"; tail -8 "$d.par.out"; }
+
+  # Tout est coché : aucun ouvrier, donc aucun préflight de loop.sh. Le chef seul certifie.
+  lanes_certify() {   # $1 = cas, $2 = lignes de project.sh ; code de parallel.sh 2
+    d="$(setup "$1")"; par_todo "$d" '- [x] **[T1]** première'
+    printf '%s\n' "$2" >> "$d/harness/project.sh"
+    ( cd "$d" && git add -A && git commit -qm 'banc : couloirs' ) >/dev/null 2>&1
+    run_par "$d" 2 complete
+  }
+  x=""
+  lanes_certify par-lanes-blank "TEST_CMD_LANES=('' ' ')" && x="$x vides-acceptes"
+  grep -q 'TEST_CMD_LANES: lane 1 is empty' "$d.par.out" || x="$x vide-non-dit"
+  grep -q 'campaign COMPLETE' "$d.par.out" && x="$x certifie-sans-test"
+  lanes_certify par-lanes-string 'TEST_CMD_LANES="true"' && x="$x chaine-acceptee"
+  grep -q 'TEST_CMD_LANES must be a Bash array' "$d.par.out" || x="$x chaine-non-dite"
+  lanes_certify par-lanes-ok "TEST_CMD_LANES=('true' 'bash run-tests.sh')" || x="$x temoin-refuse"
+  grep -q '2 test lane(s).*instead of TEST_CMD' "$d.par.out" || x="$x non-annonce"
+  [ -z "$x" ] && ok "par-lanes-settings (couloir vide et chaîne refusés par le chef, couloirs annoncés)" \
+              || { ko "par-lanes-settings :$x"; tail -8 "$d.par.out"; }
+  x=""
+  lanes_certify par-lanes-hook "TEST_CMD_LANES=('! grep -q GEN NOTES.md' '[ -f ../par-lanes-hook.seen ] || { touch ../par-lanes-hook.seen; exit 1; }')
+project_preverify() { [ ! -f ../par-lanes-hook.seen ] || grep -q GEN NOTES.md || echo GEN >> NOTES.md; }" && x="$x code-0"
+  grep -q 'every lane re-run' "$d.par.out" || x="$x raison-tue"
+  grep -q 'lane 1 red' "$d.par.out" || x="$x vert-perime-garde"
+  grep -q 'campaign COMPLETE' "$d.par.out" && x="$x certifie"
+  [ -z "$x" ] && ok "par-lanes-hook (contenu changé par project_preverify : tous rejoués, pas de certification)" \
+              || { ko "par-lanes-hook :$x"; tail -8 "$d.par.out"; }
 fi
 
 ctl_run() {   # $1 = dépôt, $2 = scénarios, $3… = environnement ; code en retour
@@ -1862,6 +1888,29 @@ if [ "$FILTER" = "" ] || case "review-green" in *"$FILTER"*) true ;; *) false ;;
   grep -q 'contenu DIFFÉRENT' "$p" || x="$x ecart-tu"
   grep -q 'rejouer la suite telle quelle' "$p" || x="$x rejeu-interdit"
   verdict "review-green-elsewhere (commit différent de l'arbre vérifié : dit, suite rejouable)" "$x" "$d"
+  # project_preverify change un fichier suivi : la suite joue ce contenu-là. Commité ensuite par
+  # la boucle, il est dans le commit relu ; examen dû, le commit relu ne l'a pas.
+  hook_setup() {   # $1 = cas → le dépôt ; le crochet n'écrit qu'une fois <dépôt>.on posé
+    local d; d="$(setup "$1")"
+    printf 'project_preverify() { [ ! -f ../%s.on ] || grep -q GEN NOTES.md || echo GEN >> NOTES.md; }\n' "$1" >> "$d/harness/project.sh"
+    ( cd "$d" && git commit -qam 'banc : crochet' ) >/dev/null 2>&1
+    echo "$d"
+  }
+  d="$(hook_setup review-green-hook-commit)"; x=""; touch "$d.on"
+  ctl_run "$d" "parent-ready" AUDIT=1 COMMIT_MODE=harness
+  git -C "$d" show HEAD:NOTES.md | grep >/dev/null -x GEN || x="$x crochet-hors-du-commit"
+  told_green "$(told_prompt "$d" 1)" "$(git -C "$d" rev-parse --short HEAD)" 1 || x="$x vert-tu"
+  verdict "review-green-hook-commit (écrit par project_preverify, joué puis commité : vert annoncé)" "$x" "$d"
+  d="$(hook_setup review-green-hook-owed)"; x=""
+  ctl_run "$d" "commit-test" AUDIT=1 FAKE_AUDIT_SCENARIOS="audit-crash" API_RETRY_MAX=0
+  touch "$d.on"
+  ctl_run "$d" "commit-test nothing" AUDIT=1
+  p="$(told_prompt "$d" 0)"
+  # Lu dans le journal : la boucle défait cette écriture après l'examen.
+  grep -q '^ *M NOTES.md' "$d.out" || x="$x crochet-muet"
+  grep -q 'commit relu.* : VERTE' "$p" && x="$x vert-invente"
+  grep -q 'contenu DIFFÉRENT' "$p" || x="$x ecart-tu"
+  verdict "review-green-hook-owed (écrit par project_preverify, absent du commit relu : pas annoncé vert)" "$x" "$d"
   # Le deuxième passage de la suite est rouge et écrit un fichier suivi ; le rejeu est vert sur
   # ce contenu-là. Examen dû : il n'est pas dans le commit relu. Sauvetage : il vient d'y entrer.
   red_writes='n=$(cat harness/logs/runs 2>/dev/null || echo 0); echo $((n + 1)) > harness/logs/runs; [ "$n" -ne 1 ] || { echo GEN >> NOTES.md; false; } && bash run-tests.sh'
@@ -1915,8 +1964,9 @@ until [ -e ../$n.at1 ] && [ -e ../$n.at2 ] && [ -e ../$n.at3 ]; do i=\$((i + 1))
   [ "$(lane_runs "$d" 1)/$(lane_runs "$d" 2)" = 1/2 ] || x="$x runs=$(tr '\n' ' ' < "$d.runs")"
   p="$(ls "$d"/harness/logs/audit-1-*.prompt.md 2>/dev/null | head -1)"
   grep -q 'commit relu.* : VERTE au rejeu, après un rouge' "$p" || x="$x vert-tu"
-  grep -qF "Commande : \`(echo 1 >> ../$n.runs; bash run-tests.sh) && (echo 2" "$p" || x="$x commande-de-l-examen"
-  grep -qF "(echo 1 >> ../$n.runs; bash run-tests.sh) && (echo 2" "$d"/harness/logs/turn-1-*.prompt.md || x="$x commande-de-l-agent"
+  handed="HARNESS_LANE=1 bash -c 'echo 1 >> ../$n.runs; bash run-tests.sh' && HARNESS_LANE=2 bash -c 'echo 2"
+  grep -qF "Commande : \`$handed" "$p" || x="$x commande-de-l-examen"
+  grep -qF "\`$handed" "$d"/harness/logs/turn-1-*.prompt.md || x="$x commande-de-l-agent"
   p="$(sed -n 's/.*Trouve lequel dans `\([^`]*\)`.*/\1/p' "$p")"
   grep -qE 'lane 2: RED .*-lane2\.log' "$d/${p:-absent}" || x="$x journal-commun-muet"
   verdict "lanes-flake (rejeu du seul rouge, vert annoncé à l'examinateur)" "$x" "$d"
@@ -1931,6 +1981,36 @@ until [ -e ../$n.at1 ] && [ -e ../$n.at2 ] && [ -e ../$n.at3 ]; do i=\$((i + 1))
   grep -q 'suite RED after this turn' "$d.out" || x="$x verdict"
   grep -q 'suite green' "$d.out" && x="$x vert-invente"
   verdict "lanes-content (contenu changé par un couloir : tous rejoués, pas de vert mêlé)" "$x" "$d"
+
+  # Le crochet du projet change un fichier suivi AVANT le rejeu : le vert d'avant ne vaut plus.
+  n=lanes-hook; x=""
+  d="$(lanes_setup $n "! grep -q GEN NOTES.md" "[ -f ../$n.seen ] || { touch ../$n.seen; exit 1; }")"
+  printf 'project_preverify() { [ ! -f ../%s.seen ] || grep -q GEN NOTES.md || echo GEN >> NOTES.md; }\n' "$n" >> "$d/harness/project.sh"
+  ( cd "$d" && git commit -qam 'banc : crochet' ) >/dev/null 2>&1
+  ctl_run "$d" "parent-ready" COMMIT_MODE=harness
+  grep -q GEN "$d/NOTES.md" || x="$x crochet-muet"
+  grep -q 'every lane re-run' "$d.out" || x="$x raison-tue"
+  grep -q 'suite RED after this turn' "$d.out" || x="$x verdict"
+  grep -q 'suite green' "$d.out" && x="$x vert-mele"
+  git -C "$d" show HEAD:NOTES.md | grep >/dev/null GEN && x="$x commite"
+  verdict "lanes-hook (contenu changé par project_preverify : tous rejoués, rien commité)" "$x" "$d"
+
+  # La commande donnée à l'agent et à l'examinateur, jouée telle quelle, vaut les couloirs :
+  # numéro de chacun, `#` final, apostrophes, `cd`, `set -e`.
+  n=lanes-command; x=""
+  d="$(lanes_setup $n "set -eu; echo \"one-\$HARNESS_LANE\" >> ../$n.ran; [ ! -f ../$n.red ]; true # fin" \
+                      "cd src && printf '%s\n' \"two-\$HARNESS_LANE\" >> ../../$n.ran")"
+  ctl_run "$d" "commit-test" AUDIT=1
+  grep -q 'suite green' "$d.out" || x="$x suite"
+  for p in "$d"/harness/logs/turn-1-*.prompt.md "$d"/harness/logs/audit-1-*.prompt.md; do
+    v="${p##*/}"; v="${v%%-*}"
+    handed="$(awk '/two-/ { sub(/^[^`]*`/, ""); sub(/`.*/, ""); print; exit }' "$p")"
+    rm -f "$d.ran" "$d.red"
+    ( cd "$d" && unset HARNESS_LANE && bash -c "$handed" ) >> "$d.out" 2>&1 || x="$x $v-rouge"
+    [ "$(tr '\n' ' ' < "$d.ran" 2>/dev/null)" = 'one-1 two-2 ' ] || x="$x $v=$(tr '\n' ' ' < "$d.ran" 2>/dev/null)"
+    touch "$d.red"; ( cd "$d" && bash -c "$handed" ) >/dev/null 2>&1 && x="$x $v-echec-avale"
+  done
+  verdict "lanes-command (la commande donnée à l'agent et à l'examinateur est la même suite)" "$x" "$d"
 
   # Vert sans attestation, couloir tué : rouges. Un `cd` dans un couloir n'égare pas l'attestation.
   n=lanes-attest; x=""
@@ -1990,6 +2070,7 @@ until [ -e ../$n.at1 ] && [ -e ../$n.at2 ] && [ -e ../$n.at3 ]; do i=\$((i + 1))
   wait "$sig_pid" 2>/dev/null
   all_gone "$d" || x="$x processus-restant"
   [ -n "$(git -C "$d" status --porcelain)" ] || x="$x commite-sans-vert"
+  grep -q 'tests before rescue (one pass of 3 test lanes' "$d.out" || x="$x annonce-du-sauvetage"
   verdict "$n (--rescue interrompu : couloirs arrêtés, rien commité)" "$x" "$d"
 
   # Le réglage : tableau exigé, commande vide refusée, tableau vide = pas de réglage, TEST_CMD
@@ -2005,6 +2086,8 @@ until [ -e ../$n.at1 ] && [ -e ../$n.at2 ] && [ -e ../$n.at3 ]; do i=\$((i + 1))
   grep -q 'TEST_CMD_LANES must be a Bash array' "$d.out" || x="$x chaine-non-dite"
   lanes_check lanes-blank "TEST_CMD_LANES=('true' ' ')" && x="$x commande-vide-acceptee"
   grep -q 'TEST_CMD_LANES: lane 2 is empty' "$d.out" || x="$x commande-vide-non-dite"
+  lanes_check lanes-blank-from "$(printf '%s\n' "TEST_CMD_LANES=('true')" "TEST_CMD_FROM=('T1= ')")" && x="$x TEST_CMD_FROM-vide-acceptee"
+  grep -q 'TEST_CMD_FROM: .*T1.* is empty' "$d.out" || x="$x TEST_CMD_FROM-vide-non-dite"
   lanes_check lanes-none 'TEST_CMD_LANES=(); TEST_CMD=' && x="$x sans-suite-accepte"
   grep -q 'TEST_CMD empty' "$d.out" || x="$x sans-suite-non-dit"
   lanes_check lanes-empty 'TEST_CMD_LANES=()' || x="$x tableau-vide-refuse"
@@ -2015,6 +2098,7 @@ until [ -e ../$n.at1 ] && [ -e ../$n.at2 ] && [ -e ../$n.at3 ]; do i=\$((i + 1))
   ctl_run "$d" "commit-test"
   grep -q 'suite green' "$d.out" || x="$x suite"
   [ "$(cat "$d.from" 2>/dev/null)" = from-3 ] || x="$x TEST_CMD_FROM=$(cat "$d.from" 2>/dev/null)"
+  grep -q 'verifying the test suite (TEST_CMD_LANES)' "$d.out" || x="$x annonce-du-tour"
   verdict "lanes-settings (tableau, commande vide, TEST_CMD absente, TEST_CMD_FROM, lanceur gardé)" "$x" "$d"
 fi
 

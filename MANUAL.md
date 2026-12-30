@@ -299,10 +299,12 @@ TEST_CMD_LANES=(
 
 - **Il remplace `TEST_CMD`.** Dès qu'il contient une commande, la boucle ne joue plus
   `TEST_CMD` (qui peut alors rester vide) : ce qu'elle vérifiait et qu'aucun couloir ne
-  reprend n'est plus vérifié. Le préflight le rappelle à chaque lancement. L'agent et
-  l'examinateur reçoivent la même suite en une seule commande, à jouer dans l'ordre :
-  `(couloir 1) && (couloir 2) && …`. Tableau vide ou absent : rien ne change. Une
-  chaîne au lieu d'un tableau, ou un couloir vide, est refusé au démarrage.
+  reprend n'est plus vérifié. Le préflight de `loop.sh` et celui de `parallel.sh` le
+  rappellent à chaque lancement. L'agent et l'examinateur reçoivent la même suite en une
+  seule commande, à jouer dans l'ordre :
+  `HARNESS_LANE=1 bash -c '…' && HARNESS_LANE=2 bash -c '…'`. Tableau vide ou absent :
+  rien ne change. Une chaîne au lieu d'un tableau, ou un couloir vide, est refusé au
+  démarrage, par l'un comme par l'autre.
 - **Vert seulement si TOUS le sont**, chacun ayant attesté sa fin. Un couloir qui
   échoue, dépasse `VERIFY_TIMEOUT` (compté pour chacun), est tué ou finit sans
   attestation est rouge, et la suite avec lui ; les autres vont quand même au bout.
@@ -310,7 +312,8 @@ TEST_CMD_LANES=(
   contenu testé est le même. Si les fichiers du dépôt (hors fichiers ignorés par git) ont
   changé depuis, par exemple parce qu'un couloir y a écrit, les verts d'avant ne valent
   plus et **tous** sont rejoués : un vert ne mêle jamais des passes parties de contenus
-  différents.
+  différents. Le contenu est relevé après `STOP_APP` et `project_preverify`, juste avant
+  les couloirs : ce que ces crochets modifient compte aussi.
 - **Ils tournent en même temps**, dans le même dossier : ni port, ni base, ni fichier
   écrit en commun, sortie de build comprise. `HARNESS_LANE`, le numéro du couloir (1, 2…),
   n'est posé que pour sa commande : l'employer là, entre apostrophes, et non dans le corps
@@ -330,8 +333,9 @@ TEST_CMD_LANES=(
   par `lanes=12s,40s+38s,33s` : la durée de chaque couloir, une par exécution (ici le
   deuxième a été rejoué). Le chef, lui, n'écrit pas de note `VERIFY`.
 - **Arrêts** : `--stop-now` ou Ctrl-C pendant la vérification arrête tous les couloirs
-  avec leurs processus, `--rescue` compris. Chez le chef, un premier Ctrl-C les laisse
-  finir, comme les ouvriers ; un second arrête tout.
+  avec leurs processus. Un `--rescue` ne prend pas de verrou, `--stop-now` ne l'atteint
+  donc pas : seul Ctrl-C (ou un signal `TERM`) l'arrête, couloirs compris. Chez le chef,
+  un premier Ctrl-C les laisse finir, comme les ouvriers ; un second arrête tout.
 
 ### Dépendances
 

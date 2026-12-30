@@ -7,7 +7,7 @@ Tu déroules la clôture d'une campagne du harness, en vérifiant au lieu de cro
 ## 1. Vérifier la réalité du « fini »
 
 - Toutes les cases de `@@HARNESS@@/TODO.md` cochées ? `@@HARNESS@@/status.txt` à COMPLETE ? Sinon : dis précisément ce qui manque et renvoie vers `/harness-status` ou `/start-harness-loop` — ne clôture pas une campagne inachevée sans accord explicite.
-- Propose de re-jouer les tests toi-même, avec confirmation : la commande exacte est `TEST_CMD` dans `@@HARNESS@@/project.sh` (prévenir de ce que fait `STOP_APP` si ce n'est pas `true`). Compare le nombre de tests au point de départ noté dans `@@HARNESS@@/SPEC.md` : il doit avoir AUGMENTÉ.
+- Propose de re-jouer les tests toi-même, avec confirmation : la commande exacte est `TEST_CMD` dans `@@HARNESS@@/project.sh` — ou, si `TEST_CMD_LANES` y est rempli, chacune de ses commandes, lancée depuis la racine par `HARNESS_LANE=<son rang> bash -c '…'` : elles remplacent `TEST_CMD` (prévenir de ce que fait `STOP_APP` si ce n'est pas `true`). Compare le nombre de tests au point de départ noté dans `@@HARNESS@@/SPEC.md` : il doit avoir AUGMENTÉ.
 - Reprends un à un les critères d'acceptation de `@@HARNESS@@/SPEC.md` et dis, pour chacun, s'il est vérifié — et par quoi.
 
 ## 2. Relecture des commits

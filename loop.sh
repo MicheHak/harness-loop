@@ -538,13 +538,14 @@ esac
 
 # Les valeurs sont des tableaux Bash dans project.sh : aucun eval de valeur,
 # aucune séparation implicite des chemins ou des arguments sur les espaces.
-for args_name in CODEX_EXTRA_ARGS CODEX_REVIEW_EXTRA_ARGS CODEX_WRITABLE_DIRS CODEX_DISABLED_MCP_SERVERS CLAUDE_EXTRA_ARGS CLAUDE_REVIEW_EXTRA_ARGS TEST_CMD_LANES TEST_CMD_FROM; do
+for args_name in CODEX_EXTRA_ARGS CODEX_REVIEW_EXTRA_ARGS CODEX_WRITABLE_DIRS CODEX_DISABLED_MCP_SERVERS CLAUDE_EXTRA_ARGS CLAUDE_REVIEW_EXTRA_ARGS TEST_CMD_FROM; do
   if ! declare -p "$args_name" >/dev/null 2>&1; then eval "$args_name=()"; fi
   case "$(declare -p "$args_name")" in
     'declare -a '*) ;;
     *) echo "$args_name must be a Bash array in project.sh, not a shell string" >&2; exit 1 ;;
   esac
 done
+[ -n "${TEST_CMD_LANES[*]+x}" ] || TEST_CMD_LANES=()   # contrôlé par lanes_preflight
 
 provider_args() { # fournisseur rôle ; résultat dans PROVIDER_ARGS
   local server root roots own
@@ -1324,6 +1325,25 @@ from_active() {   # $1 = entrée de TEST_CMD_FROM : sa tâche est-elle cochée, 
   local id="${1%%=*}"
   [ "$id" = "${task_id:-}" ] || grep -E '^[[:space:]]*-[[:space:]]*\[[xX]\]' "$H/TODO.md" 2>/dev/null | grep -qF "[$id]"
 }
+# Le réglage, refusé ou annoncé au démarrage, par loop.sh ET par parallel.sh : quand tout est
+# coché, le chef certifie sans lancer d'ouvrier, donc sans le préflight de loop.sh.
+lanes_preflight() {
+  local entry count=0
+  case "$(declare -p TEST_CMD_LANES)" in
+    'declare -a '*) ;;
+    *) die "TEST_CMD_LANES must be a Bash array in project.sh, not a shell string" ;;
+  esac
+  [ "${#TEST_CMD_LANES[@]}" -gt 0 ] || return 0
+  # Vide, elle rendrait 0 : un couloir vert qui n'a rien joué.
+  for entry in ${TEST_CMD_LANES[@]+"${TEST_CMD_LANES[@]}"}; do
+    count=$((count + 1))
+    case "$entry" in *[![:space:]]*) ;; *) die "TEST_CMD_LANES: lane $count is empty in $H/project.sh: it would be green without testing anything" ;; esac
+  done
+  for entry in ${TEST_CMD_FROM[@]+"${TEST_CMD_FROM[@]}"}; do
+    case "${entry#*=}" in *[![:space:]]*) ;; *) die "TEST_CMD_FROM: the command of ${entry%%=*} is empty in $H/project.sh: as a lane, it would be green without testing anything" ;; esac
+  done
+  say "  $count test lane(s) (TEST_CMD_LANES), run at the same time and instead of TEST_CMD — they must not share a port, a database or a file they write (HARNESS_LANE is the lane number)"
+}
 lanes_init() {   # LANES : les commandes du moment, vide sans TEST_CMD_LANES
   local entry
   LANES=(${TEST_CMD_LANES[@]+"${TEST_CMD_LANES[@]}"}); LANE_GREEN=(); LANE_TIMES=()
@@ -1416,6 +1436,9 @@ VERIFY_LOG=""
 tests_pass()  {   # $1 = étiquette du run ; $2 = acceptance : ACCEPTANCE_CMD, dans son propre journal
   bounded_run "$PREFLIGHT_TIMEOUT" bash -c "${STOP_APP:-true}" >/dev/null 2>&1
   if type project_preverify >/dev/null 2>&1; then bounded_run "$VERIFY_TIMEOUT" project_preverify >/dev/null 2>&1; fi
+  # Le contenu que la suite va jouer : APRÈS les crochets, qui peuvent changer un fichier suivi.
+  # À chaque passage : un passage rouge a pu écrire ce qui rend le suivant vert.
+  [ "${2:-}" = acceptance ] || VERIFY_TREE="$(work_tree_sha)"
   # La sortie de la suite est GARDÉE. Jetée dans /dev/null, un code 11 disait « rouge
   # deux fois » sans jamais dire pourquoi, et il fallait rejouer TEST_CMD à la main
   # pour le savoir. Le dossier s'ignore lui-même (cf. logs/.gitignore) : `--rescue`
@@ -1513,8 +1536,6 @@ verify_suite() {   # $1 = contexte (tour N, sauvetage, complete) ; $2 = acceptan
   VERIFY_TREE=""
   t_all="$(date +%s)"
   while :; do
-    # À chaque passage : un passage rouge a pu écrire ce qui rend le suivant vert.
-    [ -n "${2:-}" ] || VERIFY_TREE="$(work_tree_sha)"
     t0="$(date +%s)"
     if tests_pass "$1 · run $i" "${2:-}"; then
       verdict=vert
@@ -1845,7 +1866,9 @@ rescue() {   # $1 = étiquette pour le message de commit
     say "❌ a test file was deleted: no automatic rescue"
     return 1
   fi
-  say "… tests before rescue (one full TEST_CMD pass, + VERIFY_RETRIES=${VERIFY_RETRIES:-1} full re-run(s) if red)"
+  lanes_init
+  if [ "${#LANES[@]}" -gt 0 ]; then say "… tests before rescue (one pass of ${#LANES[@]} test lanes, + VERIFY_RETRIES=${VERIFY_RETRIES:-1} re-run(s) if red)"
+  else say "… tests before rescue (one full TEST_CMD pass, + VERIFY_RETRIES=${VERIFY_RETRIES:-1} full re-run(s) if red)"; fi
   if verify_suite "rescue"; then
     # La vérification a pu NETTOYER l'arbre : un TEST_CMD qui compile régénère
     # des sorties de build suivies par git, à l'identique du commit. Il n'y a
@@ -2909,13 +2932,17 @@ paid_task() { [ -n "${1:-}" ] && case " $PAID_API_TASKS " in *" $1 "*) true ;; *
 # est cochée ou est celle de ce tour : une suite qui grandit avec le plan (tests
 # de bout en bout à partir de l'étape qui les crée). Sans tâche connue (sauvetage,
 # --check), seules les tâches cochées comptent. En couloirs : la même suite, à jouer
-# d'une seule commande, l'une après l'autre ; les parenthèses gardent à chacune son `cd`.
+# d'une seule commande, l'une après l'autre, chacune dans son `bash -c` comme chez la boucle.
+# Des parenthèses n'y suffisaient pas : un `#` final avalait la fermante, `&&` éteignait `set -e`.
 test_cmd_now() {
-  local entry cmd="$TEST_CMD"
+  local entry cmd="$TEST_CMD" n=0
   lanes_init
   if [ "${#LANES[@]}" -gt 0 ]; then
     cmd=""
-    for entry in ${LANES[@]+"${LANES[@]}"}; do cmd="$cmd${cmd:+ && }($entry)"; done
+    for entry in ${LANES[@]+"${LANES[@]}"}; do
+      n=$((n + 1)); entry=$(printf '%s\n' "$entry" | sed "s/'/'\\\\''/g")   # l'apostrophe se cite '\''
+      cmd="$cmd${cmd:+ && }HARNESS_LANE=$n bash -c '$entry'"
+    done
   else
     for entry in ${TEST_CMD_FROM[@]+"${TEST_CMD_FROM[@]}"}; do
       from_active "$entry" && cmd="$cmd && ${entry#*=}"
@@ -3436,14 +3463,10 @@ preflight() {
   for t in prompt.md TODO.md status.txt; do
     [ -f "$H/$t" ] || die "$H/$t missing: incomplete campaign (new repository? run ./$H/init.sh)"
   done
-  local suite_name=TEST_CMD suite_text="$TEST_CMD" lane_count=0
+  local suite_name=TEST_CMD suite_text="$TEST_CMD"
+  lanes_preflight
   if [ "${#TEST_CMD_LANES[@]}" -gt 0 ]; then
     suite_name=TEST_CMD_LANES; suite_text="$(printf '%s\n' ${TEST_CMD_LANES[@]+"${TEST_CMD_LANES[@]}"})"
-    # Vide, elle rendrait 0 : un couloir vert qui n'a rien joué.
-    for t in ${TEST_CMD_LANES[@]+"${TEST_CMD_LANES[@]}"}; do
-      lane_count=$((lane_count + 1)); [ -n "${t//[[:space:]]/}" ] || die "TEST_CMD_LANES: lane $lane_count is empty in $H/project.sh: it would be green without testing anything"
-    done
-    say "  $lane_count test lane(s) (TEST_CMD_LANES), run at the same time and instead of TEST_CMD — they must not share a port, a database or a file they write (HARNESS_LANE is the lane number)"
   fi
   [ -n "$suite_text" ] || die "TEST_CMD empty in $H/project.sh: the loop would have no way to verify a turn"
   # Un `exec` remplace le shell qui doit ATTESTER la fin de la suite (cf.
@@ -4383,7 +4406,8 @@ CONT
     # seule compilation de vérification. On ne se fie plus à la parole de
     # l'agent : un tour coûte des minutes, cette garantie coûte des secondes.
     runtime_set verifying verification "test suite of turn $turn"
-    say "… verifying the test suite (TEST_CMD)"
+    [ "${#TEST_CMD_LANES[@]}" -gt 0 ] && suite_setting=TEST_CMD_LANES || suite_setting=TEST_CMD
+    say "… verifying the test suite ($suite_setting)"
     if verify_suite "turn $turn"; then
       # Le VERT doit se dire, pas seulement le rouge : sans cette ligne,
       # `loop.log` ne contient un verdict que les jours où ça casse, et un
