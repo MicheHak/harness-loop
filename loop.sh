@@ -1666,6 +1666,65 @@ campaign_time() {
     $3 == "AUDIT"    { s = value("duree"); review += s ? s : calls; calls = 0 }
     END { review += calls; add("agent turns", agent); add("verification", verify); add("review", review); print out }' "$H/logs/turns.tsv" 2>/dev/null
 }
+# ── LE VERT RÉUTILISÉ ── un tour qui ne fait que cocher rejouait toute la suite et payait un
+# examen (#58). La preuve ne vit qu'en MÉMOIRE : une relance rejoue la suite, donc aucun
+# changement de project.sh entre deux sessions ne peut hériter d'un vert.
+PROOF_TREE=""; PROOF_CMD=""; PROOF_IGNORED=""; PROOF_TIME=""
+# Tout, sauf les documents du pilotage : un script rangé dans $H/ peut servir à la suite.
+OUTSIDE_PILOT=(":(top)" ":(exclude)$H/*.md" ":(exclude)$H/status.txt")
+# Ce que git ignore hors de $H/ (un dossier entier sur une ligne), séparé par des NUL.
+ignored_paths() { git ls-files -z -o -i --exclude-standard --directory -- ':(top)' ":(exclude)$H" 2>/dev/null; }
+proof_record() {   # $1 = la commande jouée ; après une suite verte ET le comptage des tests, qui écrit lui aussi
+  PROOF_TREE=""
+  [ -z "$VERIFY_FLAKED" ] || return 0
+  PROOF_CMD="$1"; PROOF_IGNORED="$(ignored_paths | tr '\0' '\n')"
+  # L'heure n'a que la seconde : attendre la suivante laisse derrière elle ce que la suite a écrit.
+  [ -z "$PROOF_IGNORED" ] || sleep 1
+  PROOF_TIME="$(date -u +%Y%m%d%H%M.%S)"; PROOF_TREE="$VERIFY_TREE"
+}
+# Au moindre doute, 1 : la suite est rejouée. VERIFY_TREE change ou se vide si une autre suite
+# (sauvetage, fin) a joué depuis. Un examen en attente ou dû garde le chemin complet.
+proof_holds() {   # $1 = la commande à jouer
+  local out mark="$H/logs/proof.mark"
+  [ -n "$PROOF_TREE" ] && [ "$PROOF_TREE" = "$VERIFY_TREE" ] && [ -z "$VERIFY_FLAKED" ] && [ "$PROOF_CMD" = "$1" ] || return 1
+  [ "$suite_red" -eq 0 ] && [ "$audit_pending" -eq 0 ] && [ "$audit_sha0" = "$before" ] && [ ! -s "$H/logs/unstable-tests" ] || return 1
+  git diff --quiet --ignore-submodules=none "$PROOF_TREE" HEAD -- ${OUTSIDE_PILOT[@]+"${OUTSIDE_PILOT[@]}"} 2>/dev/null || return 1
+  out="$(git status --porcelain --untracked-files=normal --ignore-submodules=none -- ${OUTSIDE_PILOT[@]+"${OUTSIDE_PILOT[@]}"} 2>/dev/null)" && [ -z "$out" ] || return 1
+  # Le contenu ignoré par git (.env, dépendances) n'est dans aucun arbre. `-cnewer` : un outil
+  # rend la date de modification qu'il veut, pas celle du changement.
+  out="the list of ignored files"
+  if [ "$PROOF_IGNORED" = "$(ignored_paths | tr '\0' '\n')" ]; then
+    [ -n "$PROOF_IGNORED" ] || return 0
+    out="$(TZ=UTC0 touch -t "$PROOF_TIME" "$mark" \
+      && ignored_paths | xargs -0 sh -c 'mark="$1"; shift; [ $# -eq 0 ] || find "$@" -cnewer "$mark"' sh "$mark" 2>&1)" || out="${out:-a failed check}"
+    rm -f "$mark"
+  fi
+  [ -n "$out" ] || return 0
+  say "ℹ nothing changed in git outside $H/, but files ignored by git did since the last green run ($(printf '%s\n' "$out" | head -1)) — the suite runs again"
+  return 1
+}
+# Rien à relire : le tour n'a touché que TODO.md, PROGRESS.md et status.txt, l'énoncé des tâches
+# est intact, aucune case n'est décochée, et chaque case cochée (il y en a une) est la mère (T5)
+# de sous-tâches (T5.1…) cochées par des tours d'AVANT, sans examen manquant. Toute autre case
+# cochée sans code est justement le cas suspect.
+only_parents_ticked() {
+  git diff --quiet "$before" HEAD -- ":(top)" ":(exclude)$H/TODO.md" ":(exclude)$H/PROGRESS.md" ":(exclude)$H/status.txt" 2>/dev/null || return 1
+  awk -v missing=" $(cut -f1 "$H/logs/review-missing" 2>/dev/null | tr '\n' ' ')" '
+    { sub(/\r$/, ""); id = ""; box = ($0 ~ /^[[:space:]]*-[[:space:]]*\[[ xX]\]/); ticked = ($0 ~ /^[[:space:]]*-[[:space:]]*\[[xX]\]/)
+      if (box && match($0, /\[[A-Za-z][A-Za-z]?[A-Za-z]?[0-9]+[A-Za-z0-9.-]*\]/)) id = substr($0, RSTART+1, RLENGTH-2)
+      if (box) sub(/\[[ xX]\]/, "[ ]") }
+    FILENAME == ARGV[1] {
+      line[FNR] = $0; was[FNR] = ticked; n = FNR
+      for (p = id; match(p, /\.[^.]*$/); ) {
+        p = substr(p, 1, RSTART-1); child[p] = 1
+        if (!ticked || index(missing, " " id " ")) unsettled[p] = 1
+      }
+      next
+    }
+    { m = FNR; if ($0 != line[FNR] || (was[FNR] && !ticked)) bad = 1
+      if (ticked && !was[FNR]) { closed = 1; if (!(id in child) || (id in unsettled)) bad = 1 } }
+    END { exit (bad || !closed || n != m) }' <(git show "$before:./$H/TODO.md" 2>/dev/null) "$H/TODO.md"
+}
 head_sha()    { git rev-parse HEAD 2>/dev/null || echo none; }
 # Sans liste, `sha256` lirait stdin et la boucle se figerait : on rend une
 # empreinte constante, le garde-fou se désactive de lui-même.
@@ -4520,10 +4579,16 @@ CONT
     # tenté — l'optimisation « comptage inutile » avait emporté avec elle la
     # seule compilation de vérification. On ne se fie plus à la parole de
     # l'agent : un tour coûte des minutes, cette garantie coûte des secondes.
-    runtime_set verifying verification "test suite of turn $turn"
-    [ "${#TEST_CMD_LANES[@]}" -gt 0 ] && suite_setting=TEST_CMD_LANES || suite_setting=TEST_CMD
-    say "… verifying the test suite ($suite_setting)"
-    if verify_suite "turn $turn"; then
+    suite_reused=0; turn_cmd="$(test_cmd_now)"
+    if proof_holds "$turn_cmd"; then
+      suite_reused=1   # annoncé plus bas : le sauvetage peut encore jouer la suite
+    else
+      runtime_set verifying verification "test suite of turn $turn"
+      [ "${#TEST_CMD_LANES[@]}" -gt 0 ] && suite_setting=TEST_CMD_LANES || suite_setting=TEST_CMD
+      say "… verifying the test suite ($suite_setting)"
+    fi
+    if [ "$suite_reused" -eq 1 ]; then :
+    elif verify_suite "turn $turn"; then
       # Le VERT doit se dire, pas seulement le rouge : sans cette ligne,
       # `loop.log` ne contient un verdict que les jours où ça casse, et un
       # tableau de bord ne peut pas distinguer « suite verte » de « la boucle
@@ -4606,6 +4671,7 @@ CONT
         elif [ "$COMMIT_MODE" = harness ] && dirty; then sans_test_pending=1; fi
       fi
       TESTS_BEFORE="$TESTS"
+      proof_record "$turn_cmd"
     else
       suite_red=$((suite_red + 1))
       # Même logique que pour un chantier rouge : le tour suivant sait réparer
@@ -4662,6 +4728,12 @@ CONT
     else
       dirty_red=0; COMMIT_REFUSED=0
     fi
+    # Le sauvetage d'une coche non commitée joue la suite, et change VERIFY_TREE.
+    if [ "$suite_reused" -eq 1 ] && [ "$VERIFY_TREE" = "$PROOF_TREE" ]; then
+      say "ℹ suite not re-run: this turn changed nothing outside $H/ and that content is already green, verified by the loop ($VERIFY_LOG)"
+      printf '%s\tT%s\tSUITE-REUSED\ttask=%s log=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "${task_id:-}" "$VERIFY_LOG" >> "$H/logs/turns.tsv"
+      event suite_reused task="${task_id:-}" log="$VERIFY_LOG"
+    fi
 
     # Un blocage DÉCLARÉ : l'étape n'a pas réussi, quoi qu'en disent la suite et
     # la case. Rien à examiner — c'est à l'humain.
@@ -4681,9 +4753,16 @@ CONT
     # CORRECTION qu'il déclenche, si.
     if [ "$AUDIT" != "0" ] && [ "$suite_red" -eq 0 ] \
        && [ "$(head_sha)" != "$before" ] && ! dirty; then
-      audit_dossier
-      run_audit "$audit_sha0"
-      audit_conclude
+      if [ "$suite_reused" -eq 1 ] && only_parents_ticked; then
+        say "ℹ no review for this turn: it changed no code, and ticked nothing but parent boxes whose subtasks earlier turns had ticked"
+        printf '%s\tT%s\tREVIEW-SKIPPED\ttask=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "${task_id:-}" >> "$H/logs/turns.tsv"
+        event review_skipped task="${task_id:-}"
+        audit_close
+      else
+        audit_dossier
+        run_audit "$audit_sha0"
+        audit_conclude
+      fi
     fi
   fi
 

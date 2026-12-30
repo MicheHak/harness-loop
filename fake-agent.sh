@@ -339,6 +339,14 @@ except Exception as e:
     git add -A >/dev/null 2>&1 && git commit -q -m "fake agent: another task [T$n]" >/dev/null 2>&1
     result success false 0.42 ;;
 
+  # ── Coche une case sans rien livrer d'autre . FAKE_TICK joue d'abord ce que
+  # le cas veut ajouter ; FAKE_TICK_DIRTY=1 laisse le commit à la boucle (COMMIT_MODE=harness) ──
+  tick-only)
+    eval "${FAKE_TICK:-:}"
+    tick_one; progress "T$n"
+    [ "${FAKE_TICK_DIRTY:-0}" = 1 ] || { git add -A && git commit -q -m "fake agent: box ticked [T$n]"; } >/dev/null 2>&1
+    result success false 0.05 ;;
+
   # ── Un tour purement documentaire : AUCUN signal ne doit crier ──
   commit-doc)
     tool Edit NOTES.md
