@@ -3915,7 +3915,7 @@ while [ "$turn" -lt "$MAX_TURNS" ]; do
   # NOUVELLE : le tableau de bord ignore ce qu'il ne connaît pas, rien ne casse.
   if [ "$CONTEXT_BUDGET" -gt 0 ] 2>/dev/null; then
     ctx="$(ctx_bytes)"
-    [ "$ctx" -gt "$CONTEXT_BUDGET" ] && say "⚠ mandatory reading path: $((ctx / 1024)) KB (budget: $((CONTEXT_BUDGET / 1024)) KB) — the heaviest: $(ctx_top) → summarise the logs, and \"./$H/loop.sh --archive-done\" between two sessions to move out the ticked batches; every turn pays for this weight again"
+    [ "$ctx" -gt "$CONTEXT_BUDGET" ] && say "⚠ mandatory reading path: $((ctx / 1024)) KB (budget: $((CONTEXT_BUDGET / 1024)) KB) — the heaviest: $(ctx_top) → summarise these files, or raise CONTEXT_BUDGET; every turn pays for this weight again"
     [ "$CONTEXT_POLICY" = fail ] && [ "$ctx" -gt "$CONTEXT_BUDGET" ] && die "mandatory context over budget (CONTEXT_POLICY=fail): $ctx > $CONTEXT_BUDGET bytes" 16
   fi
 

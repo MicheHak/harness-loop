@@ -1885,20 +1885,32 @@ fi
 
 if [ "$FILTER" = "" ] || case "model-drift" in *"$FILTER"*) true ;; *) false ;; esac; then
   echo "── Un alias de modèle qui change de version en cours de campagne ──"
-  d="$(setup model-drift)"; x=""
-  printf '# TODO\n\n- [ ] **[T1]** a\n- [ ] **[T2]** [model:sonnet] b\n- [ ] **[T3]** c\n- [ ] **[T4]** d\n' > "$d/harness/TODO.md"
-  git -C "$d" commit -qam "banc : une tâche à son propre modèle" >/dev/null 2>&1
-  # T2 demande le modèle de l'examinateur, qui en reçoit un autre : ni le tag ni l'autre rôle ne comptent.
-  drift_run() {   # deux tours ; les ⚠ de la session
-    ctl_run "$d" "commit-test commit-test commit-test commit-test" MAX_TURNS=2 AUDIT=1 MODEL=opus CLAUDE_REVIEW_MODEL=sonnet \
-      FAKE_MODEL=opus-1,sonnet-9,opus-2,opus-2 FAKE_AUDIT_MODEL=sonnet-1,sonnet-1,sonnet-1,sonnet-2
-    grep ' now runs ' "$d.out"
+  # Les appels d'une session précédente ; le modèle du tour vient du tag de la tâche, pas de MODEL.
+  drift_seed() {
+    mkdir -p "$1/logs"; printf '*\n' > "$1/logs/.gitignore"
+    printf '{"v":1,"kind":"%s","model":"%s","ran_model":"%s"}\n' attempt sonnet sonnet-9 attempt opus opus-1 \
+      review_call sonnet sonnet-1 > "$1/logs/events.jsonl"
   }
-  [ -z "$(drift_run)" ] || x="$x fausse-alerte"
-  [ "$(drift_run)" = '⚠ "opus" now runs opus-2, opus-1 until now (attempt): the model changed, the setting did not
+  d="$(setup model-drift)"; x=""; drift_seed "$d/harness"
+  printf '# TODO\n\n- [ ] **[T1]** [model:opus] a\n- [ ] **[T2]** b\n' > "$d/harness/TODO.md"
+  git -C "$d" commit -qam "banc : une tâche à son propre modèle" >/dev/null 2>&1
+  ctl_run "$d" "commit-test" AUDIT=1 MODEL=haiku CLAUDE_REVIEW_MODEL=sonnet FAKE_MODEL=opus-2 FAKE_AUDIT_MODEL=sonnet-2
+  [ "$(grep ' now runs ' "$d.out")" = '⚠ "opus" now runs opus-2, opus-1 until now (attempt): the model changed, the setting did not
 ⚠ "sonnet" now runs sonnet-2, sonnet-1 until now (review_call): the model changed, the setting did not' ] || x="$x glissement-tu"
-  [ "$(grep -c '"ran_model"' "$d/harness/logs/events.jsonl")" -eq 8 ] || x="$x appels"
-  verdict "model-drift (alias qui change de version : une ligne par rôle, rien pour un modèle choisi)" "$x" "$d"
+  [ "$(grep -c '"ran_model"' "$d/harness/logs/events.jsonl")" -eq 5 ] || x="$x appels"
+  verdict "model-drift (alias qui change de version : une ligne par rôle)" "$x" "$d"
+
+  x="$(
+    H="$ROOT/drift-unit"; SESSION=x; drift_seed "$H"; say() { printf '%s\n' "$*"; }
+    eval "$(sed -n -e '/^event()/,/^}/p' -e '/^model_drift_check()/,/^}/p' "$HERE/loop.sh")"
+    drift_call() { model_drift_check attempt "$1" "rc=0 ran_model=$2"; event attempt model="$1" result="rc=0 ran_model=$2"; }
+    # L'appel d'avant était sous un autre nom, et l'examinateur reçoit autre chose sous celui-ci.
+    [ -z "$(drift_call sonnet sonnet-9)" ] || printf ' modele-de-tache'
+    [ -z "$(drift_call haiku haiku-1)" ] || printf ' premier-appel'
+    case "$(drift_call opus opus-2)" in *'"opus" now runs opus-2'*) ;; *) printf ' glissement-tu' ;; esac
+    [ -z "$(drift_call opus opus-2)" ] || printf ' repete'
+  )"
+  [ -z "$x" ] && ok "model-drift-unit (rien pour un modèle choisi, ni une seconde fois)" || ko "model-drift-unit :$x"
 
   if python3 -c 'import json' >/dev/null 2>&1; then test_python=python3; else test_python=python; fi
   printf '%s\n' '{"type":"assistant","message":{"model":"<synthetic>","content":[]}}' \

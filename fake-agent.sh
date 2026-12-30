@@ -137,10 +137,8 @@ if [ "$n" -le "${#list[@]}" ]; then scenario="${list[$((n - 1))]}"
 elif [ "$is_audit" -eq 1 ]; then scenario="audit-clean"
 else scenario="nothing"; fi
 
-# FAKE_MODEL / FAKE_AUDIT_MODEL : le nom réel du modèle, que Claude écrit dans chaque
-# message. « a,b » : un nom par appel.
+# FAKE_MODEL / FAKE_AUDIT_MODEL : le nom réel du modèle, que Claude écrit dans chaque message.
 if [ "$is_audit" -eq 1 ]; then model="${FAKE_AUDIT_MODEL:-}"; else model="${FAKE_MODEL:-}"; fi
-model="$(printf '%s' "$model" | cut -d, -f"$n")"
 model="${model:+\"model\":\"$model\",}"
 emit() {
   if [ "${FAKE_OMIT_USAGE:-0}" = 1 ]; then
