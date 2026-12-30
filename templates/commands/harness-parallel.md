@@ -17,6 +17,7 @@ Tu pilotes le chantier parallèle du harness (`@@HARNESS@@/parallel.sh`). Argume
 - `./@@HARNESS@@/parallel.sh N --check` : branche, arbre propre, cases identifiées, worktrees possibles.
 - `./@@HARNESS@@/loop.sh --check` s'il n'a jamais tourné ici : c'est lui qui scelle le compte de tests de départ.
 - La suite du projet doit supporter des exécutions SIMULTANÉES (une par worktree). Port fixe, base partagée, `STOP_APP` qui tue au nom du processus : autant de raisons de rester en séquentiel, sauf si `project.sh` les tire de `HARNESS_SLOT` (le poste de l'ouvrier, 1 à N ; 0 chez le chef) — dis-le franchement si tu le détectes dans `project.sh`.
+- `DOCKER_MODE` actif : le chef refuse de partir sans `PARALLEL_ISOLATED=1` dans `project.sh`. C'est l'attestation que la suite supporte ces exécutions simultanées : fais-la poser par l'utilisateur, ne la pose jamais toi-même pour passer le refus.
 
 ## 3. Lancer, en arrière-plan
 

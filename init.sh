@@ -821,6 +821,8 @@ AUDIT_MAX_ROUNDS="\${AUDIT_MAX_ROUNDS:-3}"
 # SIMULTANÉES (une par worktree, plus l'intégration) : un port fixe, une base
 # partagée ou un STOP_APP qui tue large l'interdisent — à régler ici, avec
 # HARNESS_SLOT (1 à N chez les ouvriers, 0 sinon) : export PORT=\$((5000 + HARNESS_SLOT))
+# Une fois que c'est vrai, PARALLEL_ISOLATED=1 l'atteste : exigé avec DOCKER_MODE.
+PARALLEL_ISOLATED="\${PARALLEL_ISOLATED:-0}"
 PARALLEL_MAX="\${PARALLEL_MAX:-4}"
 # Tours au plus par ouvrier : large pour UNE tâche et son examen.
 WORKER_MAX_TURNS="\${WORKER_MAX_TURNS:-12}"

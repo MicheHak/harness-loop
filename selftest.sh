@@ -2555,11 +2555,12 @@ EOF
   fi
 
   # Le proxy seul : un hôte listé passe, un autre reçoit 403 (HTTP et CONNECT),
-  # tout est consigné, et il s'arrête quand le verrou disparaît.
+  # tout est consigné, et il s'arrête quand le verrou disparaît — ou change de main entre
+  # deux regards : une boucle tuée net puis relancée aussitôt gardait l'ancien proxy en vie.
   if cap_want capacites-proxy-unitaire; then
     mkdir -p "$ROOT/proxy-unitaire"
     if out="$("$cap_py" - "$HERE/egress-proxy.py" "$ROOT/proxy-unitaire" 2>&1 <<'PY'
-import os, socket, subprocess, sys, threading, time
+import os, shutil, socket, subprocess, sys, threading, time
 proxy, work = sys.argv[1], sys.argv[2]
 os.makedirs(work + "/lock", exist_ok=True)
 up = socket.socket(); up.bind(("127.0.0.1", 0)); up.listen(1)
@@ -2567,11 +2568,21 @@ def serve():
     c, _ = up.accept(); c.recv(65536)
     c.sendall(b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok"); c.close()
 threading.Thread(target=serve, daemon=True).start()
-p = subprocess.Popen([sys.executable, proxy, "--port-file", work + "/port", "--log", work + "/log",
-                      "--watch", work + "/lock", "127.0.0.1"])
-for _ in range(150):
-    if os.path.exists(work + "/port"): break
-    time.sleep(0.1)
+def lock(owner):
+    os.makedirs(work + "/lock", exist_ok=True)
+    with open(work + "/lock/info", "w") as f: f.write("pid=%d\n" % owner)
+def start():
+    if os.path.exists(work + "/port"): os.remove(work + "/port")
+    p = subprocess.Popen([sys.executable, proxy, "--port-file", work + "/port", "--log", work + "/log",
+                          "--watch", work + "/lock", "127.0.0.1"])
+    for _ in range(150):
+        if os.path.exists(work + "/port"): break
+        time.sleep(0.1)
+    return p
+def gone(p, error):
+    try: p.wait(timeout=10)
+    except subprocess.TimeoutExpired: p.kill(); errors.append(error)
+p = start()
 port = int(open(work + "/port").read())
 def ask(req):
     s = socket.create_connection(("127.0.0.1", port), timeout=10); s.sendall(req); data = b""
@@ -2590,12 +2601,15 @@ if b" 403 " not in r: errors.append("deny-connect=%r" % r)
 log = open(work + "/log", encoding="utf-8").read()
 if "DENY\tdenied.invalid:443" not in log or "ALLOW\t127.0.0.1:" not in log: errors.append("log=%r" % log)
 os.rmdir(work + "/lock")
-try: p.wait(timeout=10)
-except subprocess.TimeoutExpired: p.kill(); errors.append("survit-au-verrou")
+gone(p, "survit-au-verrou")
+lock(1); p = start(); time.sleep(2)
+if p.poll() is not None: errors.append("parti-sous-son-verrou")
+shutil.rmtree(work + "/lock"); lock(2)
+gone(p, "survit-au-verrou-repris")
 print(" ".join(errors)); sys.exit(1 if errors else 0)
 PY
 )"; then
-      ok "capacites-proxy-unitaire (hôte listé : 200 ; autre : 403 en HTTP et CONNECT ; journal ; arrêt avec le verrou)"
+      ok "capacites-proxy-unitaire (hôte listé : 200 ; autre : 403 en HTTP et CONNECT ; journal ; arrêt avec le verrou, même repris aussitôt)"
     else
       ko "capacites-proxy-unitaire : $out"
     fi

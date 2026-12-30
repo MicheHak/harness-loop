@@ -892,7 +892,7 @@ Tout ce qui suit est mécanique, et éprouvé au banc (`selftest.sh capacites`) 
   et la consigne de chaque tour aussi.
 - **Le proxy de sortie** (`egress-proxy.py`, bibliothèque standard Python) :
   démarré une fois par session sur 127.0.0.1, arrêté avec la boucle — ou de
-  lui-même si le verrou disparaît. Il écrit `logs/egress.env` (`HTTPS_PROXY`,
+  lui-même si le verrou disparaît ou passe à une autre boucle. Il écrit `logs/egress.env` (`HTTPS_PROXY`,
   `HTTP_PROXY`, `NO_PROXY=localhost,127.0.0.1,::1`, `NODE_USE_ENV_PROXY=1`),
   que les commandes de l'agent chargent par `BASH_ENV` et `CLAUDE_ENV_FILE`. Le
   CLI lui-même n'est pas proxifié : son trafic vers son fournisseur ne passe pas
@@ -959,9 +959,36 @@ commandes n'ont **aucun** réseau, proxy local compris. Le seul interrupteur,
 ouvre tous les hôtes d'un coup, et que son shell honore alors le proxy dépend
 de l'environnement que Codex lui transmet (`shell_environment_policy`) — non
 vérifié. Docker sous ce bac à sable n'est pas documenté. Codex en **examinateur** n'est pas concerné : en lecture seule, il ne
-reçoit jamais la clé. `parallel.sh` refuse tous ces réglages sauf
-`BLOCKERS_SECTION` : la clé resterait dans l'environnement du coordinateur, la
-suite intégrée ignorerait `TEST_CMD_FROM`, et N piles Docker se disputeraient les mêmes ports.
+reçoit jamais la clé.
+
+### Avec le chantier parallèle
+
+`parallel.sh` refuse `PAID_API_TASKS` (la clé resterait dans l'environnement du
+coordinateur) et `TEST_CMD_FROM` (la suite intégrée l'ignorerait). Il accepte :
+
+- **`ALLOWED_HOSTS`.** Chaque ouvrier démarre son propre proxy, sur un port libre,
+  avec son journal, gardé dans `logs/parallel/logs/<tâche>-r<rejeu>/egress.log`. Le
+  chef n'en a pas : le proxy ne vise que les commandes d'un agent, et il n'en lance
+  aucun. La suite de tests n'est donc PAS filtrée, ni chez l'ouvrier, ni à
+  l'intégration — comme avec `loop.sh` seul : elle exécute pourtant du code écrit par
+  l'agent, et seul le pare-feu décrit plus haut la retient.
+- **`DOCKER_MODE`**, si `project.sh` pose **`PARALLEL_ISOLATED=1`** : le projet atteste
+  que sa suite supporte plusieurs exécutions simultanées (une par ouvrier, plus
+  l'intégration). Sans lui, refus. Le moteur ne vérifie pas l'attestation ; ports, noms
+  de conteneurs et volumes se tirent de `HARNESS_SLOT` (« Le poste », plus bas) :
+
+  ```bash
+  export COMPOSE_PROJECT_NAME="app-$HARNESS_SLOT"
+  export DB_PORT=$((5400 + HARNESS_SLOT))
+  PARALLEL_ISOLATED=1
+  ```
+
+  Le moteur n'arrête aucun conteneur : ce qu'une suite laisse tourner survit au
+  worktree de l'ouvrier. À elle de faire son ménage, ou à `project_preverify`, joué
+  avant chaque passage au poste de celui qui vérifie. L'exigence d'une VM est contrôlée
+  par chaque ouvrier, pas par `parallel.sh --check` : lancer d'abord `loop.sh --check`,
+  sinon le refus n'apparaît que dans `logs/parallel/worker-<tâche>.out`, et le chantier
+  s'arrête en code 20.
 
 ## Le chantier parallèle — plusieurs tâches de front (`parallel.sh`)
 
@@ -1070,7 +1097,8 @@ vérification d'intégration reste séquentielle (si la suite dure 10 minutes, l
 gain plafonne — Amdahl) ; et la suite du projet doit supporter N exécutions
 SIMULTANÉES (une par worktree) — un port fixe, une base partagée ou un
 `STOP_APP` qui tue au nom du processus l'interdisent : les tirer de
-`HARNESS_SLOT` (« Le poste », plus haut). Réglages :
+`HARNESS_SLOT` (« Le poste », plus haut). Avec `DOCKER_MODE`, le chef exige que le
+projet l'atteste par `PARALLEL_ISOLATED=1`. Autres réglages :
 `PARALLEL_MAX` (plafond machine), `WORKER_MAX_TURNS`, `PAR_REPLAY_MAX`,
 `PAR_POLL` — dans `project.sh` ou l'environnement.
 

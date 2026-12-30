@@ -47,6 +47,8 @@
 #                         can still overshoot it together)
 #   PAR_REPLAY_MAX=1      retries of a task before stopping on a permanent failure
 #   PAR_POLL=5            seconds between two inspections of the workers
+#   PARALLEL_ISOLATED=1   declares that the test suite supports simultaneous runs
+#                         (HARNESS_SLOT); a project with DOCKER_MODE must set it
 #
 # Exit codes:
 #   0   campaign finished (COMPLETE verified), or nothing to do
@@ -473,12 +475,16 @@ if [ "$N" -gt "$PARALLEL_MAX" ]; then
 fi
 
 [ -n "$TEST_CMD" ] || die "TEST_CMD empty in $H/project.sh: without a test suite, nothing can be verified"
-# Les capacités du projet (cf. loop.sh) ne sont tenues que par la boucle seule :
-# ici, la clé resterait dans l'environnement du coordinateur, la suite intégrée
-# ignorerait TEST_CMD_FROM, et N piles Docker se disputeraient les mêmes ports.
-if [ -n "${ALLOWED_HOSTS:-}${PAID_API_TASKS:-}" ] || [ "${DOCKER_MODE:-off}" != off ] \
-   || [ -n "${TEST_CMD_FROM[*]+x}" ]; then
-  die "project capabilities (ALLOWED_HOSTS, DOCKER_MODE, PAID_API_TASKS, TEST_CMD_FROM) are not supported by parallel.sh — run the campaign with loop.sh"
+# Deux capacités du projet (cf. loop.sh) ne sont tenues que par la boucle seule : ici, la clé
+# resterait dans l'environnement du coordinateur, et la suite intégrée ignorerait TEST_CMD_FROM.
+if [ -n "${PAID_API_TASKS:-}" ] || [ -n "${TEST_CMD_FROM[*]+x}" ]; then
+  die "project capabilities PAID_API_TASKS and TEST_CMD_FROM are not supported by parallel.sh — run the campaign with loop.sh"
+fi
+# ALLOWED_HOSTS n'a rien à régler ici : le proxy filtre les commandes d'un AGENT, et chaque
+# ouvrier démarre le sien ; le chef n'a pas d'agent, et sa suite sort sans filtre comme dans loop.sh.
+# Docker, lui, partage ports, noms et volumes entre les N+1 suites : seul le projet sait s'il les sépare.
+if [ "${DOCKER_MODE:-off}" != off ] && [ "${PARALLEL_ISOLATED:-0}" != 1 ]; then
+  die "DOCKER_MODE=$DOCKER_MODE needs a test suite that supports simultaneous runs (one per worker, plus the integration): derive its ports, container names and volumes from HARNESS_SLOT, then set PARALLEL_ISOLATED=1 in $H/project.sh — or run the campaign with loop.sh"
 fi
 # Chaque ouvrier la jouerait à SON COMPLETE, sur une campagne réduite à une tâche.
 [ -z "${ACCEPTANCE_CMD:-}" ] || die "ACCEPTANCE_CMD is not supported by parallel.sh: each worker would run it on its one-task campaign — unset it here, then run loop.sh once the parallel run is COMPLETE"

@@ -1537,14 +1537,98 @@ EOS
   [ -z "$x" ] && ok "par-id-repris (ancien « integrated » ignoré, la tâche est refaite)" \
               || { ko "par-id-repris :$x"; tail -6 "$d.par.out"; }
 
-  # Les capacités du projet ne sont tenues que par loop.sh : refusées ici.
-  d="$(setup par-capacites)"
+  # ── Les capacités que loop.sh seul sait tenir : refusées, même suite isolée ──
+  d="$(setup par-capacites)"; x=""
   par_todo "$d" '- [ ] **[T1]** [P] première'
-  printf "TEST_CMD_FROM=('T1=true')\n" >> "$d/harness/project.sh"
-  ( cd "$d" && git add -A && git commit -qm 'banc : capacité' ) >/dev/null 2>&1
-  ( cd "$d" && bash ./harness/parallel.sh 1 --check > "$d.check.out" 2>&1 ); got=$?
-  { [ "$got" -eq 1 ] && grep -q 'not supported by parallel.sh' "$d.check.out"; } \
-    && ok "par-capacites (TEST_CMD_FROM refusé : loop.sh seul les tient)" || ko "par-capacites code=$got"
+  cp "$d/harness/project.sh" "$d.project"
+  for v in "TEST_CMD_FROM=('T1=true')" 'PAID_API_TASKS="T1"'; do
+    { cat "$d.project"; printf 'PARALLEL_ISOLATED=1\n%s\n' "$v"; } > "$d/harness/project.sh"
+    ( cd "$d" && git commit -qam 'banc : capacité' ) >/dev/null 2>&1
+    ( cd "$d" && bash ./harness/parallel.sh 1 --check > "$d.check.out" 2>&1 ); got=$?
+    { [ "$got" -eq 1 ] && grep "${v%%=*}" "$d.check.out" | grep -q 'not supported by parallel.sh'; } || x="$x ${v%%=*}(code=$got)"
+  done
+  [ -z "$x" ] && ok "par-capacites (TEST_CMD_FROM et PAID_API_TASKS refusés : loop.sh seul les tient)" \
+              || { ko "par-capacites :$x"; tail -4 "$d.check.out"; }
+
+  # ── Docker : refusé tant que le projet n'atteste pas une suite isolée, puis accepté ──
+  # Le docker du cas est un FAUX, premier du PATH, qui note le poste de l'appelant ; un appel
+  # qui lui échapperait viserait un port fermé (DOCKER_HOST), jamais le démon de la machine.
+  d="$(setup par-docker)"; x=""
+  par_todo "$d" '- [ ] **[T1]** [P] première' '- [ ] **[T2]** [P] deuxième'
+  mkdir -p "$d.bin"
+  printf '#!/usr/bin/env bash\necho "$HARNESS_SLOT $*" >> "%s.calls"\n' "$d" > "$d.bin/docker"; chmod +x "$d.bin/docker"
+  cp "$d/harness/project.sh" "$d.project"
+  for v in '' PARALLEL_ISOLATED=0 PARALLEL_ISOLATED=1; do
+    { cat "$d.project"; printf 'DOCKER_MODE=harness\n%s\n' "$v"; } > "$d/harness/project.sh"
+    ( cd "$d" && git commit -qam 'banc : docker' ) >/dev/null 2>&1
+    ( PATH="$d.bin:$PATH"; export PATH
+      ENV="DOCKER_ALLOW_NON_VM=1 DOCKER_HOST=tcp://127.0.0.1:1" PAR_TEST_CMD='docker compose up && bash run-tests.sh' \
+        run_par "$d" 2 'commit-task complete' ); got=$?
+    [ "$v" != PARALLEL_ISOLATED=1 ] || break
+    { [ "$got" -eq 1 ] && grep 'DOCKER_MODE=harness' "$d.par.out" | grep -q 'set PARALLEL_ISOLATED=1 in harness/project.sh'; } \
+      || x="$x refus[$v]=$got"
+    [ ! -e "$d.calls" ] && [ "$(wt_count "$d")" -eq 1 ] || x="$x parti-malgre-le-refus[$v]"
+  done
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  [ "$(sort -u "$d.calls" 2>/dev/null | tr '\n' ';')" = '0 compose up;1 compose up;2 compose up;' ] \
+    || x="$x appels=$(sort -u "$d.calls" 2>/dev/null | tr '\n' ';')"
+  [ -z "$x" ] && ok "par-docker (refusé sans PARALLEL_ISOLATED=1, qui le nomme ; avec, un poste par suite)" \
+              || { ko "par-docker :$x"; tail -8 "$d.par.out"; }
+
+  # ── Réseau filtré : un proxy, un port et un journal par ouvrier ; arrêt puis reprise ──
+  # L'agent note le proxy reçu, attend celui de l'autre ouvrier (les deux vivent donc
+  # ensemble), puis vise un hôte à SON nom : le refus doit être chez lui, et nulle part ailleurs.
+  d="$(setup par-egress)"; x=""
+  if python3 -c 'import socketserver' >/dev/null 2>&1; then par_py=python3; else par_py=python; fi
+  cat > "$d/harness/probe.sh" <<'EOS'
+#!/usr/bin/env bash
+if [ "${1:-}" = -p ]; then
+  w="$(basename "$PWD")"; run=1; [ ! -e ../par-egress.resumed ] || run=2; base="../par-egress.run$run"; i=0
+  echo "$w ${HTTP_PROXY:-none}" >> "$base"
+  until [ "$(sort -u "$base" | grep -c .)" -ge 2 ] || [ "$i" -ge 240 ]; do sleep 1; i=$((i+1)); done
+  "$PROBE_PY" -c 'import sys, urllib.error, urllib.request
+try:
+    urllib.request.urlopen(sys.argv[1], timeout=20); print("200")
+except urllib.error.HTTPError as e:
+    print(e.code)
+except Exception as e:
+    print("error", type(e).__name__)' "http://$w-run$run.invalid/" 2>&1 | tr -d '\r' | sed "s/^/$w /" >> "$base.codes"
+  until [ "$(grep -c . "$base.codes")" -ge 2 ] || [ "$i" -ge 240 ]; do sleep 1; i=$((i+1)); done
+  if [ "$run" = 1 ]; then
+    touch ../par-egress/harness/logs/parallel/stop
+    until [ -e harness/.lock/stop ] || [ "$i" -ge 240 ]; do sleep 1; i=$((i+1)); done
+  fi
+fi
+exec ./harness/fake-agent.sh "$@"
+EOS
+  chmod +x "$d/harness/probe.sh"
+  printf 'ALLOWED_HOSTS="allowed.invalid"\n' >> "$d/harness/project.sh"
+  ( cd "$d" && git add -A && git commit -qm 'banc : réseau filtré' ) >/dev/null 2>&1
+  par_todo "$d" '- [ ] **[T1]** [P] première' '- [ ] **[T2]** [P] deuxième'
+  for run in 1 2; do
+    want=130; [ "$run" = 1 ] || { want=0; touch "$d.resumed"; }
+    ENV="AGENT_BIN=./harness/probe.sh PROBE_PY=$par_py" \
+      PAR_TEST_CMD='echo "${HTTP_PROXY:-none}" >> ../par-egress.suite; bash run-tests.sh' \
+      run_par "$d" 2 'nothing commit-task complete'; got=$?
+    [ "$got" -eq "$want" ] || x="$x run$run=$got"
+    ports="$(sed -n 's|.* http://127\.0\.0\.1:\([0-9][0-9]*\)$|\1|p' "$d.run$run" 2>/dev/null | sort -u)"
+    [ "$(printf '%s\n' "$ports" | grep -c .)" -eq 2 ] || x="$x ports-run$run=[$(tr '\n' ';' < "$d.run$run" 2>/dev/null)]"
+    [ "$(sort -u "$d.run$run.codes" 2>/dev/null | tr '\n' ';')" = 'par-egress-par-t1 403;par-egress-par-t2 403;' ] \
+      || x="$x sondes-run$run=[$(tr '\n' ';' < "$d.run$run.codes" 2>/dev/null)]"
+    for p in $ports; do
+      "$par_py" -c 'import socket, sys; socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=3)' "$p" 2>/dev/null \
+        && x="$x proxy-survit-run$run"
+    done
+  done
+  for t in 1 2; do
+    [ "$(cut -f2,3 "$d/harness/logs/parallel/logs/T$t-r0/egress.log" 2>/dev/null | tr -d '\r' | sort -u | tr '\t\n' ' ;')" = \
+      "DENY par-egress-par-t$t-run1.invalid:80;DENY par-egress-par-t$t-run2.invalid:80;" ] || x="$x journal-T$t"
+  done
+  # Le chef n'a pas d'agent, donc pas de proxy ; aucune suite n'en reçoit un, comme dans loop.sh.
+  [ ! -e "$d/harness/logs/egress.port" ] || x="$x proxy-chez-le-chef"
+  [ "$(sort -u "$d.suite" 2>/dev/null)" = none ] || x="$x suite-proxifiee"
+  [ -z "$x" ] && ok "par-egress (deux ouvriers : deux proxys, deux ports, deux journaux ; aucun ne survit, ni à l'arrêt ni à la fin)" \
+              || { ko "par-egress :$x"; tail -8 "$d.par.out"; cat "$d"/harness/logs/parallel/logs/T?-r0/egress.log 2>/dev/null; }
 
   # ── VERIFY_RETRIES au chef, aligné sur verify_suite (#34) ──
   # Suite rouge chez le CHEF seulement (l'ouvrier n'a pas de logs/parallel), runs
