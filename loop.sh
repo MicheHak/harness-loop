@@ -54,6 +54,7 @@
 #  21 clé d'API écrite dans le dépôt (PAID_API_TASKS) — rien n'est commité par-dessus
 #  22 examens manquants : REVIEW_UNAVAILABLE_MAX indisponibles d'affilée, ou COMPLETE avec un examen jamais fait, dû, ou laissé avec des retouches (logs/review-missing)
 #  23 COMPLETE vérifié, mais la suite d'acceptation cachée (ACCEPTANCE_CMD) est rouge — travail gardé
+#  24 ouvrier de parallel.sh dont project.sh n'accorde pas à l'agent les droits lus par le chef — rien n'a tourné
 # 130 arrêt : signal (Ctrl-C, TERM, --stop-now — agent interrompu) ou --stop (l'agent finit, rien n'est vérifié)
 # Usage (depuis la racine ou n'importe où) :
 #   ./harness/loop.sh [--check | --status | --reset | --rescue | --pause | --stop | --stop-now
@@ -192,6 +193,40 @@ if ! bash -n "$H/project.sh" 2>/dev/null; then
 fi
 # shellcheck disable=SC1090
 . "$H/project.sh" || { echo "❌ $H/project.sh failed to load" >&2; exit 1; }
+
+# Ce que project.sh vient d'accorder à l'agent, une ligne « RÉGLAGE=valeur » chacun. parallel.sh
+# découpe cette fonction : chef et ouvrier jugent leur PROPRE lecture avec la même règle.
+agent_rights() (   # $@ = racines du dépôt, écrites @root@ : `$PWD/secret` dit la même chose des deux côtés
+  set +u -f; IFS=$' \t\n'; forms=()
+  for root in "$@"; do
+    forms=(${forms[@]+"${forms[@]}"} "$root" "$(cd "$root" && pwd -P)" "$(cd "$root" && pwd -W 2>/dev/null)")
+  done
+  for name in ALLOWED_HOSTS DOCKER_MODE DOCKER_IMAGES DOCKER_ALLOW_NON_VM DISALLOWED DISALLOWED_PATTERNS; do
+    ref="$name[@]"; set -- "${!ref}"; count=$#; value="$*"
+    case "$name" in DOCKER_MODE) : "${value:=off}" ;; DOCKER_ALLOW_NON_VM) : "${value:=0}" ;; esac
+    for form in ${forms[@]+"${forms[@]}"}; do [ -z "$form" ] || value=${value//"$form"/@root@}; done
+    value=${value//$'\n'/ }
+    # Un motif garde ses espaces : `Bash(git  push:*)` ne refuse pas ce que refuse `Bash(git push:*)`.
+    # shellcheck disable=SC2086 # découpage voulu
+    [ "$name" = DISALLOWED_PATTERNS ] || { set -- $value; value="$*"; }
+    # La boucle ne lit que le premier élément d'un tableau : il ne vaut pas la chaîne de même texte.
+    [ "$count" -lt 2 ] || value="$value [$count]"
+    printf '%s=%s\n' "$name" "$value"
+  done
+)
+# Chez un ouvrier seulement. HARNESS_PARENT_RIGHTS : la racine du chef, puis ses agent_rights.
+# Retirée de l'environnement : une suite qui lance elle-même un loop.sh n'est pas un ouvrier.
+rights_gate() {
+  local parent="${HARNESS_PARENT_RIGHTS:-}" own changed
+  unset HARNESS_PARENT_RIGHTS
+  [ -n "$parent" ] || return 0
+  own="$(agent_rights "$PWD" "${parent%%$'\n'*}")"; parent="${parent#*$'\n'}"
+  [ "$own" != "$parent" ] || return 0
+  changed="$(printf '%s\n' "$own" "$parent" | sort | uniq -u | sed 's/=.*//' | sort -u | tr '\n' ' ')"
+  echo "❌ agent rights differ from the coordinator: ${changed% }" >&2
+  exit 24
+}
+rights_gate
 
 # Les marqueurs BLOQUANTS : un examen qui a touché Git (17), un arrêt de
 # processus non confirmé (18). Ils interdisent tout ce qui relancerait,

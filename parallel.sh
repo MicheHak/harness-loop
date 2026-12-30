@@ -90,7 +90,7 @@ cd "$HERE/.." || exit 1
 
 [ -f "$H/loop.sh" ] || { echo "❌ $H/loop.sh missing: incomplete copy of the harness" >&2; exit 1; }
 # Un fichier de contrôle modifié par un tour et pas restauré (cf. loop.sh) : avant de lire project.sh.
-eval "$(sed -n '/^control_sum()/p; /^control_gate()/,/^}/p' "$H/loop.sh")"
+eval "$(sed -n '/^control_sum()/p; /^control_gate()/,/^}/p; /^agent_rights()/,/^)/p' "$H/loop.sh")"
 case " $* " in *" --check "*|*" --stop "*|*" --status "*|*" --clean "*) ;; *) control_gate ;; esac
 if [ ! -f "$H/project.sh" ]; then
   echo "❌ $H/project.sh missing — run \"./$H/init.sh\" first" >&2; exit 1
@@ -105,6 +105,8 @@ fi
 export HARNESS_SLOT=0
 # shellcheck disable=SC1090
 . "$H/project.sh" || { echo "❌ $H/project.sh failed to load" >&2; exit 1; }
+# Les droits que cette lecture accorde à l'agent, prouvés par chaque ouvrier après la sienne (rights_gate).
+PARENT_RIGHTS="$PWD"$'\n'"$(agent_rights "$PWD")"
 
 # Les marqueurs BLOQUANTS de loop.sh valent aussi pour le chef : intégrer ou
 # lancer des ouvriers par-dessus serait exactement ce qu'ils interdisent.
@@ -158,7 +160,7 @@ eval "$(sed -n '/^campaign_signals()/,/^}/p; /^ignored_code()/,/^}/p; /^collect_
 eval "$(sed -n '/^blocker_entry()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^pause_requested()/p; /^stop_requested()/p; /^runtime_write()/,/^}/p; /^heartbeat_start()/,/^}/p; /^detect_provider()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^cmd_words()/p; /^cmd_scripts()/,/^}/p; /^control_name()/,/^}/p; /^control_init()/,/^}/p; /^control_sums()/p' "$H/loop.sh")"
-for fn in control_gate cmd_words cmd_scripts control_name control_sums control_init stop_agent_tree bounded_run verify_script test_count dirty tests_declarations campaign_name seal_field seal_is_current seal_check prot_sha on_exit_hook review_missing_gate audit_reopen flake_reminder campaign_time campaign_signals ignored_code collect_why blocker_entry pause_requested stop_requested runtime_write heartbeat_start detect_provider; do
+for fn in control_gate agent_rights cmd_words cmd_scripts control_name control_sums control_init stop_agent_tree bounded_run verify_script test_count dirty tests_declarations campaign_name seal_field seal_is_current seal_check prot_sha on_exit_hook review_missing_gate audit_reopen flake_reminder campaign_time campaign_signals ignored_code collect_why blocker_entry pause_requested stop_requested runtime_write heartbeat_start detect_provider; do
   [ "$(type -t "$fn")" = function ] || {
     echo "❌ cannot extract \"$fn\" from $H/loop.sh (engine modified?) — re-run ./$H/lint.sh" >&2
     exit 1
@@ -596,7 +598,9 @@ tests_allowance_for() { [ -n "$1" ] && printf '%s\n' "$TODO_DECL" | awk -v id="$
 
 # ── Un ouvrier part : worktree + branche + campagne réduite + loop.sh ───────
 launch_worker() {   # $1 = id, $2 = worktree, $3 = slug — lance loop.sh et enregistre
-  local slot; slot="$(slot_for "$1")"
+  local slot; engine_match "$1" "$2" || return 1
+  slot="$(slot_for "$1")"
+  trec_set "$1" launched_from "$(trec_get "$1" status)"   # interrupted (gardé) | preparing (neuf)
   trec_set "$1" slot "$slot"
   # `launching` AVANT le fork : un chef tué entre les deux ne doit pas faire
   # croire à la reprise que « rien n'a tourné » (revue croisée, tour 2).
@@ -606,39 +610,45 @@ launch_worker() {   # $1 = id, $2 = worktree, $3 = slug — lance loop.sh et enr
   # elle salirait l'arbre à chaque tour (piège documenté au banc).
   (
     # shellcheck disable=SC2086 # WORKER_CAPS : des paires clé=valeur sans espace
-    cd "$2" && env HARNESS_NO_ON_EXIT=1 HARNESS_SLOT="$slot" MAX_TURNS="$WORKER_MAX_TURNS" $WORKER_CAPS bash "./$H/loop.sh" \
+    cd "$2" && env HARNESS_NO_ON_EXIT=1 HARNESS_SLOT="$slot" HARNESS_PARENT_RIGHTS="$PARENT_RIGHTS" MAX_TURNS="$WORKER_MAX_TURNS" $WORKER_CAPS bash "./$H/loop.sh" \
       > "$PDIR/worker-$3.out" 2>&1
     printf '%s\n' "$?" > "$PDIR/worker-$3.rc"
   ) &
   trec_set "$1" pid "$!"
   trec_set "$1" status running
 }
-# Ce que project.sh accorde à un agent, une ligne par réglage. Lu par un bash NEUF, comme le
-# fera loop.sh : dans celui-ci, les valeurs du chef rempliraient les `${X:-…}` de l'autre fichier.
-AGENT_RIGHTS="ALLOWED_HOSTS DOCKER_MODE DOCKER_IMAGES DOCKER_ALLOW_NON_VM DISALLOWED DISALLOWED_PATTERNS"
-agent_rights() {   # $1 = dossier de travail
-  # shellcheck disable=SC2016 # développé par le bash neuf
-  ( cd "$1" && bash -c 'H="$1"; . "$H/project.sh" >/dev/null 2>&1
-      : "${DOCKER_MODE:=off}" "${DOCKER_ALLOW_NON_VM:=0}"
-      for name in $2; do printf "%s=%s\n" "$name" "$(printf "%s" "${!name:-}" | tr -s "[:space:]" " " | sed "s/^ //; s/ \$//")"; done' \
-      agent_rights "$H" "$AGENT_RIGHTS" </dev/null )
-}
-# Un ouvrier lit le project.sh de SON worktree : gardé pendant un arrêt, il a pu vieillir ; neuf,
-# il n'a que ce que git suit. Jamais d'agent dont les droits ne sont pas ceux que le chef lit.
-rights_match() {   # $1 = id — sinon 1, et le chantier s'arrête (FATAL_*)
-  local wt here there name changed=""
-  wt="$(trec_get "$1" wt)"; here="$(agent_rights .)"; there="$(agent_rights "$wt")"
-  for name in $AGENT_RIGHTS; do
-    [ "$(printf '%s\n' "$here" | sed -n "s/^$name=//p")" = "$(printf '%s\n' "$there" | sed -n "s/^$name=//p")" ] || changed="$changed $name"
-  done
-  [ -n "$changed" ] || return 0
+# L'ouvrier exécute le loop.sh de SON worktree. Un moteur d'avant ce contrôle (mis à jour pendant
+# l'arrêt) ignorerait HARNESS_PARENT_RIGHTS, et son silence passerait pour un accord.
+rights_code() { sed -n '/^agent_rights()/,/^)/p; /^rights_gate()/,/^}/p' "$1" 2>/dev/null | tr -d '\r'; }
+engine_match() {   # $1 = id, $2 = worktree — sinon 1, et le chantier s'arrête (FATAL_*)
+  local f paths="\"$H\""
+  [ "$(rights_code "$2/$H/loop.sh")" != "$(rights_code "$H/loop.sh")" ] || return 0
   FATAL_TASK="$1"; FATAL_CODE=1
   if [ "$(trec_get "$1" status)" = interrupted ]; then
-    FATAL_REASON="[$1] not relaunched: the $H/project.sh of its kept worktree gives the agent other rights than the current one (${changed# }) — apply the current file there: git -C \"$wt\" checkout \"$BRANCH0\" -- \"$H/project.sh\" && git -C \"$wt\" commit -m \"$COMMIT_PREFIX: current project.sh\" -- \"$H/project.sh\" — or put the previous values back here and commit; then relaunch"
+    # L'objectif gelé non plus : le sceau du worktree vaut pour la version qu'il a.
+    for f in $CAMPAIGN_FILES ${PROTECTED[@]+"${PROTECTED[@]}"}; do paths="$paths \":(exclude)$H/${f#"$H"/}\""; done
+    FATAL_REASON="[$1] not relaunched: the $H/loop.sh of its kept worktree is another version, which cannot confirm the rights given to the agent — bring the current engine there, campaign files excepted: git -C \"$2\" checkout \"$BRANCH0\" -- $paths && git -C \"$2\" commit -m \"$COMMIT_PREFIX: current engine\" -- $paths; then relaunch"
   else
-    FATAL_REASON="[$1] not started: in a new worktree, $H/project.sh gives the agent other rights than here (${changed# }) — it is not tracked by git, or it reads a file that is not: write these settings in a committed $H/project.sh, then relaunch"
+    FATAL_REASON="[$1] not started: $H/loop.sh is missing or different in a new worktree — commit $H/ here, then relaunch"
   fi
   return 1
+}
+# Code 24 : l'ouvrier a comparé après SA lecture de project.sh, et rien n'a tourné. L'état
+# redevient celui d'avant le lancement ; un worktree neuf (preparing) sera refait sur le HEAD d'alors.
+rights_refused() {   # $1 = id
+  trec_set "$1" status "$(trec_get "$1" launched_from)"; trec_set "$1" pid ""
+  rm -f "$PDIR/worker-$(trec_get "$1" slug).rc"
+}
+rights_reason() {   # $1 = id, juste après rights_refused
+  local wt names; wt="$(trec_get "$1" wt)"
+  names="$(sed -n 's/^❌ agent rights differ from the coordinator: //p' "$PDIR/worker-$(trec_get "$1" slug).out" | tr -d '\r')"
+  if [ "$(trec_get "$1" status)" != interrupted ]; then
+    echo "[$1] not started: in a new worktree, $H/project.sh gives the agent other rights than here ($names) — it is not tracked by git, it reads a file that is not, it changed since this launch, or these settings depend on HARNESS_SLOT: write them in a committed $H/project.sh, the same for every slot, then relaunch"
+  elif ! git -C "$wt" diff --quiet "$BRANCH0" -- "$H/project.sh" 2>/dev/null; then
+    echo "[$1] not relaunched: the $H/project.sh of its kept worktree gives the agent other rights than the current one ($names) — apply the current file there: git -C \"$wt\" checkout \"$BRANCH0\" -- \"$H/project.sh\" && git -C \"$wt\" commit -m \"$COMMIT_PREFIX: current project.sh\" -- \"$H/project.sh\" — or put the previous values back here and commit; then relaunch"
+  else
+    echo "[$1] not relaunched: its kept worktree gives the agent other rights than here ($names), with the same $H/project.sh — they come from another file it reads, or from HARNESS_SLOT. Replace FILE with that file if it is tracked by git: git -C \"$wt\" checkout \"$BRANCH0\" -- FILE && git -C \"$wt\" commit -m \"$COMMIT_PREFIX: current settings\" -- FILE; otherwise write these settings in a committed $H/project.sh, the same for every slot; then relaunch"
+  fi
 }
 spawn_task() {   # $1 = id — chantier neuf, ou RELANCE d'un worktree interrompu
   local id="$1" slug wt br line replays note wl wlpid camp
@@ -668,7 +678,7 @@ spawn_task() {   # $1 = id — chantier neuf, ou RELANCE d'un worktree interromp
       done
       rm -rf "$wl"   # verrou orphelin (et son éventuel .lock/stop) : levé par le chef
     fi
-    launch_worker "$id" "$wt" "$slug"
+    launch_worker "$id" "$wt" "$slug" || return 1
     say "⇢ [$id] restarts in its existing worktree ($(basename "$wt"))"
     return 0
   fi
@@ -691,7 +701,6 @@ spawn_task() {   # $1 = id — chantier neuf, ou RELANCE d'un worktree interromp
   trec_set "$id" slot ""
   git worktree add -q -b "$br" "$wt" HEAD >/dev/null 2>&1 || die "git worktree add failed for [$id] ($wt)" 1
   trec_set "$id" base "$(head_sha)"
-  rights_match "$id" || return 1
 
   note=""
   mkdir -p "$wt/$H/logs"; printf '*\n' > "$wt/$H/logs/.gitignore"
@@ -718,7 +727,7 @@ spawn_task() {   # $1 = id — chantier neuf, ou RELANCE d'un worktree interromp
       && git commit -q -m "$COMMIT_PREFIX: parallel task [$id] — campaign reduced to one task" >/dev/null 2>&1 ) \
     || die "cannot commit the reduced campaign of [$id] in $wt (hook?)" 1
 
-  launch_worker "$id" "$wt" "$slug"
+  launch_worker "$id" "$wt" "$slug" || return 1
   say "⇢ [$id] started: worktree $(basename "$wt"), branch $br, base $(git rev-parse --short HEAD)"
   return 0
 }
@@ -936,6 +945,8 @@ FATAL_TASK=""
 for p in "$PDIR"/tasks/*; do
   [ -f "$p" ] || continue
   id="$(basename "$p")"
+  # Un refus de droits jamais moissonné (chef arrêté, autre échec) : la cause a pu être levée depuis.
+  [ "$(cat "$PDIR/worker-$(trec_get "$id" slug).rc" 2>/dev/null)" != 24 ] || rights_refused "$id"
   st="$(trec_get "$id" status)"
   case "$st" in
     running|stopped|interrupted)
@@ -1056,7 +1067,7 @@ while :; do
   #    sous-tâche ajoutée non faite) passerait sinon chez le chef, qui
   #    effacerait la sous-tâche en restaurant son TODO (revue croisée, tour 2).
   for id in $(running_ids); do
-    stop_wanted && break
+    { stop_wanted || [ -n "$FATAL_TASK" ]; } && break
     pid="$(trec_get "$id" pid)"; slug="$(trec_get "$id" slug)"
     [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && continue
     rc="$(head -1 "$PDIR/worker-$slug.rc" 2>/dev/null | tr -d '\r\n ')"
@@ -1084,6 +1095,7 @@ while :; do
         say "↻ [$id]: worker stopped (130) — its worktree will be relaunched as is"
         trec_set "$id" status interrupted; trec_set "$id" pid "" ;;
       19) task_blocked "$id" ;;
+      24) rights_refused "$id"; FATAL_TASK="$id"; FATAL_CODE=1; FATAL_REASON="$(rights_reason "$id")" ;;
       17|18)
         # Marqueurs BLOQUANTS de loop.sh : un examen qui a touché Git, un arrêt
         # non confirmé. Des processus peuvent encore écrire LÀ-BAS : on ne
@@ -1117,11 +1129,7 @@ while :; do
 
   # 2. Dispatcher ce qui est éligible, dans la limite de N — sauf si un arrêt
   #    vient d'être demandé : rien ne part après la demande.
-  #    Les worktrees gardés d'abord : un seul refusé, et aucun agent ne part.
   dispatched=0; budget_hit=0
-  for id in $(eligible_ids); do
-    [ "$(trec_get "$id" status)" != interrupted ] || rights_match "$id" || continue 2
-  done
   for id in $(eligible_ids); do
     stop_wanted && break
     [ "$(running_count)" -lt "$N" ] || break

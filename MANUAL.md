@@ -583,7 +583,8 @@ d'API écrite dans le dépôt (`PAID_API_TASKS`) · 22 examens manquants
 (`REVIEW_UNAVAILABLE_MAX` indisponibles d'affilée, ou COMPLETE avec un examen
 jamais fait ou laissé avec des retouches — `logs/review-missing` non vide — ou
 encore dû) · 23 COMPLETE vérifié mais suite d'acceptation
-cachée rouge (`ACCEPTANCE_CMD`) · 130 signal reçu. Les codes 2, 3 et 4 valent aussi au **démarrage**,
+cachée rouge (`ACCEPTANCE_CMD`) · 24 ouvrier de `parallel.sh` dont l'agent aurait
+d'autres droits que ceux lus par le chef · 130 signal reçu. Les codes 2, 3 et 4 valent aussi au **démarrage**,
 sur un chantier ouvert qui les concerne (le 2 aussi sur un objectif réécrit
 *entre* deux sessions). Un arrêt en code 7 ne tombe qu'**après** le sauvetage
 du tour : le travail d'un second tour coupé n'est plus laissé dans l'arbre.
@@ -990,17 +991,35 @@ coordinateur) et `TEST_CMD_FROM` (la suite intégrée l'ignorerait). Il accepte 
   sinon le refus n'apparaît que dans `logs/parallel/worker-t1.out` (pour T1), et le chantier
   s'arrête en code 20.
 
-Un ouvrier lit le `project.sh` de son worktree, pas celui du chef. Avant de le lancer,
-le chef compare ce que les deux fichiers accordent à l'agent : `ALLOWED_HOSTS`,
-`DOCKER_MODE`, `DOCKER_IMAGES`, `DOCKER_ALLOW_NON_VM`, `DISALLOWED` et
-`DISALLOWED_PATTERNS`. S'ils diffèrent, il s'arrête en code 1 sans lancer d'agent pour
-cette tâche, et nomme la tâche et les réglages :
+Un ouvrier lit le `project.sh` de son worktree, pas celui du chef. Aucun agent ne part
+pourtant avec d'autres droits que ceux que le chef a lus au lancement : le chef transmet
+ses valeurs de `ALLOWED_HOSTS`, `DOCKER_MODE`, `DOCKER_IMAGES`, `DOCKER_ALLOW_NON_VM`,
+`DISALLOWED` et `DISALLOWED_PATTERNS`, et l'ouvrier les compare aux siennes juste après
+avoir lu son `project.sh`, avant tout proxy, toute suite et tout agent. Si elles
+diffèrent, il sort en code 24 et le chef s'arrête en code 1, en nommant la tâche et les
+réglages. La tâche garde son état et ses tentatives ; les autres ouvriers finissent leur
+tour. Les causes possibles :
 
-- **Worktree gardé** (après `--stop`, par exemple), créé avant que `project.sh` change :
-  le message donne la commande `git` qui y porte le fichier actuel. L'autre issue est de
-  remettre ici les valeurs d'avant. Le travail de l'ouvrier est gardé dans les deux cas.
+- **Worktree gardé** (après `--stop`, par exemple), dont le `project.sh` n'est plus celui
+  d'ici : le message donne la commande `git` qui y porte le fichier actuel. L'autre issue
+  est de remettre ici les valeurs d'avant. Le travail de l'ouvrier est gardé dans les deux cas.
+- **Worktree gardé, même `project.sh`** : le réglage vient d'un autre fichier, lu par
+  `project.sh`. Suivi par git, le message donne la commande, où mettre son nom à la place
+  de `FILE` ; sinon, écrire le réglage dans un `project.sh` commité.
 - **Worktree neuf** : `project.sh`, ou un fichier qu'il lit, n'est pas suivi par git, donc
-  absent du worktree. Écrire ces réglages dans un `project.sh` commité.
+  absent du worktree : écrire ces réglages dans un `project.sh` commité. Ou il a changé
+  sur la branche depuis le lancement du chef : relancer suffit.
+- **Réglage tiré de `HARNESS_SLOT`** : le chef est au poste 0, l'ouvrier à un autre, leurs
+  valeurs diffèrent toujours. Ces six réglages doivent être les mêmes à tous les postes.
+
+La racine du dépôt peut figurer dans une valeur (`Read($PWD/secret)`) : chaque côté la
+remplace par un même repère avant de comparer. L'ordre des hôtes ou des outils compte.
+
+L'ouvrier exécute aussi le `loop.sh` de son worktree. Si le moteur a été mis à jour
+pendant l'arrêt et que ce `loop.sh` ne fait pas la même comparaison, le chef le voit avant
+de le lancer et s'arrête en code 1 ; le message donne la commande qui porte le moteur
+actuel dans le worktree, sauf `TODO.md`, `PROGRESS.md`, `status.txt`, `BUGS.md`,
+`DECISIONS.md` et les fichiers gelés (`PROTECTED_FILES`).
 
 Tout autre réglage changé pendant l'arrêt (`TEST_CMD`, `MODEL`…) ne bloque rien, mais un
 worktree gardé continue avec ce qu'écrit l'ancien fichier. C'est vrai aussi de

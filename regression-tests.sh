@@ -1692,6 +1692,112 @@ EOS
   [ -z "$x" ] && ok "par-rights-untracked (réglage lu dans un fichier hors git : refusé, aucun agent)" \
               || { ko "par-rights-untracked :$x"; tail -6 "$d.par.out"; }
 
+  # C'est l'OUVRIER qui compare, après sa vraie lecture : une relecture à part n'avait ni $HERE,
+  # ni son poste, et prenait deux lectures ratées pour un accord.
+  rights_setup() {   # $1 = nom du cas ; stdin = lignes ajoutées à project.sh, commitées
+    local d; d="$(setup "$1")" || { echo "$d"; return 1; }
+    cp "$d2/harness/agent.sh" "$d/harness/"; cat >> "$d/harness/project.sh"; cp "$d/harness/project.sh" "$d.project"
+    ( cd "$d" && git add -A && git commit -qm 'banc : droits' ) >/dev/null 2>&1
+    par_todo "$d" '- [ ] **[T1]** [P] première'
+    echo "$d"
+  }
+  rights_calls() { cat "$d.agent" 2>/dev/null | grep -c . || true; }
+  rights_verdict() {   # $1 = nom et description, $2 = écarts
+    [ -z "$2" ] && ok "$1" || { ko "$1 :$2"; cat "$d.agent" 2>/dev/null; tail -5 "$d.par.out"; }
+  }
+
+  # Neuf, réglage lu par $HERE hors de git : refusé ; écrit dans project.sh, la tâche repart de zéro.
+  d="$(rights_setup par-rights-here <<'EOS'
+[ ! -f "$HERE/local.sh" ] || . "$HERE/local.sh"
+EOS
+)"; x=""; touch "$d.final"
+  echo 'harness/local.sh' >> "$d/.git/info/exclude"; echo 'ALLOWED_HOSTS="a.invalid"' > "$d/harness/local.sh"
+  rights_run ''; got=$?
+  { [ "$got" -eq 1 ] && grep '\[T1\] not started' "$d.par.out" | grep -q '(ALLOWED_HOSTS)'; } || x="$x refus=$got"
+  [ "$(rights_calls)" -eq 0 ] || x="$x agent-lance"
+  # Le même refus, resté à moissonner (un autre ouvrier a arrêté le chef avant) : il ne se rejoue pas.
+  echo 24 > "$d/harness/logs/parallel/worker-t1.rc"
+  sed -i.bak 's/^status=.*/status=stopped/' "$d/harness/logs/parallel/tasks/T1"; rm -f "$d/harness/logs/parallel/tasks/T1.bak"
+  rights_run 'ALLOWED_HOSTS="a.invalid"'; got=$?
+  [ "$got" -eq 0 ] && [ "$(sort -u "$d.agent" 2>/dev/null)" = http://127.0.0.1 ] || x="$x ensuite=$got"
+  grep -qx 'replays=0' "$d/harness/logs/parallel/tasks/T1" || x="$x tentative-decomptee"
+  rights_verdict "par-rights-here (réglage lu par \$HERE hors git : refusé, puis repris sans rejeu décompté)" "$x"
+
+  # Gardé, project.sh que seule la vraie lecture charge ; puis un réglage dans un AUTRE fichier suivi.
+  d="$(rights_setup par-rights-reading <<'EOS'
+: "${HERE:?}"
+[ ! -f "$HERE/rights.sh" ] || . "$HERE/rights.sh"
+EOS
+)"; x=""
+  rights_run ''; got=$?
+  [ "$got" -eq 130 ] || x="$x arret=$got"
+  rights_run 'ALLOWED_HOSTS="a.invalid"'; got=$?
+  { [ "$got" -eq 1 ] && grep '\[T1\] not relaunched' "$d.par.out" | grep -q '(ALLOWED_HOSTS)' && [ "$(rights_calls)" -eq 1 ]; } || x="$x refus=$got"
+  echo 'ALLOWED_HOSTS="a.invalid"' > "$d/harness/rights.sh"; git -C "$d" add harness/rights.sh
+  { cat "$d.project"; echo; } > "$d/harness/project.sh"; cp "$d/harness/project.sh" "$d-par-t1/harness/project.sh"
+  git -C "$d-par-t1" commit -qam 'banc : même project.sh' >/dev/null 2>&1
+  rights_run ''; got=$?
+  { [ "$got" -eq 1 ] && [ "$(rights_calls)" -eq 1 ]; } || x="$x autre-fichier=$got"
+  grep -q 'apply the current file there' "$d.par.out" && x="$x geste-sans-effet"
+  fix="$(sed -n 's/^❌ .*tracked by git: \(git .* -- FILE\); .*/\1/p' "$d.par.out" | sed 's|FILE|harness/rights.sh|g')"
+  ( cd "$d" && [ -n "$fix" ] && eval "$fix" ) >/dev/null 2>&1 || x="$x geste=[$fix]"
+  touch "$d.final"; rights_run ''; got=$?
+  [ "$got" -eq 0 ] && [ "$(tail -1 "$d.agent")" = http://127.0.0.1 ] || x="$x reprise=$got"
+  rights_verdict "par-rights-reading (project.sh qui exige \$HERE, réglage dans un autre fichier suivi : refusés, geste utile)" "$x"
+
+  # Gardé, avec un loop.sh d'avant ce contrôle : son silence n'est pas un accord.
+  d="$(rights_setup par-rights-old-engine </dev/null)"; x=""
+  rights_run ''; got=$?
+  [ "$got" -eq 130 ] || x="$x arret=$got"
+  sed -i.bak 's/HARNESS_PARENT_RIGHTS/HARNESS_UNKNOWN/g' "$d-par-t1/harness/loop.sh"; rm -f "$d-par-t1/harness/loop.sh.bak"
+  echo '# ancien moteur' >> "$d-par-t1/harness/loop.sh"
+  git -C "$d-par-t1" commit -qam 'banc : ancien moteur' >/dev/null 2>&1
+  rights_run ''; got=$?
+  { [ "$got" -eq 1 ] && grep '\[T1\] not relaunched' "$d.par.out" | grep -q 'harness/loop.sh'; } || x="$x refus=$got"
+  [ "$(rights_calls)" -eq 1 ] || x="$x agent-lance"
+  fix="$(sed -n 's/^❌ .*campaign files excepted: \(git .*\); then relaunch$/\1/p' "$d.par.out")"
+  ( cd "$d" && [ -n "$fix" ] && eval "$fix" ) >/dev/null 2>&1 || x="$x geste=[$fix]"
+  grep -q 'chantier parallèle' "$d-par-t1/harness/TODO.md" || x="$x campagne-ecrasee"
+  touch "$d.final"; rights_run ''; got=$?
+  [ "$got" -eq 0 ] || x="$x reprise=$got"
+  rights_verdict "par-rights-old-engine (loop.sh d'avant le contrôle : refusé avant tout lancement, geste indiqué)" "$x"
+
+  # Worktree gardé, retiré à la main avec sa branche : la tâche repart de zéro.
+  d="$(rights_setup par-rights-removed </dev/null)"; x=""
+  rights_run ''; got=$?
+  [ "$got" -eq 130 ] || x="$x arret=$got"
+  { git -C "$d" worktree remove --force "$d-par-t1" && git -C "$d" branch -D par/t1; } >/dev/null 2>&1 || x="$x retrait"
+  touch "$d.final"; rights_run 'ALLOWED_HOSTS="a.invalid"'; got=$?
+  [ "$got" -eq 0 ] || x="$x reprise=$got"
+  rights_verdict "par-rights-removed (worktree retiré à la main : la tâche repart de zéro)" "$x"
+
+  # Ce qui est comparé, sans agent : deux copies du même dépôt, `--status` pour toute commande.
+  d="$(setup par-rights-values)"; x=""; mkdir "$d-par-t1"; cp -R "$d/harness" "$d-par-t1/"
+  cp "$d/harness/project.sh" "$d.project"
+  # « code attendu | project.sh du chef | project.sh de l'ouvrier » (vide : le même)
+  while IFS='|' read -r want lead worker; do
+    { cat "$d.project"; printf '%s\n' "$lead"; } > "$d/harness/project.sh"
+    { cat "$d.project"; printf '%s\n' "${worker:-$lead}"; } > "$d-par-t1/harness/project.sh"
+    rights="$( cd "$d" && HERE="$PWD/harness" HARNESS_SLOT=0 && eval "$(sed -n '/^agent_rights()/,/^)/p' harness/loop.sh)" \
+      && . harness/project.sh && printf '%s\n' "$PWD" && agent_rights "$PWD" )" 2>/dev/null
+    ( cd "$d-par-t1" && HARNESS_SLOT=1 HARNESS_PARENT_RIGHTS="$rights" bash ./harness/loop.sh --status </dev/null > "$d.par.out" 2>&1 ); got=$?
+    [ "$got" -eq "$want" ] || x="$x [$lead|$worker]=$got"
+  done <<EOS
+0|ALLOWED_HOSTS="a.invalid  b.invalid"|ALLOWED_HOSTS=" a.invalid b.invalid"
+0|DOCKER_MODE=|DOCKER_MODE=off
+0|DISALLOWED="WebFetch Read(\$PWD/secret)"|
+0|DISALLOWED="WebFetch Read(\$HERE/secret)"|
+0|DISALLOWED="WebFetch Read($d/secret)"|
+24|DISALLOWED=(WebFetch WebSearch)|DISALLOWED=(WebFetch)
+24|DISALLOWED="WebFetch WebSearch"|DISALLOWED=(WebFetch WebSearch)
+24|DISALLOWED="*"|DISALLOWED="harness"
+24|DISALLOWED_PATTERNS="Bash(git push:*)"|DISALLOWED_PATTERNS=
+24|ALLOWED_HOSTS="slot\$HARNESS_SLOT.invalid"|
+EOS
+  [ "$(sed -n 's/^❌ agent rights differ from the coordinator: //p' "$d.par.out")" = ALLOWED_HOSTS ] || x="$x reglage-non-nomme"
+  ( cd "$d-par-t1" && bash ./harness/loop.sh --status > "$d.par.out" 2>&1 ) || x="$x seule"
+  rights_verdict "par-rights-values (tableaux, espaces, valeurs par défaut, racine du dépôt, poste ; boucle seule inchangée)" "$x"
+
   # ── VERIFY_RETRIES au chef, aligné sur verify_suite (#34) ──
   # Suite rouge chez le CHEF seulement (l'ouvrier n'a pas de logs/parallel), runs
   # comptés HORS du dépôt : `1+1` → averti, aucun rejeu (1 run) ; `08` → 8 rejeux (9 runs).

@@ -138,6 +138,7 @@ Exit codes are the API: a supervisor (cron, CI, another agent) knows exactly why
 | 21 | the API key was written into the repository (`PAID_API_TASKS`) |
 | 22 | reviews are missing: the reviewer failed `REVIEW_UNAVAILABLE_MAX` times in a row (an outage is retried first), or `COMPLETE` was reached with turns never reviewed, or whose review left fixes open (both listed in `logs/review-missing`), or a review still owed (a restart re-runs it); in parallel mode, also unstable tests left to fix by `loop.sh` |
 | 23 | `COMPLETE` verified, but the hidden acceptance suite (`ACCEPTANCE_CMD`) is red — work kept, a human decides |
+| 24 | a `parallel.sh` worker would give its agent other rights than the coordinator read — nothing ran; the coordinator exits 1 and says what to do |
 | 130 | stopped on request (`--stop`, `--stop-now`, Ctrl-C) |
 
 The full table, with codes 8, 15 and 16, is in [`MANUAL.md`](MANUAL.md).
