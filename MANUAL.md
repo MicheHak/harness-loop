@@ -472,8 +472,10 @@ PowerShell.
   nouvelle session, car la preuve ne vit qu'en mémoire. Un agent ou un examinateur qui
   lance lui-même un build ou des tests écrit souvent de tels fichiers ignorés : la suite est
   alors rejouée. Fichiers gelés et fichiers de contrôle sont comparés comme à chaque tour,
-  et `COMPLETE` rejoue toujours la suite. Une suite qui lirait elle-même les `.md` de
-  `harness/` ne serait pas rejouée quand eux seuls changent.
+  et `COMPLETE` rejoue toujours la suite. Trois changements ne font pas
+  rejouer : les `.md` de `harness/`, sous-dossiers compris, même si la suite les lit ; un
+  fichier ignoré à l'intérieur d'un sous-module git ; ce qui vit hors du dépôt (base de
+  données, service), vu à la prochaine suite jouée, au plus tard à `COMPLETE`.
 - **Un vert s'ATTESTE.** Le shell qui exécute `TEST_CMD` écrit lui-même son code
   de fin (trap `EXIT`) ; un code 0 vu par le parent sans cette attestation est
   refusé. Un shell tué par HUP, INT ou TERM n'atteste jamais : bash déroulerait
@@ -716,8 +718,8 @@ défaire.
 
 **Un seul tour vérifié n'est pas relu** : celui dont la suite a été réutilisée
 (`SUITE-REUSED`), qui n'a changé que `TODO.md`, `PROGRESS.md` et `status.txt`, sans toucher
-à un énoncé, et qui a coché une ou plusieurs cases mères (`T5`), et aucune autre : toutes
-leurs sous-tâches (`T5.1`, `T5.2`…) étaient déjà cochées avant lui, sans ligne dans
+à un énoncé ni décocher de case, et qui a coché une ou plusieurs cases mères (`T5`), et
+aucune autre : toutes leurs sous-tâches (`T5.1`, `T5.2`…) étaient déjà cochées avant lui, sans ligne dans
 `logs/review-missing` (tag `REVIEW-SKIPPED`). Une case cochée sans code et sans sous-tâche
 reste relue : rien ne dit que le travail existe. Un tour qui ne coche rien aussi.
 

@@ -2649,12 +2649,27 @@ if [ "$FILTER" = "" ] || case "ticked-only" in *"$FILTER"*) true ;; *) false ;; 
     verdict "$name ($label)" "$x" "$d"
   done <<'EOS'
 ticked-one-file|echo more >> NOTES.md|un seul .md hors du harness : suite rejouée et tour relu
+ticked-uncommitted|FAKE_TICK_DIRTY=1|coche non commitée : le sauvetage joue la suite, aucune réutilisation annoncée
 ticked-harness-script|echo true > harness/helper.sh|un script rangé dans le harness : suite rejouée et tour relu
 ticked-ignored|echo SECRET=2 > local.env; touch -t 200001010000 local.env|fichier ignoré réécrit, date reculée : suite rejouée
 ticked-ignored-gone|rm local.env|fichier ignoré supprimé : suite rejouée
 EOS
   grep -q 'files ignored by git did since the last green run (the list of ignored files)' "$d.out" \
     && ok "ticked-ignored-said (la raison du rejeu est dite)" || { ko "ticked-ignored-said"; tail -6 "$d.out"; }
+
+  # Le comptage des tests écrit après la suite : ignoré par git, il ne coûte rien ; suivi, il compte
+  # (COMMIT_MODE=harness le commite sans rejouer la suite).
+  d="$(tick_setup ticked-count)"; x=""
+  tick_run "$d" "commit-test tick-only" COLLECT_CMD="date > build/collect.out; ls tests"; got=$?
+  [ "$got" -eq 6 ] || x="$x code=$got"
+  x="$x$(tick_expect "$d" 1 1)"
+  verdict "ticked-count (COLLECT_CMD écrit un fichier ignoré : vert réutilisé)" "$x" "$d"
+  d="$(tick_setup ticked-count-tracked)"; x=""
+  tick_run "$d" "commit-test tick-only" COMMIT_MODE=harness COLLECT_CMD="[ ! -f build/out.txt ] || echo counted >> NOTES.md; ls tests"; got=$?
+  [ "$got" -eq 6 ] || x="$x code=$got"
+  x="$x$(tick_expect "$d" 2 2)"
+  git -C "$d" grep -q counted HEAD~1 -- NOTES.md || x="$x cas-creux"
+  verdict "ticked-count-tracked (COLLECT_CMD écrit un fichier suivi : suite rejouée)" "$x" "$d"
 
   # Le vert d'avant ne prouve rien : instable, ou rouge.
   d="$(tick_setup ticked-after-flake)"; x=""
@@ -2677,7 +2692,8 @@ EOS
   # Le code n'a pas bougé, mais la case ne se justifie pas seule : la suite est réutilisée, l'examen non.
   while IFS='|' read -r name audits tick label; do
     d="$(tick_setup "$name")"; x=""
-    case "$name" in ticked-no-work) sed 's/T2\.1/T1/' "$d/harness/TODO.md" > "$d.todo" && mv "$d.todo" "$d/harness/TODO.md"; git -C "$d" commit -qam 'banc : sans sous-tâche' ;; esac
+    case "$name" in ticked-no-work) sed 's/T2\.1/T1/' "$d/harness/TODO.md" > "$d.todo" && mv "$d.todo" "$d/harness/TODO.md"; git -C "$d" commit -qam 'banc : sans sous-tâche' ;;
+      ticked-unticked) sed 's/\[ \] \*\*\[T3\]/[x] **[T3]/' "$d/harness/TODO.md" > "$d.todo" && mv "$d.todo" "$d/harness/TODO.md"; git -C "$d" commit -qam 'banc : T3 finie' ;; esac
     tick_run "$d" "commit-test tick-only" FAKE_AUDIT_SCENARIOS="$audits" FAKE_TICK="$tick"; got=$?
     [ "$got" -eq 6 ] || x="$x code=$got"
     x="$x$(tick_expect "$d" 1 2)"
@@ -2686,6 +2702,7 @@ EOS
   done <<'EOS'
 ticked-no-work|audit-clean|:|tâche cochée sans aucun code : relue
 ticked-reworded|audit-clean|sed 's/à part/presque rien/' harness/TODO.md > todo.part && mv todo.part harness/TODO.md|énoncé d'une autre tâche allégé : relu
+ticked-unticked|audit-clean|sed 's/\[x\] \*\*\[T3\]/[ ] **[T3]/' harness/TODO.md > todo.part && mv todo.part harness/TODO.md|mère cochée, mais une autre tâche décochée : relu
 ticked-child-unreviewed|audit-muet audit-clean|:|sous-tâche dont l'examen manque : mère relue
 EOS
 

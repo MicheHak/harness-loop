@@ -1674,7 +1674,7 @@ PROOF_TREE=""; PROOF_CMD=""; PROOF_IGNORED=""; PROOF_TIME=""
 OUTSIDE_PILOT=(":(top)" ":(exclude)$H/*.md" ":(exclude)$H/status.txt")
 # Ce que git ignore hors de $H/ (un dossier entier sur une ligne), séparé par des NUL.
 ignored_paths() { git ls-files -z -o -i --exclude-standard --directory -- ':(top)' ":(exclude)$H" 2>/dev/null; }
-proof_record() {   # $1 = la commande jouée ; juste après une suite verte
+proof_record() {   # $1 = la commande jouée ; après une suite verte ET le comptage des tests, qui écrit lui aussi
   PROOF_TREE=""
   [ -z "$VERIFY_FLAKED" ] || return 0
   PROOF_CMD="$1"; PROOF_IGNORED="$(ignored_paths | tr '\0' '\n')"
@@ -1704,8 +1704,9 @@ proof_holds() {   # $1 = la commande à jouer
   return 1
 }
 # Rien à relire : le tour n'a touché que TODO.md, PROGRESS.md et status.txt, l'énoncé des tâches
-# est intact, et chaque case cochée (il y en a une) est la mère (T5) de sous-tâches (T5.1…) cochées par des tours
-# d'AVANT, sans examen manquant. Toute autre case cochée sans code est justement le cas suspect.
+# est intact, aucune case n'est décochée, et chaque case cochée (il y en a une) est la mère (T5)
+# de sous-tâches (T5.1…) cochées par des tours d'AVANT, sans examen manquant. Toute autre case
+# cochée sans code est justement le cas suspect.
 only_parents_ticked() {
   git diff --quiet "$before" HEAD -- ":(top)" ":(exclude)$H/TODO.md" ":(exclude)$H/PROGRESS.md" ":(exclude)$H/status.txt" 2>/dev/null || return 1
   awk -v missing=" $(cut -f1 "$H/logs/review-missing" 2>/dev/null | tr '\n' ' ')" '
@@ -1720,7 +1721,7 @@ only_parents_ticked() {
       }
       next
     }
-    { m = FNR; if ($0 != line[FNR]) bad = 1
+    { m = FNR; if ($0 != line[FNR] || (was[FNR] && !ticked)) bad = 1
       if (ticked && !was[FNR]) { closed = 1; if (!(id in child) || (id in unsettled)) bad = 1 } }
     END { exit (bad || !closed || n != m) }' <(git show "$before:./$H/TODO.md" 2>/dev/null) "$H/TODO.md"
 }
@@ -4580,10 +4581,7 @@ CONT
     # l'agent : un tour coûte des minutes, cette garantie coûte des secondes.
     suite_reused=0; turn_cmd="$(test_cmd_now)"
     if proof_holds "$turn_cmd"; then
-      suite_reused=1
-      say "ℹ suite not re-run: this turn changed nothing outside $H/ and that content is already green, verified by the loop ($VERIFY_LOG)"
-      printf '%s\tT%s\tSUITE-REUSED\ttask=%s log=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "${task_id:-}" "$VERIFY_LOG" >> "$H/logs/turns.tsv"
-      event suite_reused task="${task_id:-}" log="$VERIFY_LOG"
+      suite_reused=1   # annoncé plus bas : le sauvetage peut encore jouer la suite
     else
       runtime_set verifying verification "test suite of turn $turn"
       [ "${#TEST_CMD_LANES[@]}" -gt 0 ] && suite_setting=TEST_CMD_LANES || suite_setting=TEST_CMD
@@ -4591,7 +4589,6 @@ CONT
     fi
     if [ "$suite_reused" -eq 1 ]; then :
     elif verify_suite "turn $turn"; then
-      proof_record "$turn_cmd"
       # Le VERT doit se dire, pas seulement le rouge : sans cette ligne,
       # `loop.log` ne contient un verdict que les jours où ça casse, et un
       # tableau de bord ne peut pas distinguer « suite verte » de « la boucle
@@ -4674,6 +4671,7 @@ CONT
         elif [ "$COMMIT_MODE" = harness ] && dirty; then sans_test_pending=1; fi
       fi
       TESTS_BEFORE="$TESTS"
+      proof_record "$turn_cmd"
     else
       suite_red=$((suite_red + 1))
       # Même logique que pour un chantier rouge : le tour suivant sait réparer
@@ -4729,6 +4727,12 @@ CONT
       fi
     else
       dirty_red=0; COMMIT_REFUSED=0
+    fi
+    # Le sauvetage d'une coche non commitée joue la suite, et change VERIFY_TREE.
+    if [ "$suite_reused" -eq 1 ] && [ "$VERIFY_TREE" = "$PROOF_TREE" ]; then
+      say "ℹ suite not re-run: this turn changed nothing outside $H/ and that content is already green, verified by the loop ($VERIFY_LOG)"
+      printf '%s\tT%s\tSUITE-REUSED\ttask=%s log=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" "${task_id:-}" "$VERIFY_LOG" >> "$H/logs/turns.tsv"
+      event suite_reused task="${task_id:-}" log="$VERIFY_LOG"
     fi
 
     # Un blocage DÉCLARÉ : l'étape n'a pas réussi, quoi qu'en disent la suite et
