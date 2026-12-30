@@ -514,7 +514,7 @@ sache — une campagne peut se dérouler « parfaitement » avec l'anti-triche i
 | Sauvetage d'un arbre sale | `TEST_CMD` + `TEST_PATHS_RE` | actif / **inactif** | motif qui ne colle pas à l'arborescence |
 | Permissions de l'agent | `AGENT_PROVIDER` + `DISALLOWED` ou sandbox Codex | actif / **inactif** | fournisseur non choisi ou barrière non vérifiée |
 | BOM UTF-8 (code 8) | `BOM_REQUIRED_FILES` | actif / **inactif** | vide ⇒ normal si le dépôt n'a pas ce piège |
-| Plafond de coût (code 10) | `MAX_COST` | actif / **inactif** | 0 ⇒ aucun plafond |
+| Plafond de coût (code 10) | `MAX_COST`, `MAX_CAMPAIGN_COST` | actif / **inactif** | 0 ⇒ aucun plafond ; `MAX_COST` repart de zéro à chaque session, `MAX_CAMPAIGN_COST` non |
 | Plafond de jetons (code 13) | `MAX_TOKENS` | actif / **inactif** | 0 ⇒ aucun plafond ; à privilégier avec un abonnement Codex |
 | Durée de session (code 14) | `MAX_WALL_MINUTES` | actif / **inactif** | 0 ⇒ aucune limite temporelle globale |
 | Poids du chemin de lecture | `CONTEXT_BUDGET` | actif / **inactif** | 0 ⇒ capteur coupé |

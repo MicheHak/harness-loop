@@ -41,7 +41,7 @@
 #   6 limite de tours · 7 l'agent plante en boucle, ou deux tours coupés par TURN_TIMEOUT
 #   8 BOM UTF-8 perdu sur un fichier fragile (cf. BOM_REQUIRED_FILES)
 #   9 deux tours de suite laissent un chantier rouge non commité
-#  10 plafond de coût atteint (MAX_COST) — arrêt propre, rien de perdu
+#  10 plafond de coût atteint (MAX_COST, ou MAX_CAMPAIGN_COST) — arrêt propre, rien de perdu
 #  11 deux tours de suite laissent la suite de tests rouge (régression commitée)
 #  12 la branche a changé sous la boucle (une autre session dans le même répertoire ?)
 #  13 plafond de jetons atteint, ou appel abouti sans mesure de jetons (plafond inerte)
@@ -108,7 +108,7 @@ Usage: loop.sh [--check | --status | --reset | --rescue | --pause | --stop | --s
   --archive-done  archive finished batches between two sessions
   --init          create the campaign (arguments passed to init.sh)
 Settings in project.sh: AGENT_PROVIDER, AGENT_BIN, COMMIT_MODE,
-MAX_TURNS, MAX_TOKENS, MAX_COST, MAX_WALL_MINUTES, COLLAB_MODE,
+MAX_TURNS, MAX_TOKENS, MAX_COST, MAX_CAMPAIGN_COST, MAX_WALL_MINUTES, COLLAB_MODE,
 CODEX_GIT_SAFE_DIRECTORY.
 Project capabilities, all off by default (MANUAL.md): ALLOWED_HOSTS,
 DOCKER_MODE, PAID_API_TASKS, PAID_API_MAX_TOKENS, BLOCKERS_SECTION, TEST_CMD_FROM.
@@ -294,6 +294,9 @@ AGENT_CONTINUE_MAX="${AGENT_CONTINUE_MAX:-2}"
 # 36 tâches restantes se chiffrent donc en centaines de dollars — de quoi
 # vouloir borner une session lancée avant d'aller dormir.
 MAX_COST="${MAX_COST:-0}"
+# MAX_COST repart de zéro à chaque session. Celui-ci vaut pour la campagne entière,
+# relances comprises (cf. campaign_spent) : 0 = coupé.
+MAX_CAMPAIGN_COST="${MAX_CAMPAIGN_COST:-0}"
 # Un abonnement ne publie pas nécessairement de dollars par tour. Les jetons et
 # le temps sont des mesures locales, communes aux fournisseurs : 0 = non borné.
 MAX_TOKENS="${MAX_TOKENS:-0}"
@@ -936,13 +939,27 @@ agent_run() {
 
 pause_requested() { [ -f "$H/.lock/pause" ]; }
 stop_requested()  { [ -f "$H/.lock/stop" ]; }
+# Dollars de la campagne en cours : les lignes de turns.tsv (stdin) depuis la dernière
+# ligne CAMPAIGN (cf. seal_check), toutes sessions et examens compris.
+campaign_spent() {
+  awk -F'\t' '$3 == "CAMPAIGN" { cost = 0; next }
+    match($0, /cost_usd=[0-9][0-9.]*/) { cost += substr($0, RSTART+9, RLENGTH-9) }
+    END { printf "%.2f\n", cost }'
+}
 # Contrôlé avant chaque appel payant, reprises et second reviewer compris ; le
 # tour en cours est quand même vérifié et sauvé avant l'arrêt. BUDGET_REASON
 # porte le motif exact : « plafond atteint » et « mesure absente » ne sont pas
 # la même panne, et le code 13 les couvrait toutes deux sans le dire.
 budget_exhausted() {
+  local campaign
   if awk -v s="$SPENT" -v m="$MAX_COST" 'BEGIN{exit !(m>0 && s>=m)}'; then
     BUDGET_STOP=10; BUDGET_REASON="cost cap reached: ${SPENT} \$ ≥ ${MAX_COST} \$ (MAX_COST)"; return 0
+  fi
+  if awk -v m="$MAX_CAMPAIGN_COST" 'BEGIN{exit !(m>0)}'; then
+    campaign="$(cat "$H/logs/turns.tsv" 2>/dev/null | campaign_spent)"
+    if awk -v s="$campaign" -v m="$MAX_CAMPAIGN_COST" 'BEGIN{exit !(s>=m)}'; then
+      BUDGET_STOP=10; BUDGET_REASON="campaign cost cap reached: $campaign \$ ≥ $MAX_CAMPAIGN_COST \$ (MAX_CAMPAIGN_COST, all sessions together)"; return 0
+    fi
   fi
   if [ "$MAX_TOKENS" -gt 0 ] 2>/dev/null; then
     if [ "${TOKENS_MISSING:-0}" -eq 1 ]; then
@@ -979,7 +996,8 @@ account_tokens() {   # $1 = code de sortie, $2 = ligne HARNESS_RESULT, $3 = rôl
 # Coût d'UN appel modèle, dans CALL_COST. Un fournisseur qui ne publie pas de
 # dollars (Codex) n'est pas gratuit : l'appel est compté « sans prix », dit à
 # la première occurrence et au bilan. Avant, il valait 0 $ et MAX_COST
-# l'ignorait en silence (#34).
+# l'ignorait en silence (#34). Un appel coupé non plus n'a pas de prix publié :
+# digest.py l'estime s'il en a la base, et le marque `cost_estimated=1`.
 account_cost() {   # $1 = ligne HARNESS_RESULT, $2 = rôle
   CALL_COST="$(printf '%s' "$1" | sed -n 's/.*cost_usd=\([0-9][0-9.]*\).*/\1/p')"
   if [ -n "$CALL_COST" ]; then
@@ -987,6 +1005,7 @@ account_cost() {   # $1 = ligne HARNESS_RESULT, $2 = rôle
     # chaque appel faisait dériver le total (0,41 $ contre 0,42 $ au monitor, #30).
     SPENT_RAW="$(awk -v a="${SPENT_RAW:-0}" -v b="$CALL_COST" 'BEGIN{printf "%.6f", a+b}')"
     SPENT="$(awk -v a="$SPENT_RAW" 'BEGIN{printf "%.2f", a}')"
+    case "$1" in *cost_estimated=1*) say "⚠ $2 call cut off before publishing its cost: about $CALL_COST \$ ESTIMATED from its tokens, at the price per token of the latest finished calls — counted in the total" ;; esac
     return 0
   fi
   COST_UNPRICED=$((COST_UNPRICED + 1))
@@ -1171,6 +1190,19 @@ event() {   # $1 = kind, then key=value…
       print line "}"
     }' ts="$(date '+%Y-%m-%dT%H:%M:%S%z')" session="${SESSION:-}" turn="${turn:-0}" kind="$kind" "$@" \
     >> "$H/logs/events.jsonl" 2>/dev/null
+  return 0
+}
+# Un alias (`opus`) peut passer à une autre version en pleine campagne, sans un mot
+# du CLI. Comparé au dernier appel de même rôle et de même modèle DEMANDÉ : un
+# réglage changé ou un tag [model:…] n'est pas un glissement. Avant `event`.
+model_drift_check() {   # $1 = kind, $2 = requested model, $3 = HARNESS_RESULT line
+  local ran last
+  ran="$(printf '%s\n' "$3" | sed -n 's/.* ran_model=\([^ ]*\).*/\1/p')"
+  [ -n "$ran" ] || return 0
+  last="$(grep -aF "\"kind\":\"$1\"" "$H/logs/events.jsonl" 2>/dev/null | grep -aF "\"model\":\"$2\"" \
+    | sed -n 's/.*"ran_model":"\([^"]*\)".*/\1/p' | tail -1)"
+  [ -z "$last" ] || [ "$last" = "$ran" ] \
+    || say "⚠ \"$2\" now runs $ran, $last until now ($1): the model changed, the setting did not"
   return 0
 }
 # État durable pour le monitor. Le fichier décrit le dernier état connu ; le
@@ -1528,31 +1560,33 @@ task_done() {   # $1 = identifiant
 }
 task_archived() { [ -f "$H/TODO-archive.md" ] && todo_ids xX "$H/TODO-archive.md" | grep >/dev/null -xF -e "$1"; }
 is_complete() { [ "$(tr -d '[:space:]' < "$H/status.txt" 2>/dev/null)" = "COMPLETE" ]; }
-# Les fichiers que CHAQUE tour paie en lecture : la consigne, la campagne, et
-# les CLAUDE.md que le CLI charge de lui-même (racine + dossier du harness).
+# Ce que CHAQUE tour paie en lecture : la consigne, la campagne qu'elle fait lire,
+# et les CLAUDE.md que le CLI charge de lui-même (racine + dossier du harness).
 # Mesure brute en octets — il ne s'agit pas de compter des tokens, mais de
 # voir la DÉRIVE : un journal qui triple se voit très bien en octets.
 ctx_files() { local f
-  # DECISIONS.md en fait partie : la consigne ne l'impose pas explicitement,
-  # mais un fichier dont la raison d'être est « qu'un tour suivant ne défasse
-  # pas un choix délibéré » n'a d'effet QUE relu — et il grossit d'une entrée
-  # par décision. Mesuré sur une campagne de 39 tours : 45 Ko, plus lourd que
-  # TODO.md, et totalement invisible au capteur tant qu'il n'était pas compté.
+  # Sans DECISIONS.md : la consigne n'impose pas de le lire, et le compter arrêtait
+  # une campagne saine en code 16. Un projet qui le fait lire à chaque tour le
+  # déclare dans CONTEXT_FILES.
   for f in "$H/prompt.md" "$H/CLAUDE.md" "$H/SPEC.md" "$H/PROGRESS.md" \
-           "$H/DECISIONS.md" "$H/TODO.md" CLAUDE.md AGENTS.md "$H/AGENTS.md" \
+           "$H/TODO.md" CLAUDE.md AGENTS.md "$H/AGENTS.md" \
            ${CONTEXT_FILES[@]+"${CONTEXT_FILES[@]}"}; do
     [ -f "$f" ] && printf '%s\n' "$f"
   done; return 0; }
+ctx_weight() {   # TODO.md se lit à partir de la première case non cochée (étape 1 de la consigne)
+  if [ "$1" = "$H/TODO.md" ]; then LC_ALL=C sed -n '/^[[:space:]]*-[[:space:]]*\[ \]/,$p' "$1" | wc -c
+  else wc -c < "$1"; fi
+}
 ctx_bytes() { local f t=0
   while IFS= read -r f; do
     [ "$f" != "$H/prompt.md" ] || f="${1:-$f}"
-    t=$((t + $(wc -c < "$f")))
+    t=$((t + $(ctx_weight "$f")))
   done < <(ctx_files | sort -u)
   printf '%s\n' "$t"
 }
 # Les deux plus lourds, pour que l'avertissement dise OÙ résumer.
 ctx_top() { local f
-  while IFS= read -r f; do printf '%s %s\n' "$(wc -c < "$f")" "$f"; done < <(ctx_files | sort -u) \
+  while IFS= read -r f; do printf '%s %s\n' "$(ctx_weight "$f")" "$f"; done < <(ctx_files | sort -u) \
     | sort -rn | head -2 | awk '{printf "%s%s %d KB", s, $2, int($1/1024); s=", "}'; }
 context_check() { # prompt effectivement envoyé ; reviewer sans campagne injectée
   local bytes
@@ -2019,7 +2053,7 @@ hot_settings() {
       MAX_TOKENS) next_tokens="$v" ;;
       MAX_WALL_MINUTES) next_wall="$v" ;;
     esac
-    if [ "$ALLOW_UNLIMITED" != 1 ] && ! awk -v c="$next_cost" -v t="$next_tokens" -v w="$next_wall" 'BEGIN{exit !(c>0 || t>0 || w>0)}'; then
+    if [ "$ALLOW_UNLIMITED" != 1 ] && ! awk -v c="$next_cost" -v g="${MAX_CAMPAIGN_COST:-0}" -v t="$next_tokens" -v w="$next_wall" 'BEGIN{exit !(c>0 || g>0 || t>0 || w>0)}'; then
       say "⚠ $f=$v ignored: removing the last cap requires ALLOW_UNLIMITED=1"
       continue
     fi
@@ -2317,13 +2351,15 @@ run_audit_one() { # sha fournisseur binaire suffixe
   account_tokens "$rc" "$res" "review ($review_provider)"
   # Une PANNE : l'appel a échoué sans rien publier de consommé (CLI absent, réseau,
   # quota). Un examen payé puis perdu (plafond d'outils, délai) n'en est pas une :
-  # le rejouer le repaierait, sans doute pour le même échec.
+  # le rejouer le repaierait, sans doute pour le même échec. Un coût ESTIMÉ n'est pas
+  # publié : un CLI mort en route reste une panne.
   if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] \
-     && ! printf '%s' "$res" | grep >/dev/null -E '(cost_usd|total_tokens)=[0-9.]*[1-9]'; then audit_outage=1; fi
+     && ! printf '%s\n' "$res" | grep -v 'cost_estimated=1' | grep >/dev/null -E '(cost_usd|total_tokens)=[0-9.]*[1-9]'; then audit_outage=1; fi
   # Une ligne par appel d'examinateur : sans elle, le tableau de bord, qui
   # additionne turns.tsv, taisait le coût et les jetons des examens (#34).
   printf '%s\tT%s\tREVIEW\tmodel=%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$turn" \
     "${review_model:-default}" "${res:-—}" >> "$H/logs/turns.tsv"
+  model_drift_check review_call "${review_model:-default}" "$res"
   event review_call task="${audit_task:-}" reviewer="$review_provider" model="${review_model:-default}" rc="$rc" result="$res"
   runtime_write
 
@@ -3245,13 +3281,13 @@ preflight() {
     provider_preflight "$REVIEW_PROVIDER_RESOLVED" "$REVIEW_AGENT_BIN_RESOLVED" audit
   fi
   provider_preflight "$PROVIDER" "$AGENT_BIN" execution
-  for t in "$MAX_TURNS" "$MAX_COST" "$MAX_TOKENS" "$MAX_WALL_MINUTES" "$HEARTBEAT_INTERVAL"; do
+  for t in "$MAX_TURNS" "$MAX_COST" "$MAX_CAMPAIGN_COST" "$MAX_TOKENS" "$MAX_WALL_MINUTES" "$HEARTBEAT_INTERVAL"; do
     awk -v n="$t" 'BEGIN{exit !(n ~ /^[0-9]+([.][0-9]+)?$/)}' || die "invalid budget: \"$t\" must be a positive number or zero"
   done
-  if [ "$ALLOW_UNLIMITED" != 1 ] && ! awk -v c="$MAX_COST" -v t="$MAX_TOKENS" -v w="$MAX_WALL_MINUTES" 'BEGIN{exit !(c+0>0 || t+0>0 || w+0>0)}'; then
+  if [ "$ALLOW_UNLIMITED" != 1 ] && ! awk -v c="$MAX_COST" -v g="$MAX_CAMPAIGN_COST" -v t="$MAX_TOKENS" -v w="$MAX_WALL_MINUTES" 'BEGIN{exit !(c+0>0 || g+0>0 || t+0>0 || w+0>0)}'; then
     die "no cost, token or duration cap: set a cap, or ALLOW_UNLIMITED=1 explicitly"
   fi
-  if awk -v c="$MAX_COST" 'BEGIN{exit !(c+0>0)}' \
+  if awk -v c="$MAX_COST" -v g="$MAX_CAMPAIGN_COST" 'BEGIN{exit !(c+0>0 || g+0>0)}' \
      && { [ "$PROVIDER" = codex ] || { [ "$AUDIT" != 0 ] && [ "$REVIEW_PROVIDER_RESOLVED" = codex ]; }; }; then
     say "⚠ codex publishes no dollar cost: MAX_COST does not count its calls — bound them with MAX_TOKENS (codex publishes tokens) or MAX_WALL_MINUTES"
   fi
@@ -3327,7 +3363,7 @@ preflight() {
   # une borne demandée, on ne tourne pas sans) ou se coupe en le disant (AUDIT).
   if ! "$PYTHON" -c 'import json' >/dev/null 2>&1; then
     say "⚠ $PYTHON not found — traces kept raw (.jsonl), digest unavailable"
-    if awk -v c="$MAX_COST" -v t="$MAX_TOKENS" 'BEGIN{exit !(c+0>0 || t+0>0)}'; then
+    if awk -v c="$MAX_COST" -v g="$MAX_CAMPAIGN_COST" -v t="$MAX_TOKENS" 'BEGIN{exit !(c+0>0 || g+0>0 || t+0>0)}'; then
       die "MAX_COST/MAX_TOKENS requires the digest (python): without it the measurement would be unreadable and the cap INERT — install python, or explicitly disable these caps"
     fi
     if [ "$AUDIT" != "0" ]; then
@@ -3767,6 +3803,9 @@ if awk -v m="$MAX_COST" 'BEGIN{exit !(m+0>0)}'; then
 else
   say "ℹ no cost cap (MAX_COST=0) — use the token, time and turn budgets if the CLI does not publish dollars"
 fi
+if awk -v m="$MAX_CAMPAIGN_COST" 'BEGIN{exit !(m+0>0)}'; then
+  say "  campaign cost cap: $MAX_CAMPAIGN_COST \$ (MAX_CAMPAIGN_COST), $(cat "$H/logs/turns.tsv" 2>/dev/null | campaign_spent) \$ already spent"
+fi
 if [ "$MAX_TOKENS" -gt 0 ] 2>/dev/null; then
   say "  token cap: $MAX_TOKENS (MAX_TOKENS — on the fly: echo N > $H/logs/MAX_TOKENS)"
 else
@@ -3809,6 +3848,7 @@ if [ -s "$H/logs/audit-owed" ]; then
     if [ -n "$owed_wait" ]; then :
     elif dirty; then owed_wait="dirty tree"
     elif audit_task_open; then owed_wait="$audit_task is still open"
+    elif budget_exhausted; then owed_wait="$BUDGET_REASON"
     elif ! verify_suite "owed review"; then owed_wait="test suite RED"; suite_red=1; fi
     if [ "$owed_wait" = fixes ]; then
       say "▶ fixes OWED: the review of ${audit_task:-the last turn} asked for $audit_n fix(es) before the previous session stopped — the first turn takes them up"
@@ -3917,7 +3957,7 @@ while hot_settings; [ "$turn" -lt "$MAX_TURNS" ]; do
   # NOUVELLE : le tableau de bord ignore ce qu'il ne connaît pas, rien ne casse.
   if [ "$CONTEXT_BUDGET" -gt 0 ] 2>/dev/null; then
     ctx="$(ctx_bytes)"
-    [ "$ctx" -gt "$CONTEXT_BUDGET" ] && say "⚠ mandatory reading path: $((ctx / 1024)) KB (budget: $((CONTEXT_BUDGET / 1024)) KB) — the heaviest: $(ctx_top) → summarise the logs, and \"./$H/loop.sh --archive-done\" between two sessions to move out the ticked batches; every turn pays for this weight again"
+    [ "$ctx" -gt "$CONTEXT_BUDGET" ] && say "⚠ mandatory reading path: $((ctx / 1024)) KB (budget: $((CONTEXT_BUDGET / 1024)) KB) — the heaviest: $(ctx_top) → summarise these files, or raise CONTEXT_BUDGET; every turn pays for this weight again"
     [ "$CONTEXT_POLICY" = fail ] && [ "$ctx" -gt "$CONTEXT_BUDGET" ] && die "mandatory context over budget (CONTEXT_POLICY=fail): $ctx > $CONTEXT_BUDGET bytes" 16
   fi
 
@@ -4016,6 +4056,7 @@ CONT
     # (monitor, digest) parsent des paires `\w+=\S+` — aucun format ne casse.
     printf '%s\t%s\t%s\t%ss\t%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "T$turn" "essai$attempt" \
         "$elapsed" "rc=$rc" "${res:-—}${task_id:+ task=$task_id} campaign_session=$SESSION" >> "$H/logs/turns.tsv"
+    model_drift_check attempt "${TURN_MODEL:-default}" "$res"
     event attempt task="${task_id:-}" model="${TURN_MODEL:-default}" attempt="$attempt" rc="$rc" duration_s="$elapsed" result="$res"
 
     # Facture cumulée : le seul garde-fou qui protège d'une nuit à 300 $.
@@ -4479,6 +4520,8 @@ CONT
     [ "${TOKENS_MISSING:-0}" -eq 0 ] || die "MAX_TOKENS=$MAX_TOKENS requested, but the CLI finished a call without publishing any token measurement — stopping rather than keeping a silently inert cap" 13
     [ "$TOKENS" -ge "$MAX_TOKENS" ] && die "token cap reached: $TOKENS ≥ $MAX_TOKENS (MAX_TOKENS) — campaign stopped cleanly" 13
   fi
+  # Les plafonds de session ont parlé au-dessus : il reste MAX_CAMPAIGN_COST.
+  budget_exhausted && die "$BUDGET_REASON — campaign stopped cleanly, raise it to continue" "$BUDGET_STOP"
   if paid_task "${task_id:-}" && [ "$PAID_API_MAX_TOKENS" -gt 0 ] 2>/dev/null; then
     paid_api_cap_check
     say "ℹ paid API: $PAID_API_USED / $PAID_API_MAX_TOKENS tokens used (project_paid_api_tokens)"

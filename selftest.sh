@@ -785,6 +785,36 @@ if [ "$FILTER" = "" ] || case "plafond-a-chaud" in *"$FILTER"*) true ;; *) false
     ko "plafond-a-chaud-illisible : code $got attendu 10, ou consigne avalée en silence"
   fi
 fi
+# MAX_COST repart de zéro à chaque relance ; MAX_CAMPAIGN_COST compte les sessions
+# précédentes, examens compris, mais pas la campagne d'avant (ligne CAMPAIGN) : 5 $ déjà
+# payés + 25 $ passent 30 $, et la relance suivante ne lance plus aucun appel.
+if [ "$FILTER" = "" ] || case "plafond-de-campagne" in *"$FILTER"*) true ;; *) false ;; esac; then
+  d="$(setup "plafond-de-campagne")"; x=""
+  mkdir -p "$d/harness/logs" && printf '*\n' > "$d/harness/logs/.gitignore"
+  { printf '2020-01-01 00:00:00\tT1\tessai1\t1s\trc=0\tsubtype=success cost_usd=900 total_tokens=10\n'
+    printf '2020-01-02 00:00:00\tT0\tCAMPAIGN\tnew\told\n'
+    printf '2020-01-02 00:01:00\tT1\tessai1\t1s\trc=0\tsubtype=success cost_usd=4.50 total_tokens=10\n'
+    printf '2020-01-02 00:02:00\tT1\tREVIEW\tmodel=default subtype=success cost_usd=0.50 total_tokens=10\n'
+  } > "$d/harness/logs/turns.tsv"
+  ENV="MAX_COST=100 MAX_CAMPAIGN_COST=30" MT=3 run_loop "$d" "costly costly costly"; got=$?
+  [ "$got" -eq 10 ] || x="$x session1=$got"
+  [ "$(cat "$d/harness/logs/.fake-turn" 2>/dev/null)" = 1 ] || x="$x tours-joues"
+  grep -q 'campaign cost cap reached: 30.00 ' "$d.out" || x="$x motif-absent"
+  ENV="MAX_COST=100 MAX_CAMPAIGN_COST=30" MT=3 run_loop "$d" "costly costly costly"; got=$?
+  [ "$got" -eq 10 ] && [ "$(cat "$d/harness/logs/.fake-turn" 2>/dev/null)" = 1 ] || x="$x relance=$got"
+  # Relancée plafond atteint, un examen DÛ attend : il partait dans review-missing (code 22).
+  d="$(setup "plafond-de-campagne-examen-du")"
+  MT=1 run_loop "$d" "commit-test"
+  printf 'sha0=%s\nhead=%s\nbranch=%s\ntask=T1\nmodel=\nline=- [ ] **[T1]** première\n' "$(git -C "$d" rev-parse HEAD~1)" \
+    "$(git -C "$d" rev-parse HEAD)" "$(git -C "$d" symbolic-ref --short HEAD)" > "$d/harness/logs/audit-owed"
+  ENV="AUDIT=1 MAX_CAMPAIGN_COST=0.10" MT=1 run_loop "$d" "commit-test"; got=$?
+  [ "$got" -eq 10 ] || x="$x examen-du=$got"
+  [ -s "$d/harness/logs/audit-owed" ] && [ ! -f "$d/harness/logs/review-missing" ] || x="$x examen-du-perdu"
+  ENV="AUDIT=1 MAX_CAMPAIGN_COST=100" MT=1 run_loop "$d" "- complete"; got=$?
+  [ "$got" -eq 0 ] && grep -q 'owed review re-run' "$d.out" || x="$x examen-du-non-rejoue=$got"
+  [ -z "$x" ] && ok "plafond-de-campagne (sessions précédentes comptées, campagne d'avant non)" \
+              || { ko "plafond-de-campagne :$x"; tail -4 "$d.out" | sed 's/^/      /'; }
+fi
 # TURN_TIMEOUT n'avait AUCUN cas : le rc 124 était bien vu, mais deux tours coupés
 # d'affilée sortaient en code 7 « quota, auth ou bug ? » (le dernier ❌ — celui que le
 # tableau de bord affiche comme motif d'arrêt), et le `die` tombait AVANT le sauvetage
@@ -804,6 +834,29 @@ if [ "$FILTER" = "" ] || case "timeout" in *"$FILTER"*) true ;; *) false ;; esac
   [ "$(git -C "$d" log --format=%s | grep -c '^harness: rescue')" -ge 2 ] || x="$x second-tour-non-sauve-avant-l-arret"
   [ -z "$x" ] && ok "timeout-diagnostic (code 7 nommant TURN_TIMEOUT, les deux tours coupés sauvés)" \
               || { ko "timeout-diagnostic :$x"; grep '❌' "$d.out" | tail -1 | sed 's/^/      /'; }
+fi
+
+# Un tour coupé meurt sans publier son coût : il valait 0 $ pour MAX_COST. Estimé aux
+# jetons de son flux, au prix du jeton des appels finis : 2 $ + 1 $ passent 2,90 $.
+if [ "$FILTER" = "" ] || case "cout-tour-coupe" in *"$FILTER"*) true ;; *) false ;; esac; then
+  d="$(setup "cout-tour-coupe")"; x=""
+  ENV="MAX_COST=2.90" MT=3 run_loop "$d" "commit-priced cut-turn commit-test"; got=$?
+  [ "$got" -eq 10 ] || x="$x code=$got"
+  grep -q 'rc=1.*cost_usd=1\.0000 .*cost_estimated=1' "$d/harness/logs/turns.tsv" || x="$x estimation-absente-de-turns.tsv"
+  grep -q '"cost_estimated":1' "$d/harness/logs/events.jsonl" || x="$x estimation-absente-du-journal"
+  grep -q '1\.0000 .* ESTIMATED' "$d.out" || x="$x estimation-tue"
+  # Sans appel fini du même modèle, aucune base : rien d'inventé, l'avertissement reste.
+  d="$(setup "cout-tour-coupe-sans-base")"
+  ENV="MAX_COST=2.90" MT=1 run_loop "$d" "cut-turn"
+  grep -q 'rc=1.*cost_usd=? ' "$d/harness/logs/turns.tsv" || x="$x cout-invente-sans-base"
+  grep -q 'published no dollar cost' "$d.out" || x="$x sans-base-muet"
+  # Un examinateur tué reste une panne : son examen se rejoue, coût estimé ou pas.
+  d="$(setup "cout-examen-coupe")"
+  ENV="AUDIT=1 FAKE_AUDIT_SCENARIOS=cut-turn" MT=1 run_loop "$d" "commit-priced"
+  grep -q 'REVIEW.*cost_estimated=1' "$d/harness/logs/turns.tsv" || x="$x examen-non-estime"
+  [ "$(cat "$d/harness/logs/.fake-audit" 2>/dev/null)" = 2 ] || x="$x examen-non-rejoue"
+  [ -z "$x" ] && ok "cout-tour-coupe (estimé sans double compte, étiqueté, compté par MAX_COST)" \
+              || { ko "cout-tour-coupe :$x"; tail -6 "$d.out" | sed 's/^/      /'; }
 fi
 
 echo "── Crochets du projet avant chaque vérification ──"
@@ -2569,7 +2622,7 @@ EOF
   if cap_want capacites-proxy-unitaire; then
     mkdir -p "$ROOT/proxy-unitaire"
     if out="$("$cap_py" - "$HERE/egress-proxy.py" "$ROOT/proxy-unitaire" 2>&1 <<'PY'
-import os, socket, subprocess, sys, threading, time
+import os, socket, struct, subprocess, sys, threading, time
 proxy, work = sys.argv[1], sys.argv[2]
 os.makedirs(work + "/lock", exist_ok=True)
 up = socket.socket(); up.bind(("127.0.0.1", 0)); up.listen(1)
@@ -2578,7 +2631,7 @@ def serve():
     c.sendall(b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok"); c.close()
 threading.Thread(target=serve, daemon=True).start()
 p = subprocess.Popen([sys.executable, proxy, "--port-file", work + "/port", "--log", work + "/log",
-                      "--watch", work + "/lock", "127.0.0.1"])
+                      "--watch", work + "/lock", "127.0.0.1"], stderr=open(work + "/err", "wb"))
 for _ in range(150):
     if os.path.exists(work + "/port"): break
     time.sleep(0.1)
@@ -2599,13 +2652,23 @@ r = ask(b"CONNECT denied.invalid:443 HTTP/1.1\r\n\r\n")
 if b" 403 " not in r: errors.append("deny-connect=%r" % r)
 log = open(work + "/log", encoding="utf-8").read()
 if "DENY\tdenied.invalid:443" not in log or "ALLOW\t127.0.0.1:" not in log: errors.append("log=%r" % log)
+# L'hôte coupe un tunnel ouvert (SO_LINGER à zéro : fermer envoie un RST).
+s = socket.create_connection(("127.0.0.1", port), timeout=10)
+s.sendall(b"CONNECT 127.0.0.1:%d HTTP/1.1\r\n\r\n" % up.getsockname()[1]); s.recv(65536)
+c, _ = up.accept(); c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh" if os.name == "nt" else "ii", 1, 0))
+c.close(); s.recv(1); s.close()
+# Une vraie panne, elle, se voit : le journal n'est plus un fichier.
+os.remove(work + "/log"); os.mkdir(work + "/log"); ask(b"GET http://denied.invalid/ HTTP/1.1\r\n\r\n")
 os.rmdir(work + "/lock")
 try: p.wait(timeout=10)
 except subprocess.TimeoutExpired: p.kill(); errors.append("survit-au-verrou")
+err = open(work + "/err", encoding="utf-8", errors="replace").read()
+if "ConnectionResetError" in err: errors.append("coupure-bruyante")
+if "Traceback" not in err: errors.append("vraie-panne-muette")
 print(" ".join(errors)); sys.exit(1 if errors else 0)
 PY
 )"; then
-      ok "capacites-proxy-unitaire (hôte listé : 200 ; autre : 403 en HTTP et CONNECT ; journal ; arrêt avec le verrou)"
+      ok "capacites-proxy-unitaire (hôte listé : 200 ; autre : 403 en HTTP et CONNECT ; journal ; coupure muette, vraie panne visible ; arrêt avec le verrou)"
     else
       ko "capacites-proxy-unitaire : $out"
     fi

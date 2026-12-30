@@ -1,9 +1,9 @@
 ---
 description: Lance la boucle autonome du harness (état des lieux, préflight, lancement en arrière-plan, bilan)
-argument-hint: [COLLAB_MODE=solo|cross-review|dual-review] [MAX_TURNS=n] [MAX_TOKENS=n] [MAX_WALL_MINUTES=n] [MAX_COST=n] [--check]
+argument-hint: [COLLAB_MODE=solo|cross-review|dual-review] [MAX_TURNS=n] [MAX_TOKENS=n] [MAX_WALL_MINUTES=n] [MAX_COST=n] [MAX_CAMPAIGN_COST=n] [--check]
 ---
 
-Tu pilotes le lancement de la campagne du harness (`@@HARNESS@@/loop.sh`) depuis Claude : Claude est donc toujours l'IA principale et Codex le reviewer en mode croisé. Arguments reçus : `$ARGUMENTS` — réglages reconnus : `COLLAB_MODE=solo|cross-review|dual-review`, `MAX_TURNS=n`, `MODEL=<nom>`, `AUDIT_MODEL=<nom>`, `MAX_COST=<dollars>` (si le CLI publie un coût), `MAX_TOKENS=n`, `MAX_WALL_MINUTES=n`, et `--check`.
+Tu pilotes le lancement de la campagne du harness (`@@HARNESS@@/loop.sh`) depuis Claude : Claude est donc toujours l'IA principale et Codex le reviewer en mode croisé. Arguments reçus : `$ARGUMENTS` — réglages reconnus : `COLLAB_MODE=solo|cross-review|dual-review`, `MAX_TURNS=n`, `MODEL=<nom>`, `AUDIT_MODEL=<nom>`, `MAX_COST=<dollars>` par session et `MAX_CAMPAIGN_COST=<dollars>` pour toute la campagne (si le CLI publie un coût), `MAX_TOKENS=n`, `MAX_WALL_MINUTES=n`, et `--check`.
 
 Sous Claude/API, proposer `MAX_COST`. Sous Codex avec abonnement, ne jamais inventer de dollars : proposer ensemble `MAX_TURNS`, `MAX_TOKENS` et `MAX_WALL_MINUTES`; le monitor affiche le coût seulement quand le CLI en publie un.
 
@@ -52,13 +52,13 @@ Interprète le code de sortie de `loop.sh` :
 | 7 | l'agent plante en boucle, ou API indisponible après plusieurs tentatives, ou deux tours de suite coupés par `TURN_TIMEOUT`, ou un CLI qui meurt en cours de tour (code 124 bien avant la borne) — le `❌` final dit lequel | quota / réseau / auth — voir `turn-*.debug.log` ; timeout — découper la tâche, ou `TURN_TIMEOUT=…` ; CLI mort — `turn-*.err` et `turn-*.log`, relever `TURN_TIMEOUT` n'y change rien |
 | 8 | BOM UTF-8 perdu sur un fichier fragile | restaurer le BOM avant tout commit |
 | 9 | **deux** tours de suite laissent un chantier rouge non commité | `git status` / `git diff`, corriger à la main ou `git checkout -- .`, puis relancer |
-| 10 | plafond de coût atteint (`MAX_COST`) | arrêt propre en fin de tour, rien de perdu — relancer, ou relever le plafond (la prochaine fois, à chaud : `echo N > @@HARNESS@@/logs/MAX_COST`) |
+| 10 | plafond de coût atteint (`MAX_COST`, `MAX_CAMPAIGN_COST`) | arrêt propre en fin de tour, rien de perdu — relancer, ou relever le plafond (la prochaine fois, à chaud : `echo N > @@HARNESS@@/logs/MAX_COST`) ; `MAX_CAMPAIGN_COST` se relève AVANT de relancer |
 | 11 | **deux** tours de suite laissent la suite de tests rouge | une régression a été commitée et le tour suivant n'a pas su la réparer : jouer les tests à la main, corriger, puis relancer |
 | 12 | la branche a changé sous la boucle | une autre session travaille dans ce répertoire (ou l'agent a basculé) : rien n'a été commité ailleurs par la boucle ; revenir sur la branche de la campagne, et donner à chaque campagne son `git worktree` |
 | 13 | plafond de jetons atteint, ou un appel ABOUTI n'a publié aucune mesure (plafond inerte) | relancer avec un plafond ajusté ; un appel coupé ou en échec sans mesure ne vaut pas 13 : il est compté « unmeasured » et affiché (« incomplete total ») |
 | 14 | durée maximale de session atteinte | arrêt propre en fin de tour ; relancer pour continuer |
 | 15 | Git non inscriptible, commit parent refusé, ou panne d'infrastructure répétée (`index.lock` refusé) | vérifier les ACL/worktree et les hooks ; le travail est conservé dans l'arbre |
-| 16 | contexte obligatoire hors budget (`CONTEXT_POLICY=fail`) | résumer les journaux, `--archive-done`, ou relever `CONTEXT_BUDGET` |
+| 16 | contexte obligatoire hors budget (`CONTEXT_POLICY=fail`) | résumer les fichiers que le message nomme, ou relever `CONTEXT_BUDGET` |
 | 17 | l'examinateur a modifié Git ou créé des fichiers | inspecter `git status` et `@@HARNESS@@/logs/review-integrity.block`, résoudre, retirer le marqueur |
 | 18 | arrêt d'un processus NON CONFIRMÉ (délai ou `taskkill` refusé) | lire `@@HARNESS@@/logs/stop-unconfirmed`, éteindre les PID, puis `./@@HARNESS@@/loop.sh --confirm-stopped` ; ni `--rescue` ni relance avant |
 | 19 | l'agent a déclaré sa tâche bloquée (`BLOCKERS_SECTION`) | lire l'entrée dans `@@HARNESS@@/PROGRESS.md`, trancher avec l'utilisateur (pré-requis, contradiction, test faux), retirer l'entrée, commiter, relancer — la boucle refuse de repartir avant |
