@@ -502,7 +502,11 @@ if [ "$FILTER" = "" ] || case "regressions-exploitation" in *"$FILTER"*) true ;;
     printf '0\n' > harness/logs/MAX_WALL_MINUTES
     hot_settings
     [ "$MAX_WALL_MINUTES" = 120 ] || exit 1
-    ALLOW_UNLIMITED=1
+    MAX_CAMPAIGN_COST=30   # il reste un plafond : retirer celui-ci est permis
+    printf '0\n' > harness/logs/MAX_WALL_MINUTES
+    hot_settings
+    [ "$MAX_WALL_MINUTES" = 0 ] || exit 1
+    MAX_CAMPAIGN_COST=0; MAX_WALL_MINUTES=120; ALLOW_UNLIMITED=1
     printf '0\n' > harness/logs/MAX_WALL_MINUTES
     hot_settings
     [ "$MAX_WALL_MINUTES" = 0 ]
@@ -1442,6 +1446,24 @@ if [ "$FILTER" = "" ] || case "parallele" in *"$FILTER"*) true ;; *) false ;; es
   grep -q ' cost cap: 10.00 ' "$d"/harness/logs/parallel/worker-t1.out 2>/dev/null || x="$x reste-non-transmis"
   [ -z "$x" ] && ok "par-plafond-relances (MAX_CAMPAIGN_COST compte les lancements précédents)" \
               || { ko "par-plafond-relances :$x"; tail -6 "$d.par.out"; }
+
+  # Un ouvrier INTERROMPU garde ses lignes dans son worktree : elles comptent (5 $ + 8 $) ;
+  # celles d'un ouvrier déjà versé au chef (kept=1) ne comptent pas deux fois.
+  d="$(setup par-plafond-interrompu)"
+  par_todo "$d" '- [ ] **[T1]** [P] première'
+  mkdir -p "$d/harness/logs/parallel/tasks" "$d-par-t0/harness/logs" && printf '*\n' > "$d/harness/logs/.gitignore"
+  git -C "$d" worktree add -q -b par/t1 "$d-par-t1" HEAD >/dev/null 2>&1; mkdir -p "$d-par-t1/harness/logs"
+  git -C "$d-par-t1" commit -q --allow-empty -m 'banc : ouvrier interrompu'   # sinon tenu pour intégré
+  row='2020-01-01 00:00:00\tT1\tessai1\t1s\trc=0\tsubtype=success cost_usd=%s total_tokens=10\n'
+  # shellcheck disable=SC2059 # le format EST la ligne
+  { printf "$row" 5.00 > "$d/harness/logs/turns.tsv"; printf "$row" 8.00 > "$d-par-t1/harness/logs/turns.tsv"
+    printf "$row" 5.00 > "$d-par-t0/harness/logs/turns.tsv"; }
+  printf 'status=interrupted\nwt=%s\nbranch=par/t1\nslug=t1\nreplays=0\nkept=\n' "$d-par-t1" > "$d/harness/logs/parallel/tasks/T1"
+  printf 'status=integrated\nwt=%s\nbranch=par/t0\nslug=t0\nreplays=0\nkept=1\n' "$d-par-t0" > "$d/harness/logs/parallel/tasks/T0"
+  ENV="MAX_CAMPAIGN_COST=12" run_par "$d" 1 'commit-task complete'; got=$?
+  [ "$got" -eq 10 ] && grep -q 'campaign cost cap reached: 13.00 ' "$d.par.out" \
+    && ok "par-plafond-interrompu (le coût resté dans un worktree compte, une seule fois)" \
+    || { ko "par-plafond-interrompu code=$got"; tail -6 "$d.par.out"; }
 
   # ── Un identifiant repris par une campagne suivante repart (#29) ──
   # status.txt extrait en CRLF, comme sous Windows : déjà COMPLETE, il n'y a rien à recommiter.

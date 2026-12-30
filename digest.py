@@ -117,8 +117,8 @@ def estimated_cost(path):
 
     Aucun tarif ici, il se périmerait : le prix du jeton est celui que les derniers
     appels FINIS du même dossier ont payé (`modelUsage`, modèle par modèle). Mesuré
-    sur 149 tours finis de quatre campagnes : 0,59 à 1,43 fois le coût publié, 0,9 à
-    1,1 en médiane.
+    sur 227 tours finis : 0,41 à 1,55 fois le coût publié, 0,85 à 1,06 en médiane
+    selon la campagne.
     """
     def total(counts, *keys):
         return sum(counts.get(key) or 0 for key in keys)

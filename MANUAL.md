@@ -496,8 +496,9 @@ PowerShell.
   il est **estimé**, aux jetons de son flux et au prix du jeton payé par les
   appels finis du même modèle parmi les 20 derniers de `logs/`. L'estimation est
   dite dans `loop.log`, marquée `cost_estimated=1` dans `turns.tsv`, et comptée
-  par `MAX_COST` ; sans cette base, l'appel reste « sans prix », comme sous Codex. Un
-  tour interrompu par `--stop-now` ou Ctrl-C n'est pas compté.
+  par `MAX_COST` ; sans cette base, l'appel reste « sans prix », comme sous Codex :
+  c'est le cas d'un ouvrier parallèle coupé à son premier tour, ses `logs/` sont
+  vides. Un tour interrompu par `--stop-now` ou Ctrl-C n'est pas compté.
   Les trois limites sont vérifiées après le sauvetage et la vérification du
   tour : aucune ne sacrifie le travail en cours.
 - **La facture est bornée** (`MAX_COST`), vérifiée en fin de tour sur un arbre
@@ -510,7 +511,10 @@ PowerShell.
   `MAX_COST` compte **la session** : une relance repart de zéro. Pour borner
   **toute la campagne**, relances comprises, poser `MAX_CAMPAIGN_COST` (0 = coupé,
   par défaut) : le total est relu dans `logs/turns.tsv` depuis sa dernière ligne
-  `CAMPAIGN` (écrite quand le sceau change de campagne), examens compris, et l'arrêt sort aussi en code 10. Les deux plafonds
+  `CAMPAIGN` (écrite quand le sceau change de campagne), examens compris, et
+  l'arrêt sort aussi en code 10. Sans fichier protégé en vigueur, ou sans « nom »
+  dans le titre de `TODO.md`, cette ligne n'est pas écrite : le total ne repart pas
+  de zéro d'une campagne à l'autre. Les deux plafonds
   se cumulent, le premier atteint arrête. Il ne se modifie pas à chaud, et les
   appels sans prix publié n'y comptent pas ; effacer `logs/turns.tsv` le remet à zéro.
 - **Une vérification rouge se rejoue une fois** (`VERIFY_RETRIES`, défaut 1,

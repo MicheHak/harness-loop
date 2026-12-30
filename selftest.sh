@@ -802,6 +802,16 @@ if [ "$FILTER" = "" ] || case "plafond-de-campagne" in *"$FILTER"*) true ;; *) f
   grep -q 'campaign cost cap reached: 30.00 ' "$d.out" || x="$x motif-absent"
   ENV="MAX_COST=100 MAX_CAMPAIGN_COST=30" MT=3 run_loop "$d" "costly costly costly"; got=$?
   [ "$got" -eq 10 ] && [ "$(cat "$d/harness/logs/.fake-turn" 2>/dev/null)" = 1 ] || x="$x relance=$got"
+  # Relancée plafond atteint, un examen DÛ attend : il partait dans review-missing (code 22).
+  d="$(setup "plafond-de-campagne-examen-du")"
+  MT=1 run_loop "$d" "commit-test"
+  printf 'sha0=%s\nhead=%s\nbranch=%s\ntask=T1\nmodel=\nline=- [ ] **[T1]** première\n' "$(git -C "$d" rev-parse HEAD~1)" \
+    "$(git -C "$d" rev-parse HEAD)" "$(git -C "$d" symbolic-ref --short HEAD)" > "$d/harness/logs/audit-owed"
+  ENV="AUDIT=1 MAX_CAMPAIGN_COST=0.10" MT=1 run_loop "$d" "commit-test"; got=$?
+  [ "$got" -eq 10 ] || x="$x examen-du=$got"
+  [ -s "$d/harness/logs/audit-owed" ] && [ ! -f "$d/harness/logs/review-missing" ] || x="$x examen-du-perdu"
+  ENV="AUDIT=1 MAX_CAMPAIGN_COST=100" MT=1 run_loop "$d" "- complete"; got=$?
+  [ "$got" -eq 0 ] && grep -q 'owed review re-run' "$d.out" || x="$x examen-du-non-rejoue=$got"
   [ -z "$x" ] && ok "plafond-de-campagne (sessions précédentes comptées, campagne d'avant non)" \
               || { ko "plafond-de-campagne :$x"; tail -4 "$d.out" | sed 's/^/      /'; }
 fi

@@ -262,10 +262,15 @@ keep_worker_logs() {   # $1 = id, $2 = worktree
   return 0
 }
 
-# Les lignes de turns.tsv du chef (ouvriers intégrés) et des ouvriers en vol.
+# Les lignes de turns.tsv du chef et de chaque ouvrier, interrompu ou en échec compris,
+# que keep_worker_logs n'a pas encore versé au chef (`kept`).
 campaign_rows() {
+  local p id
   cat "$H/logs/turns.tsv" 2>/dev/null
-  for id in $(running_ids); do cat "$(trec_get "$id" wt)/$H/logs/turns.tsv" 2>/dev/null; done
+  for p in "$PDIR"/tasks/*; do
+    id="$(basename "$p")"
+    [ "$(trec_get "$id" kept)" = 1 ] || cat "$(trec_get "$id" wt)/$H/logs/turns.tsv" 2>/dev/null
+  done
 }
 # Ce que CE lancement a consommé : les lignes écrites depuis son départ. Sortie :
 # « coût jetons appels-sans-prix tours ».

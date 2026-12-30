@@ -2031,7 +2031,7 @@ hot_settings() {
       MAX_TOKENS) next_tokens="$v" ;;
       MAX_WALL_MINUTES) next_wall="$v" ;;
     esac
-    if [ "$ALLOW_UNLIMITED" != 1 ] && ! awk -v c="$next_cost" -v t="$next_tokens" -v w="$next_wall" 'BEGIN{exit !(c>0 || t>0 || w>0)}'; then
+    if [ "$ALLOW_UNLIMITED" != 1 ] && ! awk -v c="$next_cost" -v g="${MAX_CAMPAIGN_COST:-0}" -v t="$next_tokens" -v w="$next_wall" 'BEGIN{exit !(c>0 || g>0 || t>0 || w>0)}'; then
       say "⚠ $f=$v ignored: removing the last cap requires ALLOW_UNLIMITED=1"
       continue
     fi
@@ -3819,6 +3819,7 @@ if [ -s "$H/logs/audit-owed" ]; then
     owed_wait=""
     if dirty; then owed_wait="dirty tree"
     elif audit_task_open; then owed_wait="$audit_task is still open"
+    elif budget_exhausted; then owed_wait="$BUDGET_REASON"
     elif ! verify_suite "owed review"; then owed_wait="test suite RED"; suite_red=1; fi
     if [ -n "$owed_wait" ]; then
       say "⚠ owed review postponed ($owed_wait) — the review of the next green turn will cover it"
