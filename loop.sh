@@ -976,21 +976,24 @@ stop_unconfirmed_mark() {   # $1 = PID, $2 = contexte
 # fini, plus rien ne rattache à lui ce qu'il a laissé en arrière-plan, et stop_agent_tree
 # n'a plus de racine. Sans python, rien n'est suivi ni arrêté : dit une fois.
 native_pid() { cat "/proc/$1/winpid" 2>/dev/null || printf '%s\n' "$1"; }
-tree_ready() {   # $1 = base ; l'appel attend d'être suivi, 10 s au plus ; 1 = ne plus partir
+# L'appel attend d'être suivi : cent essais, une dizaine de secondes, bien plus sur une
+# machine chargée (chaque essai y coûte). Au-delà il part quand même, et le ménage le dit.
+tree_ready() {   # $1 = base ; 1 = ne plus partir
   local i=0
   until [ -e "$1.ready" ] || [ "$i" -ge 100 ]; do
     [ -s "$1.pid" ] && ! kill -0 "$(cat "$1.pid")" 2>/dev/null && break
     sleep 0.1; i=$((i + 1))
   done
+  if [ -e "$1.ready" ]; then : > "$1.go"; else echo late > "$1.go"; fi || return 1
   [ -e "$1.launch" ]   # retiré : la boucle s'est arrêtée entre-temps, personne n'attend cet appel
 }
 tree_start() {   # $1 = base des fichiers d'échange, puis la commande ; son PID dans TREE_ROOT
   local base="$1"; shift
-  rm -f "$base.ready" "$base.stop" "$base.left" "$base.pid"
+  rm -f "$base.ready" "$base.go" "$base.stop" "$base.left" "$base.pid"
   : > "$base.launch"
   ( tree_ready "$base" || exit 130; "$@" ) &
   TREE_ROOT=$! ACTIVE_AGENT_PID=$!   # une seule commande : un signal ne passe pas entre les deux
-  "$PYTHON" "$H/process-tree.py" watch "$base" "$(native_pid "$$")" "$(native_pid "$TREE_ROOT")" "$TREE_ROOT" "$STOP_TIMEOUT" \
+  "$PYTHON" "$H/process-tree.py" watch "$base" "$(native_pid "$$")" "$(native_pid "$TREE_ROOT")" "$STOP_TIMEOUT" \
     </dev/null >/dev/null 2>"$base.err" &
   printf '%s\n' "$!" > "$base.pid"
   disown "$!" 2>/dev/null || true
@@ -1004,7 +1007,9 @@ tree_sweep() {   # $1 = base, $2 = ce qui vient de finir, $3 = dossier logs du m
   [ -n "$base" ] || return 0
   [ -s "$base.pid" ] || { rm -f "$base.launch"; return 0; }
   watcher="$(cat "$base.pid")"
-  : > "$base.stop"
+  : > "$base.stop"; rm -f "$base.launch"   # dans cet ordre, cf. tree_ready et process-tree.py
+  # L'appel n'est jamais parti, et ne partira plus : il n'a rien laissé.
+  [ -e "$base.go" ] || { rm -f "$base.ready" "$base.stop" "$base.pid" "$base.err"; return 0; }
   while kill -0 "$watcher" 2>/dev/null && [ "$i" -lt $(( (STOP_TIMEOUT + 10) * 10 )) ]; do
     sleep 0.1; i=$((i + 1))
   done
@@ -1014,12 +1019,12 @@ tree_sweep() {   # $1 = base, $2 = ce qui vient de finir, $3 = dossier logs du m
     if [ -e "$base.ready" ] || kill -0 "$watcher" 2>/dev/null; then
       [ ! -d "$3" ] || printf 'at=%s\ncontext=left by %s: process-tree.py gave no answer\npid=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$2" "$watcher" >> "$3/stop-unconfirmed"
       say "⚠ stop NOT CONFIRMED, left running by $2: process-tree.py gave no answer${why:+ — $why}"
-      rm -f "$base.launch" "$base.ready" "$base.stop" "$base.pid"   # sans .launch, il s'en va
+      rm -f "$base.ready" "$base.go" "$base.stop" "$base.pid"   # sans .launch, il s'en va
       return 1
     fi
     [ "$why" = "${TREE_SILENT-none}" ] || say "⚠ processes left behind are NOT looked for ($2): process-tree.py failed — $why"
     TREE_SILENT="$why"
-    rm -f "$base.launch" "$base.stop" "$base.pid"
+    rm -f "$base.go" "$base.stop" "$base.pid"
     return 0
   fi
   [ -r "/proc/$$/winpid" ] && key=winpid
@@ -1029,7 +1034,8 @@ tree_sweep() {   # $1 = base, $2 = ce qui vient de finir, $3 = dossier logs du m
     elif [ "$state" = unproven ]; then unproven="$unproven, $name ($pid)"
     else stopped="$stopped, $name ($pid)"; fi
   done < "$base.left"
-  rm -f "$base.launch" "$base.ready" "$base.stop" "$base.left" "$base.pid" "$base.err"
+  [ ! -s "$base.go" ] || say "⚠ $2 started before it was watched (loaded machine?): what it launched in its first moments may be NOT looked for"
+  rm -f "$base.ready" "$base.go" "$base.stop" "$base.left" "$base.pid" "$base.err"
   [ -z "$stopped" ] || say "ℹ stopped, left running by $2: ${stopped#, }"
   [ -z "$unproven" ] || say "⚠ NOT stopped, not proven to be left by $2 (its process group may have been reused): ${unproven#, }"
   [ -z "$alive" ] || { say "⚠ stop NOT CONFIRMED, left running by $2: ${alive#, }"; return 1; }

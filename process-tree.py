@@ -2,22 +2,25 @@
 """process-tree.py — l'arbre de processus d'un appel d'agent, ou d'un ouvrier.
 
 Un processus lancé en arrière-plan survit à celui qui l'a lancé, et plus rien ne
-dit alors d'où il vient. `watch` photographie donc l'arbre PENDANT que la racine
-vit, puis arrête sur demande ce qu'il en reste. Il n'arrête QUE ce dont la
-descendance est prouvée : parent (ou chef de groupe) déjà reconnu comme étant de
-l'arbre, et heure de naissance qui écarte un PID redonné. La racine aussi se prouve :
-fille d'OWNER, née entre le lancement et la photographie. Jamais un nom, une ligne
-de commande ni un dossier. Dans le doute il n'arrête pas : ce qu'un shell mort entre
-deux photographies a détaché, hors de tout groupe connu, lui échappe.
+dit alors d'où il vient. `watch` suit donc l'arbre PENDANT que la racine vit, puis
+arrête sur demande ce qu'il en reste, et seulement ce dont la descendance est prouvée.
+Jamais un nom, une ligne de commande ni un dossier ; dans le doute il n'arrête pas.
 
-Usage : process-tree.py watch BASE OWNER ROOT SHELL_ROOT TIMEOUT
+Windows : la racine entre dans un job object avant de rien lancer ; le système y range
+toute sa descendance, si brefs que soient les intermédiaires (sauf le Store, cf. Job).
+Ailleurs : des photographies. Parent (ou chef de groupe) déjà reconnu, et heure de
+naissance qui écarte un PID redonné. Ce qu'un shell né et mort entre deux photographies
+a laissé échappe : un simple `&` y suffit.
+
+Usage : process-tree.py watch BASE OWNER ROOT TIMEOUT
           BASE.launch, créé juste avant ROOT, date le lancement. Écrit BASE.ready quand
-          la racine est reconnue ; à l'apparition de BASE.stop, arrête ce qui reste et
-          écrit BASE.left (« état<TAB>PID<TAB>nom », état stopped, alive, ou unproven :
-          vu, pas arrêté). OWNER mort ou BASE.launch retiré, il part sans rien arrêter.
+          la racine est reconnue ; ROOT écrit BASE.go en partant. À l'apparition de
+          BASE.stop, arrête ce qui reste et écrit BASE.left (« état<TAB>PID<TAB>nom »,
+          état stopped, alive, ou unproven : vu, pas arrêté). OWNER mort ou BASE.launch
+          retiré, il part sans rien arrêter.
         process-tree.py inside DIR
           « PID nom » de chaque processus dont le dossier courant est dans DIR.
-Sous Windows, OWNER et ROOT sont des PID Windows, SHELL_ROOT le PID MSYS de ROOT.
+Sous Windows, OWNER et ROOT sont des PID Windows.
 """
 import collections
 import os
@@ -29,18 +32,134 @@ import time
 INTERVAL = 2.0   # entre deux photographies
 WINDOWS = os.name == "nt"
 
-# pid : celui du système ; shell, shell_parent, group : ceux de `ps`, les mêmes hors de Windows.
-Row = collections.namedtuple("Row", "parent shell shell_parent group birth name")
+Row = collections.namedtuple("Row", "parent group birth name")
 
 
 def output(*command):
-    flags = {"creationflags": 0x08000000} if WINDOWS else {}   # sans fenêtre de console
     try:
         return subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, timeout=30, check=False,
-                              env=dict(os.environ, LC_ALL="C"), **flags).stdout.decode("utf-8", "replace")
+                              env=dict(os.environ, LC_ALL="C")).stdout.decode("utf-8", "replace")
     except (OSError, subprocess.SubprocessError):
         return ""
+
+
+def ancestry(table):
+    """Soi-même et ses ancêtres (la boucle, son terminal) : jamais de l'arbre."""
+    found, pid = {0, 1}, os.getpid()
+    while pid in table and pid not in found:
+        found.add(pid)
+        pid = table[pid].parent
+    return found
+
+
+def is_root(row, owner, launched, now):
+    """Fille d'OWNER, née entre le lancement et maintenant : sinon son PID a été redonné.
+    Hors de Windows, PID et parent viennent d'une même lecture, et la naissance n'est pas
+    toujours une heure. Deux secondes : la précision d'un système de fichiers FAT."""
+    return row.parent == owner and (not WINDOWS or launched - 2 <= row.birth <= now)
+
+
+def rows():
+    table = {}
+    if os.path.exists("/proc/self/stat"):
+        tick = os.sysconf("SC_CLK_TCK")
+        for pid in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
+                    head, _, tail = f.read().rpartition(")")
+            except OSError:
+                continue
+            fields = tail.split()
+            if fields[0] not in "ZX":   # un zombie est mort
+                table[int(pid)] = (int(fields[1]), int(fields[2]), int(fields[19]) / tick, head.partition("(")[2])
+    else:
+        for line in output("ps", "-ax", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "stat=",
+                           "-o", "lstart=", "-o", "ucomm=").splitlines():
+            f = line.split(None, 9)
+            if len(f) == 10 and f[3][0] != "Z":
+                born = time.mktime(time.strptime(" ".join(f[4:9]), "%a %b %d %H:%M:%S %Y"))
+                table[int(f[0])] = (int(f[1]), int(f[2]), born, f[9].strip())
+    return {pid: Row(parent, group, birth, name)
+            for pid, (parent, group, birth, name) in table.items()}
+
+
+class Process:
+    def __init__(self, pid, row):
+        self.pid, self.name, self.birth = pid, row.name, row.birth
+
+    def alive(self, table):
+        return self.pid in table and table[self.pid].birth == self.birth
+
+    def stop(self, force):
+        try:
+            os.kill(self.pid, signal.SIGKILL if force else signal.SIGTERM)
+        except OSError:
+            pass
+
+
+class Photographs:
+    """macOS et Linux : l'arbre reconstitué d'une photographie à l'autre."""
+
+    def __init__(self, root, owner, launched):
+        now = time.time()
+        self.table = table = rows()
+        self.spared = ancestry(table)
+        if root in self.spared or root not in table or not is_root(table[root], owner, launched, now):
+            raise ProcessLookupError(root)
+        self.owner = Process(owner, table[owner])
+        self.known, self.groups, self.lost = {root: Process(root, table[root])}, set(), set()
+        self.blind = False
+        self.unproven = []   # (pid, nom) : dans un groupe qui a été des nôtres, sans preuve
+        self.look()
+
+    def follow(self):
+        self.look()
+        return self.owner.alive(self.table)
+
+    def look(self):
+        """Une photographie : rattache les nouveaux venus, rend les vivants, parents d'abord."""
+        table = rows()
+        self.blind = os.getpid() not in table
+        if self.blind:   # photographie ratée : elle ne prouve ni une fin, ni une descendance
+            return sorted(self.known.values(), key=lambda k: k.birth)
+        self.table = table
+        self.known = {p: k for p, k in self.known.items() if k.alive(table)}
+        foreign = set(self.spared)
+
+        def spread(by_group):
+            grew = True
+            while grew:
+                grew = False
+                for pid, row in table.items():
+                    if pid in self.known or pid in foreign:
+                        continue
+                    native = row.parent in self.known
+                    if not (native or (by_group and row.group in self.groups)):
+                        continue
+                    # Né avant son parent : c'est l'orphelin d'un ancien porteur de ce PID.
+                    if native and row.birth < self.known[row.parent].birth:
+                        foreign.add(pid)
+                        continue
+                    self.known[pid] = Process(pid, row)
+                    grew = True
+                self.groups |= {p for p in self.known if table[p].group == p}
+
+        spread(False)
+        # Un numéro de groupe reste le nôtre tant qu'un membre connu y vit : après, il a pu être
+        # redonné. Avec un chef vivant hors de l'arbre, c'est même certain.
+        given = {p for p in table if p not in self.known}
+        held = {table[p].group for p in self.known}
+        self.lost = (self.lost | self.groups) - held - given
+        self.groups = (self.groups & held) - given
+        spread(True)
+        self.unproven = [(p, row.name) for p, row in table.items()
+                         if row.group in self.lost and p not in self.known and p not in foreign]
+        return sorted(self.known.values(), key=lambda k: k.birth)
+
+    def stop(self, left, force):
+        for process in left:
+            process.stop(force)
 
 
 if WINDOWS:
@@ -56,19 +175,29 @@ if WINDOWS:
                     ("parent", wintypes.DWORD), ("priority", wintypes.LONG), ("flags", wintypes.DWORD),
                     ("name", wintypes.WCHAR * 260)]
 
+    class Members(ctypes.Structure):
+        _fields_ = [("assigned", wintypes.DWORD), ("listed", wintypes.DWORD), ("pids", ctypes.c_size_t * 4096)]
+
     kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
     kernel32.OpenProcess.restype = wintypes.HANDLE
     for _name in ("Process32FirstW", "Process32NextW"):
         getattr(kernel32, _name).argtypes = [wintypes.HANDLE, ctypes.POINTER(Entry)]
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-    kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel32.TerminateJobObject.argtypes = kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.IsProcessInJob.argtypes = [wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)]
+    kernel32.QueryInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+                                                   wintypes.DWORD, ctypes.c_void_p]
     kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(ctypes.c_ulonglong)] * 4
     kernel32.ReadProcessMemory.argtypes = [wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p,
                                            ctypes.c_size_t, ctypes.c_void_p]
     ntdll.NtQueryInformationProcess.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
                                                 wintypes.ULONG, ctypes.c_void_p]
-    TERMINATE, READ, QUERY, LIMITED, SYNCHRONIZE = 0x1, 0x10, 0x400, 0x1000, 0x100000
+    TERMINATE, READ, QUOTA, QUERY, LIMITED, SYNCHRONIZE = 0x1, 0x10, 0x100, 0x400, 0x1000, 0x100000
+    MORE_DATA = 234
 
     def native_table():
         table, entry = {}, Entry()
@@ -76,47 +205,92 @@ if WINDOWS:
         snapshot = kernel32.CreateToolhelp32Snapshot(2, 0)
         more = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
         while more:
-            table[entry.pid] = (entry.parent, entry.name)
+            table[entry.pid] = Row(entry.parent, None, None, entry.name)
             more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
         kernel32.CloseHandle(snapshot)
         return table
 
-    def rows():
-        shells = {}
-        for line in output("ps", "-el").splitlines():
-            fields = line.split()
-            if fields and not fields[0].isdigit():
-                fields = fields[1:]   # une lettre d'état peut précéder le PID
-            if len(fields) > 3 and all(f.isdigit() for f in fields[:4]):
-                shells[int(fields[3])] = tuple(int(f) for f in fields[:3])
-        if not shells:
-            return {}   # sans `ps`, ni groupe ni parent MSYS : photographie ratée
-        return {pid: Row(parent, *shells.get(pid, (None, None, None)), birth=None, name=name)
-                for pid, (parent, name) in native_table().items()}
+    def opened(pid, access):
+        """(poignée, naissance), ou (None, 0). Tenue, Windows ne redonne pas ce PID."""
+        handle = kernel32.OpenProcess(LIMITED | SYNCHRONIZE | access, False, pid)
+        times = [ctypes.c_ulonglong() for _ in range(4)]
+        if handle and kernel32.GetProcessTimes(handle, *map(ctypes.byref, times)):
+            return handle, times[0].value / 1e7 - 11644473600   # FILETIME → epoch
+        close(handle)
+        return None, 0
 
-    class Process:
-        """Une poignée ouverte : tant qu'on la tient, Windows ne redonne pas ce PID."""
+    def close(handle):
+        if handle:
+            kernel32.CloseHandle(handle)
 
-        def __init__(self, pid, row):
-            self.pid, self.name = pid, row.name
-            self.handle = (kernel32.OpenProcess(LIMITED | SYNCHRONIZE | TERMINATE, False, pid)
-                           or kernel32.OpenProcess(LIMITED | SYNCHRONIZE, False, pid))
-            times = [ctypes.c_ulonglong() for _ in range(4)]
-            if not self.handle or not kernel32.GetProcessTimes(self.handle, *map(ctypes.byref, times)):
-                self.close()
-                raise ProcessLookupError(pid)
-            self.birth = times[0].value / 1e7 - 11644473600   # FILETIME → epoch
+    class Job:
+        """Windows : un job object, sans limite posée. Il n'autorise pas d'en sortir
+        (BREAKAWAY), et la mort du suiveur n'y arrête rien (KILL_ON_JOB_CLOSE).
+        Seules y échappent les applications du Microsoft Store (son python3), que Windows range
+        ailleurs, et leur descendance : on les suit de parent en enfant, toutes les INTERVAL."""
+        blind, unproven = False, ()
 
-        def close(self):
-            if self.handle:
-                kernel32.CloseHandle(self.handle)
-                self.handle = None
+        def __init__(self, root, owner, launched):
+            now = time.time()
+            table = native_table()
+            self.spared = ancestry(table)
+            handle, birth = opened(root, TERMINATE | QUOTA)
+            if (root in self.spared or root not in table or not handle
+                    or not is_root(table[root]._replace(birth=birth), owner, launched, now)):
+                raise ProcessLookupError(root)
+            self.owner = opened(owner, 0)[0]
+            self.job = kernel32.CreateJobObjectW(None, None)
+            if not self.owner or not kernel32.AssignProcessToJobObject(self.job, handle):
+                raise ctypes.WinError(ctypes.get_last_error())
+            close(handle)
+            self.outside = {}   # pid : (poignée, naissance, nom)
 
-        def alive(self, _table=None):
-            return kernel32.WaitForSingleObject(self.handle, 0) != 0
+        def follow(self):
+            self.look()
+            return kernel32.WaitForSingleObject(self.owner, 0) != 0
 
-        def stop(self, _force):
-            kernel32.TerminateProcess(self.handle, 1)
+        def look(self):
+            members = Members()
+            if (not kernel32.QueryInformationJobObject(self.job, 3, ctypes.byref(members), ctypes.sizeof(members), None)
+                    and ctypes.get_last_error() != MORE_DATA):
+                raise ctypes.WinError(ctypes.get_last_error())
+            now = time.time()
+            # Mort AVANT la photographie : ses enfants y sont tous, on le lâchera après.
+            ended = [pid for pid, kept in self.outside.items() if kernel32.WaitForSingleObject(kept[0], 0) == 0]
+            table = native_table()
+            found = {pid: table[pid].name if pid in table else "?" for pid in members.pids[:members.listed]}
+            births, ours = {}, wintypes.BOOL()
+            for pid in found:
+                handle, births[pid] = opened(pid, 0)
+                # Mort depuis la liste, son PID peut déjà être à un autre : ses enfants ne prouvent rien.
+                if not handle or not kernel32.IsProcessInJob(handle, self.job, ctypes.byref(ours)) or not ours:
+                    births[pid] = 0
+                close(handle)
+            for pid, (_handle, birth, name) in self.outside.items():
+                births[pid] = birth
+                if pid not in ended:
+                    found[pid] = name
+            pending = [pid for pid in births if births[pid]]
+            for parent in pending:   # s'allonge en route
+                for pid, row in table.items():
+                    if row.parent != parent or pid in births or pid in self.spared:
+                        continue
+                    handle, birth = opened(pid, TERMINATE)
+                    # Né avant son parent, ou après la photographie : un PID redonné.
+                    if handle and births[parent] <= birth <= now:
+                        self.outside[pid] = handle, birth, row.name
+                        found[pid], births[pid] = row.name, birth
+                        pending.append(pid)
+                    else:
+                        close(handle)
+            for pid in ended:
+                close(self.outside.pop(pid)[0])
+            return [Process(pid, Row(None, None, None, name)) for pid, name in found.items()]
+
+        def stop(self, _left, _force):
+            kernel32.TerminateJobObject(self.job, 1)
+            for handle, _birth, _name in self.outside.values():
+                kernel32.TerminateProcess(handle, 1)
 
     def current_directory(pid):
         """Le dossier courant d'un processus, lu dans son PEB (64 bits) ; None s'il se refuse."""
@@ -144,48 +318,9 @@ if WINDOWS:
             kernel32.CloseHandle(handle)
 
     def directories():
-        for pid, (_parent, name) in native_table().items():
-            yield pid, name, current_directory(pid)
+        for pid, row in native_table().items():
+            yield pid, row.name, current_directory(pid)
 else:
-    def rows():
-        table = {}
-        if os.path.exists("/proc/self/stat"):
-            tick = os.sysconf("SC_CLK_TCK")
-            for pid in filter(str.isdigit, os.listdir("/proc")):
-                try:
-                    with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
-                        head, _, tail = f.read().rpartition(")")
-                except OSError:
-                    continue
-                fields = tail.split()
-                if fields[0] not in "ZX":   # un zombie est mort
-                    table[int(pid)] = (int(fields[1]), int(fields[2]), int(fields[19]) / tick, head.partition("(")[2])
-        else:
-            for line in output("ps", "-ax", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "stat=",
-                               "-o", "lstart=", "-o", "ucomm=").splitlines():
-                f = line.split(None, 9)
-                if len(f) == 10 and f[3][0] != "Z":
-                    born = time.mktime(time.strptime(" ".join(f[4:9]), "%a %b %d %H:%M:%S %Y"))
-                    table[int(f[0])] = (int(f[1]), int(f[2]), born, f[9].strip())
-        return {pid: Row(parent, pid, parent, group, birth, name)
-                for pid, (parent, group, birth, name) in table.items()}
-
-    class Process:
-        def __init__(self, pid, row):
-            self.pid, self.name, self.birth = pid, row.name, row.birth
-
-        def close(self):
-            pass
-
-        def alive(self, table):
-            return self.pid in table and table[self.pid].birth == self.birth
-
-        def stop(self, force):
-            try:
-                os.kill(self.pid, signal.SIGKILL if force else signal.SIGTERM)
-            except OSError:
-                pass
-
     def directories():
         if os.path.isdir("/proc/self"):
             for pid in filter(str.isdigit, os.listdir("/proc")):
@@ -204,82 +339,7 @@ else:
                 yield pid, name, line[1:]
 
 
-class Tree:
-    def __init__(self, root, shell_root, owner, launched):
-        now = time.time()
-        self.table = table = rows()
-        # Ni soi-même ni un ancêtre (la boucle, son terminal), quoi que dise une photographie.
-        self.spared, pid = {0, 1}, os.getpid()
-        while pid in table and pid not in self.spared:
-            self.spared.add(pid)
-            pid = table[pid].parent
-        if root in self.spared or root not in table or table[root].shell != shell_root or table[root].parent != owner:
-            raise ProcessLookupError(root)
-        process = Process(root, table[root])
-        # Hors de Windows, parent et PID viennent d'une même lecture, et la naissance n'est
-        # pas toujours une heure. Deux secondes : la précision d'un système de fichiers FAT.
-        if WINDOWS and not launched - 2 <= process.birth <= now:
-            process.close()
-            raise ProcessLookupError(root)
-        self.known, self.groups, self.lost = {root: process}, set(), set()
-        self.newborn = self.blind = False
-        self.unproven = []   # (pid, nom) : dans un groupe qui a été des nôtres, sans preuve
-
-    def look(self):
-        """Une photographie : rattache les nouveaux venus, rend les vivants, parents d'abord."""
-        now = time.time()
-        # Mort AVANT la photographie : ses enfants y sont tous, on le lâchera après.
-        ended = [p for p in self.known if WINDOWS and not self.known[p].alive()]
-        table = rows()
-        self.blind = os.getpid() not in table
-        if self.blind:   # photographie ratée : elle ne prouve ni une fin, ni une descendance
-            return sorted((k for k in self.known.values() if k.alive(self.table)), key=lambda k: k.birth)
-        if not WINDOWS:
-            self.known = {p: k for p, k in self.known.items() if k.alive(table)}
-        self.newborn, foreign = False, set(self.spared)
-
-        def spread(by_group):
-            grew = True
-            while grew:
-                grew = False
-                shells = {table[p].shell for p in self.known if p in table} - {None}
-                for pid, row in table.items():
-                    if pid in self.known or pid in foreign:
-                        continue
-                    native = row.parent in self.known
-                    if not (native or row.shell_parent in shells or (by_group and row.group in self.groups)):
-                        continue
-                    try:
-                        process = Process(pid, row)
-                    except ProcessLookupError:
-                        foreign.add(pid)
-                        continue
-                    # Né après le début de la photographie : le PID a pu changer de main entre les
-                    # deux. Né avant son parent : c'est l'orphelin d'un ancien porteur de ce PID.
-                    if WINDOWS and process.birth > now:
-                        self.newborn = True
-                    elif not (native and process.birth < self.known[row.parent].birth):
-                        self.known[pid] = process
-                        grew = True
-                        continue
-                    process.close()
-                    foreign.add(pid)
-                self.groups |= {row.group for p, row in table.items() if p in self.known and row.group == row.shell} - {None}
-
-        spread(False)
-        # Un numéro de groupe reste le nôtre tant qu'un membre connu y vit : après, il a pu être
-        # redonné. Avec un chef vivant hors de l'arbre, c'est même certain.
-        given = {row.shell for p, row in table.items() if p not in self.known}
-        held = {table[p].group for p in self.known if p in table and p not in ended}
-        self.lost = (self.lost | self.groups) - held - given
-        self.groups = (self.groups & held) - given
-        spread(True)
-        self.unproven = [(p, row.name) for p, row in table.items()
-                         if row.group in self.lost and p not in self.known and p not in foreign]
-        for pid in ended:
-            self.known.pop(pid).close()
-        self.table = table
-        return sorted((k for k in self.known.values() if k.alive(table)), key=lambda k: k.birth)
+Tree = Job if WINDOWS else Photographs
 
 
 def sweep(tree, timeout):
@@ -292,37 +352,35 @@ def sweep(tree, timeout):
     while True:
         left = tree.look()
         now = time.monotonic()
-        unsure = tree.newborn or tree.blind
-        if not left and not unsure and (now >= polite or not tree.unproven):
+        if not left and not tree.blind and (now >= polite or not tree.unproven):
             return stopped, left
         if now >= hard + timeout:
             if not left:
                 raise RuntimeError("the process table cannot be read")
             return stopped, left
         if now >= polite and not tree.blind:
-            for process in left:
-                stopped[process.pid] = process.name
-                process.stop(now >= hard)
+            stopped.update((process.pid, process.name) for process in left)
+            tree.stop(left, now >= hard)
         time.sleep(0.1)
 
 
-def watch(base, owner, root, shell_root, timeout):
+def watch(base, owner, root, timeout):
     base = os.path.abspath(base)
     os.chdir(os.path.abspath(os.sep))   # sans quoi il occuperait lui-même le worktree à supprimer
-    tree = Tree(root, shell_root, owner, os.path.getmtime(base + ".launch"))
-    leader = Process(owner, tree.table[owner])
-    tree.look()
+    tree = Tree(root, owner, os.path.getmtime(base + ".launch"))
     open(base + ".ready", "w", encoding="utf-8").close()
     due = time.monotonic() + INTERVAL
     while not os.path.exists(base + ".stop"):
-        if not os.path.exists(base + ".launch"):
+        # .stop est posé avant que .launch soit retiré : relu, il distingue la fin de l'abandon.
+        if not os.path.exists(base + ".launch") and not os.path.exists(base + ".stop"):
             return
         if time.monotonic() >= due:
-            tree.look()
-            if not leader.alive(tree.table):
+            if not tree.follow():
                 return
             due = time.monotonic() + INTERVAL
         time.sleep(0.1)
+    if not os.path.exists(base + ".go"):   # la racine n'est jamais partie : rien n'est à elle
+        return
     stopped, left = sweep(tree, timeout)
     alive = {p.pid for p in left}
     with open(base + ".part", "w", encoding="utf-8", newline="\n") as f:

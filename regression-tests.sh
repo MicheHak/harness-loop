@@ -2005,7 +2005,7 @@ if [ "$FILTER" = "" ] || case "process-tree" in *"$FILTER"*) true ;; *) false ;;
     local before; before="$(tree_beats "$1")"; sleep 3
     [ -n "$before" ] && [ "$(tree_beats "$1")" = "$before" ]
   }
-  tree_witness() { ( cd "$1" && exec sleep 300 ) </dev/null >/dev/null 2>&1 & witness=$!; }
+  tree_witness() { ( cd "$1" && exec sleep 1800 ) </dev/null >/dev/null 2>&1 & witness=$!; }   # plus long qu'un cas sous charge
   tree_witness_end() { kill -0 "$witness" 2>/dev/null || x="$x temoin-tue"; kill "$witness" 2>/dev/null; wait "$witness" 2>/dev/null; }
   tree_par() {   # $1 = dépôt, $2 = scénarios ; réglages dans ENV
     # shellcheck disable=SC2086
@@ -2019,24 +2019,18 @@ if [ "$FILTER" = "" ] || case "process-tree" in *"$FILTER"*) true ;; *) false ;;
   if "$py" - "$HERE/process-tree.py" > "$ROOT/tree-proof" 2>&1 <<'PY'
 import os, sys, time, types
 m = types.ModuleType("tree"); exec(open(sys.argv[1], encoding="utf-8").read(), m.__dict__)
-class Process:
-    def __init__(self, pid, row): self.pid, self.name, self.birth = pid, row.name, row.birth
-    def alive(self, table=None):
-        table = table or m.rows()
-        return self.pid in table and table[self.pid].birth == self.birth
-    def close(self): pass
-    def stop(self, force): stopped.append(self.pid)
-m.Process, stopped = Process, []
+m.WINDOWS, stopped = False, []   # les photographies : macOS et Linux
+m.Process.stop = lambda self, force: stopped.append(self.pid)
 def refused(why, root=100, launched=0):
-    try: m.Tree(root, root, 50, launched)
+    try: m.Photographs(root, 50, launched)
     except ProcessLookupError: return
     raise AssertionError(why)
 def look(*processes):   # (pid, parent, groupe, naissance)
-    m.rows = lambda: {p: m.Row(parent, p, parent, group, birth, "p%d" % p) for p, parent, group, birth in processes}
+    m.rows = lambda: {p: m.Row(parent, group, birth, "p%d" % p) for p, parent, group, birth in processes}
 me, loop = (os.getpid(), 50, 50, 1), (50, 1, 50, 1)
 root, other = (100, 50, 50, 10), (60, 50, 50, 5)
 look(me, loop, root, other)
-tree = m.Tree(100, 100, 50, 0)
+tree = m.Photographs(100, 50, 0)
 pids = lambda: [p.pid for p in tree.look()]
 assert pids() == [100], "un voisin du même groupe que la boucle"
 look(me, loop, root, other, (200, 100, 200, 11), (201, 200, 200, 12), (300, 60, 60, 12))
@@ -2045,7 +2039,6 @@ look(me, loop, other, (201, 1, 200, 12), (202, 1, 200, 13), (203, 1, 203, 13))
 assert pids() == [201, 202], "racine et chef morts : le groupe prouve 202, rien ne prouve 203"
 look(me, loop, other, (200, 60, 200, 20), (204, 1, 200, 21), (201, 1, 200, 12))
 assert pids() == [201], "le chef 200 est un autre processus : son groupe ne prouve plus rien"
-m.WINDOWS = False   # là-bas, la poignée ouverte interdit de redonner le PID
 look(me, loop, other, (201, 60, 201, 30), (205, 201, 201, 31))
 assert pids() == [], "201 redonné : ni lui ni son enfant"
 look(me, loop, root, other)
@@ -2053,7 +2046,7 @@ for bad in (os.getpid(), 50, 999): refused("racine %d acceptée" % bad, bad)
 # La racine se prouve comme le reste : son PID a pu changer de main avant la première photographie.
 look(me, loop, (100, 60, 60, 99))
 refused("racine dont le parent n'est pas la boucle")
-m.WINDOWS = True
+m.WINDOWS = True   # là-bas la preuve de la racine compte aussi l'heure, la même fonction en juge
 look(me, loop, (100, 50, 50, time.time() + 3600))
 refused("racine née après la photographie")
 look(me, loop, root)
@@ -2061,13 +2054,13 @@ refused("racine née avant le lancement", launched=1000)
 m.WINDOWS = False
 # Un groupe dont tous les membres connus sont morts : son numéro a pu être redonné.
 look(me, loop, root, (200, 100, 200, 11))
-tree = m.Tree(100, 100, 50, 0); tree.look()
+tree = m.Photographs(100, 50, 0)
 look(me, loop, root, other, (900, 60, 200, 40))
 assert pids() == [100], "étranger dans un groupe redonné"
 assert [p for p, _ in tree.unproven] == [900], "l'inconnu du groupe n'est pas nommé"
 # Une photographie ratée ne prouve la fin de rien, et ne fait rien arrêter.
 look(me, loop, root, (200, 100, 200, 11))
-tree = m.Tree(100, 100, 50, 0); tree.look()
+tree = m.Photographs(100, 50, 0)
 look()
 assert [p.pid for p in m.sweep(tree, 0)[1]] == [100, 200] and not stopped, "photographie vide"
 look(me, loop, root, (200, 100, 200, 11))
@@ -2134,20 +2127,84 @@ control_arm() { :; }; runtime_write() { :; }
 agent_run_raw() { : > "$OUT.started"; }
 SH
   cp "$d.sh" "$d.watch.sh"
-  # Le TERM tombe juste après le `&` de la racine, avant que son PID soit noté.
+  # Le TERM tombe juste après le `&` de la racine, avant que son PID soit noté ; puis pendant
+  # que le suiveur démarre : il ne trouvera plus la racine, et il n'y a rien à en dire.
   cat >> "$d.sh" <<'SH'
 trap on_signal TERM
 set -T
-trap 'case "$BASH_COMMAND" in TREE_ROOT=*) trap - DEBUG; echo "$!" > "$OUT.root"; kill -TERM $$ ;; esac' DEBUG
+trap 'case "$BASH_COMMAND" in "$CUT"*) trap - DEBUG; echo "${TREE_ROOT:-$!}" > "$OUT.root"; kill -TERM $$ ;; esac' DEBUG
 agent_run execution prompt "$OUT.jsonl" err
 SH
-  OUT="$d" PYTHON="$py" bash "$d.sh" "$d" > "$d.out" 2>&1; got=$?
-  [ "$got" -eq 130 ] || x="$x code=$got"
-  i=0; while kill -0 "$(cat "$d.root" 2>/dev/null)" 2>/dev/null && [ "$i" -lt 60 ]; do sleep 1; i=$((i + 1)); done
-  [ -s "$d.root" ] || x="$x preparation"
-  [ ! -e "$d.started" ] || x="$x agent-lance-sans-boucle"
-  [ -z "$x" ] && ok "arbre-lancement-coupe (signal avant que le PID soit noté : l'agent ne part pas)" \
+  printf '#!/usr/bin/env bash\nuntil [ -s "%s.root" ] && ! kill -0 "$(cat "%s.root")" 2>/dev/null; do sleep 0.2; done\nexec %s "$@"\n' "$d" "$d" "$py" > "$d.python"; chmod +x "$d.python"
+  for cut in TREE_ROOT= disown; do
+    rm -f "$d.root"
+    OUT="$d" CUT="$cut" PYTHON="$d.python" bash "$d.sh" "$d" > "$d.out" 2>&1; got=$?
+    [ "$got" -eq 130 ] || x="$x $cut:code=$got"
+    i=0; while kill -0 "$(cat "$d.root" 2>/dev/null)" 2>/dev/null && [ "$i" -lt 60 ]; do sleep 1; i=$((i + 1)); done
+    [ -s "$d.root" ] || x="$x $cut:preparation"
+    [ ! -e "$d.started" ] || x="$x $cut:agent-lance-sans-boucle"
+    grep -q 'NOT looked for' "$d.out" && x="$x $cut:fausse-alerte"
+  done
+  [ -z "$x" ] && ok "arbre-lancement-coupe (signal pendant le lancement : l'agent ne part pas, rien n'est signalé)" \
               || { ko "arbre-lancement-coupe :$x"; tail -8 "$d.out"; }
+
+  # Un CLI natif, et des shells qui sortent aussitôt en laissant leur processus. Seul Windows
+  # le promet (job object) ; ailleurs c'est une limite écrite dans MANUAL.md, on n'y vérifie
+  # que l'étranger. Le python du Microsoft Store n'entre pas dans un job : le CLI est donc un
+  # autre s'il y en a un, et `$py`, qui est peut-être celui-là, part d'un shell.
+  d="$(setup arbre-parent-bref)"; x=""; tree_witness "$d"; mkdir "$d.tree" "$d.left"
+  cat > "$d.beat" <<'SH'
+i=0; while [ "$i" -lt 120 ]; do echo "$i" > "$1"; sleep 1; i=$((i + 1)); done
+SH
+  cat > "$d.cli.py" <<'PY'
+import shutil, subprocess, sys
+for n in range(8):
+    subprocess.run([shutil.which("bash"), "-c", 'bash "$0" "$1" &', sys.argv[1], sys.argv[2] + "/%d" % n], stdin=-3, stdout=-3, stderr=-3)
+PY
+  cat > "$d.beat.py" <<'PY'
+import sys, time
+for i in range(120): open(sys.argv[1], "w").write(str(i)); time.sleep(1)
+PY
+  cli="$py"
+  for other in python python3; do
+    case "$(command -v "$other")" in ''|*WindowsApps*) ;; *) cli="$other"; break ;; esac
+  done
+  cp "$ROOT/arbre-lancement-coupe.watch.sh" "$d.sh"
+  cat >> "$d.sh" <<'SH'
+call() {
+  "$CLI" "$OUT.cli.py" "$OUT.beat" "$OUT.left"
+  bash -c '"$0" "$1" "$2" </dev/null >/dev/null 2>&1 &' "$PYTHON" "$OUT.beat.py" "$OUT.left/py"
+  until [ -s "$OUT.left/py" ] || [ "$((i += 1))" -gt 100 ]; do sleep 0.1; done
+}
+tree_start "$OUT.tree/tree" call
+wait "$TREE_ROOT"
+tree_sweep "$OUT.tree/tree" "the call" "$OUT.tree"
+SH
+  OUT="$d" CLI="$cli" PYTHON="$py" bash "$d.sh" "$d" > "$d.out" 2>&1
+  if [ -r "/proc/$$/winpid" ]; then
+    [ -s "$d.left/py" ] || x="$x preparation"
+    tree_still "$d.left" || x="$x survivant"
+    [ "$(grep -o 'bash.exe ([0-9]*)' "$d.out" | grep -c .)" -ge 8 ] || x="$x non-nommes"
+  fi
+  tree_witness_end
+  [ -z "$x" ] && ok "arbre-parent-bref (huit shells brefs : rien ne reste sous Windows, témoin intact)" \
+              || { ko "arbre-parent-bref :$x"; tail -8 "$d.out"; }
+
+  # Un suiveur en retard : l'appel part sans lui, et le ménage le dit.
+  d="$(setup arbre-suivi-tardif)"; x=""; mkdir "$d.tree"
+  printf '#!/usr/bin/env bash\nuntil [ -e "$3.go" ]; do sleep 0.2; done\nexec %s "$@"\n' "$py" > "$d.python"; chmod +x "$d.python"
+  cp "$ROOT/arbre-lancement-coupe.watch.sh" "$d.sh"
+  cat >> "$d.sh" <<'SH'
+hold() { until [ -e "$OUT.tree/tree.ready" ] || [ "$((i += 1))" -gt 200 ]; do sleep 0.1; done; }
+tree_start "$OUT.tree/tree" hold
+wait "$TREE_ROOT"
+tree_sweep "$OUT.tree/tree" "the call" "$OUT.tree"; echo "rc=$?"
+SH
+  OUT="$d" PYTHON="$d.python" bash "$d.sh" "$d" > "$d.out" 2>&1
+  grep -q '⚠ the call started before it was watched' "$d.out" || x="$x muet"
+  grep -q '^rc=0$' "$d.out" || x="$x code"
+  [ -z "$x" ] && ok "arbre-suivi-tardif (l'appel part après cent essais, et c'est dit)" \
+              || { ko "arbre-suivi-tardif :$x"; tail -8 "$d.out"; }
 
   # Un suiveur abandonné (la boucle a cessé d'attendre) s'en va, sans rien arrêter.
   d="$(setup arbre-suiveur-abandonne)"; x=""; mkdir "$d.tree"
@@ -2178,7 +2235,7 @@ SH
 
   # Un inconnu au travail dans le worktree : ni tué, ni privé de son dossier.
   d="$(setup par-arbre-inconnu)"; x=""; tree_todo "$d"
-  ( until [ -d "$d-par-t1/src" ]; do sleep 0.2; done; cd "$d-par-t1/src" && exec sleep 300 ) </dev/null >/dev/null 2>&1 & witness=$!
+  ( until [ -d "$d-par-t1/src" ]; do sleep 0.2; done; cd "$d-par-t1/src" && exec sleep 1800 ) </dev/null >/dev/null 2>&1 & witness=$!
   ENV="STOP_TIMEOUT=2" tree_par "$d" 'commit-task complete'; got=$?
   [ "$got" -eq 0 ] || x="$x code=$got"
   [ -f "$d-par-t1/src/app.sh" ] || x="$x worktree-entame"

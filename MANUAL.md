@@ -500,9 +500,8 @@ PowerShell.
   autrement au milieu du ménage, et bash ne rejoue pas un trap EXIT déjà en
   cours — `.lock` restait en place et la session suivante refusait de démarrer.
 - **Un appel ne laisse aucun processus prouvé sien derrière lui** (tour, examen, ouvrier ;
-  finis, coupés ou interrompus). `process-tree.py` photographie l'arbre toutes les 2 s
-  pendant que l'appel vit ; à la fin, ce qui en reste a une seconde pour finir seul, puis
-  est arrêté, et `loop.log` le nomme (`ℹ stopped, left running by turn 3: …`). Un arrêt
+  finis, coupés ou interrompus). `process-tree.py` suit l'arbre pendant que l'appel vit ;
+  à la fin, ce qui en reste a une seconde pour finir seul, puis est arrêté, et `loop.log` le nomme (`ℹ stopped, left running by turn 3: …`). Un arrêt
   non confirmé suit la règle ci-dessus : marqueur et code 18. Sans python, rien n'est
   suivi ni arrêté, et la boucle l'annonce une fois.
   - **Arrêté** : ce que l'appel a lancé, détaché compris. Donc aussi un serveur de
@@ -514,16 +513,28 @@ PowerShell.
   - **Pas arrêté** : ce qui tournait avant l'appel, même s'il s'en sert ; les conteneurs
     Docker (ils descendent du démon, pas de l'agent) ; ce que lancent la suite de tests et
     les crochets du projet dans la boucle seule ; et, si la boucle est tuée net, l'agent
-    qu'elle menait.
-  - **La preuve** : un parent, ou un chef de groupe de processus, déjà reconnu dans
-    l'arbre, plus une heure de naissance qui écarte un PID redonné. Jamais un nom, une
-    ligne de commande ou un dossier. Limite : ce qu'un shell qui a vécu moins de 2 s a
-    détaché dans une session à part peut ne pas être prouvé ; il n'est alors ni arrêté ni
-    signalé, sauf s'il travaille dans un worktree à supprimer (voir `parallel.sh`).
-    Un groupe dont tous les membres connus sont morts ne prouve plus rien, son numéro a
-    pu être redonné : ce qui y vit est nommé, pas arrêté (`⚠ NOT stopped, not proven…`).
-    Un suivi qui ne répond pas, ou qui ne peut plus lire la table des processus, vaut un
-    arrêt non confirmé.
+    qu'elle menait. Ni ce que l'appel fait lancer par un autre (service, tâche planifiée).
+  - **La preuve sous Windows** : un job object. L'appel y entre avant de rien lancer, et le
+    système y range toute sa descendance, même laissée par un shell aussitôt sorti. Un
+    programme qui exige d'en sortir (`CREATE_BREAKAWAY_FROM_JOB`) échoue à se lancer.
+    **Limite** : Windows garde hors du job les applications du Microsoft Store, dont le
+    `python3` qu'il installe, et ce qu'elles lancent. Elles sont donc suivies de parent en
+    enfant, toutes les 2 s : `python3 serveur.py &` dans Git Bash est arrêté aussi, mais ce
+    qu'un `python3` du Store laisse après avoir vécu moins de 2 s peut n'être ni arrêté ni
+    signalé. Un python installé depuis python.org n'a pas cette limite.
+  - **La preuve sous macOS et Linux** : une photographie des processus toutes les 2 s, plus
+    le temps que prend `ps` sur une machine chargée. Un parent, ou un chef de groupe, déjà
+    reconnu dans l'arbre, et une heure de naissance qui écarte un PID redonné. **Limite** :
+    ce qu'un shell né et mort entre deux photographies a laissé n'est ni arrêté ni signalé,
+    et un simple `serveur &` dans un `bash -c` bref y suffit ; sauf s'il travaille dans un
+    worktree à supprimer (voir `parallel.sh`). Un groupe dont tous les membres connus sont
+    morts ne prouve plus rien, son numéro a pu être redonné : ce qui y vit est nommé, pas
+    arrêté (`⚠ NOT stopped, not proven…`).
+  - Nulle part un nom, une ligne de commande ou un dossier ne sert de preuve. Un suivi qui
+    ne répond pas, ou qui ne peut plus lire la table des processus, vaut un arrêt non
+    confirmé. L'appel attend d'être suivi, cent essais au plus : une dizaine de secondes,
+    parfois des minutes sur une machine chargée. Au-delà il part, et la fin du tour dit que
+    ses premiers processus ont pu échapper (`⚠ … started before it was watched`).
 - **Un `--stop` qui laisse une case cochée le CONSIGNE.** `--stop` sort sans
   vérifier le tour : c'est documenté et voulu. Le piège est ailleurs — si
   l'agent a commité ET coché sa case dans les secondes qui précèdent, l'état
