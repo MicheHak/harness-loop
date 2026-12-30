@@ -1594,6 +1594,25 @@ EOS
   grep -q 'FLAKE.*integration \[T1\]' "$d/harness/logs/turns.tsv" || x="$x note-du-chef-absente"
   [ -z "$x" ] && ok "par-flake-rappele (ouvrier et chef comptés à la fin)" \
               || { ko "par-flake-rappele :$x"; tail -8 "$d.par.out"; grep FLAKE "$d/harness/logs/turns.tsv"; }
+
+  # ── Les couloirs à la fusion : le chef joue les mêmes, et ne rejoue que le rouge (#55) ──
+  d="$(setup par-lanes)"; x=""
+  par_todo "$d" '- [ ] **[T1]** [P] première'
+  cat >> "$d/harness/project.sh" <<'EOF'
+TEST_CMD=""
+TEST_CMD_LANES=('echo "$HARNESS_SLOT:$HARNESS_LANE" >> ../par-lanes.runs; bash run-tests.sh'
+  'echo "$HARNESS_SLOT:$HARNESS_LANE" >> ../par-lanes.runs; [ "$HARNESS_SLOT" != 0 ] || [ -f ../par-lanes.seen ] || { touch ../par-lanes.seen; exit 1; }')
+EOF
+  ( cd "$d" && git add -A && git commit -qm 'banc : couloirs' ) >/dev/null 2>&1
+  run_par "$d" 1 'commit-task complete'; got=$?
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  [ "$(grep -cx 0:1 "$d.runs")/$(grep -cx 0:2 "$d.runs")" = 1/2 ] || x="$x chef=$(tr '\n' ' ' < "$d.runs")"
+  { grep -qx 1:1 "$d.runs" && grep -qx 1:2 "$d.runs"; } || x="$x ouvrier=$(tr '\n' ' ' < "$d.runs")"
+  { [ -s "$d/harness/logs/parallel/verify-lane1.log" ] && [ -s "$d/harness/logs/parallel/verify-lane2.log" ]; } || x="$x journaux"
+  grep -q 'lane 2 red (code 1' "$d.par.out" || x="$x rouge-non-nomme"
+  grep -q 'FLAKE.*integration \[T1\]' "$d/harness/logs/turns.tsv" || x="$x flake-non-note"
+  [ -z "$x" ] && ok "par-lanes (suite de fusion en couloirs, rejeu du seul rouge, poste et couloir combinés)" \
+              || { ko "par-lanes :$x"; tail -8 "$d.par.out"; }
 fi
 
 ctl_run() {   # $1 = dépôt, $2 = scénarios, $3… = environnement ; code en retour
@@ -1862,6 +1881,143 @@ if [ "$FILTER" = "" ] || case "review-green" in *"$FILTER"*) true ;; *) false ;;
   verdict "review-green-rerun-rescue (vert au rejeu sur le contenu commité ensuite : annoncé)" "$x" "$d"
 fi
 
+if [ "$FILTER" = "" ] || case "test-lanes" in *"$FILTER"*) true ;; *) false ;; esac; then
+  echo "── La suite en couloirs simultanés (TEST_CMD_LANES, #55) ──"
+  # Les témoins vivent HORS du dépôt ($ROOT/<cas>.*) : dedans, ils changeraient le contenu testé.
+  lanes_setup() {   # $1 = cas ; $2… = une commande par couloir → le dépôt
+    local d; d="$(setup "$1")"; shift
+    { printf 'TEST_CMD_LANES=('; printf ' %q' "$@"; printf ' )\n'; } >> "$d/harness/project.sh"
+    ( cd "$d" && git add -A && git commit -qm 'banc : couloirs' ) >/dev/null 2>&1
+    echo "$d"
+  }
+  lane_runs() { grep -cx "$2" "$1.runs" 2>/dev/null; }   # $1 = dépôt, $2 = couloir → nombre d'exécutions
+  # Chaque couloir attend les deux autres : joués l'un après l'autre, ils échoueraient tous.
+  n=lanes-red; x=""
+  meet="echo \$HARNESS_LANE >> ../$n.runs; touch ../$n.at\$HARNESS_LANE; i=0
+until [ -e ../$n.at1 ] && [ -e ../$n.at2 ] && [ -e ../$n.at3 ]; do i=\$((i + 1)); [ \$i -lt 90 ] || exit 9; sleep 1; done; echo \"lane \$HARNESS_LANE met the others\""
+  d="$(lanes_setup $n "$meet; bash run-tests.sh" "$meet; exit 3" "$meet")"
+  ctl_run "$d" "commit-test" TEST_CMD="touch ../$n.serial"
+  grep -q 'suite RED after this turn' "$d.out" || x="$x verdict"
+  for i in 1 2 3; do
+    grep -q "lane $i met the others" "$d"/harness/logs/verify-1-*-lane$i.log 2>/dev/null || x="$x journal-$i"
+  done
+  [ "$(lane_runs "$d" 1)/$(lane_runs "$d" 2)/$(lane_runs "$d" 3)" = 1/2/1 ] || x="$x runs=$(tr '\n' ' ' < "$d.runs")"
+  grep -qE 'lane 2 red \(code 3, [0-9]+ s\) — log: harness/logs/verify-1-[^ ]*-lane2\.log' "$d.out" || x="$x couloir-rouge-non-nomme"
+  grep -qE "$(printf '\tVERIFY\t')duree=[0-9]+s verdict=rouge runs=2 contexte=turn-1 lanes=[0-9]+s,[0-9]+s\+[0-9]+s,[0-9]+s\$" "$d/harness/logs/turns.tsv" || x="$x durees"
+  [ -e "$d.serial" ] && x="$x TEST_CMD-jouee"
+  verdict "lanes-red (ensemble, un rouge = rouge, trois journaux, rejeu du seul rouge, durées)" "$x" "$d"
+
+  # Rouge puis vert, rien d'autre n'a bougé : l'examinateur l'apprend, et sait où lire.
+  n=lanes-flake; x=""
+  d="$(lanes_setup $n "echo 1 >> ../$n.runs; bash run-tests.sh" "echo 2 >> ../$n.runs; [ -f ../$n.seen ] || { touch ../$n.seen; exit 1; }")"
+  ctl_run "$d" "commit-test" AUDIT=1
+  grep -q 'FLAKE: suite red on run 1, green on run 2 (turn 1)' "$d.out" || x="$x pas-de-flake"
+  [ "$(lane_runs "$d" 1)/$(lane_runs "$d" 2)" = 1/2 ] || x="$x runs=$(tr '\n' ' ' < "$d.runs")"
+  p="$(ls "$d"/harness/logs/audit-1-*.prompt.md 2>/dev/null | head -1)"
+  grep -q 'commit relu.* : VERTE au rejeu, après un rouge' "$p" || x="$x vert-tu"
+  grep -qF "Commande : \`(echo 1 >> ../$n.runs; bash run-tests.sh) && (echo 2" "$p" || x="$x commande-de-l-examen"
+  grep -qF "(echo 1 >> ../$n.runs; bash run-tests.sh) && (echo 2" "$d"/harness/logs/turn-1-*.prompt.md || x="$x commande-de-l-agent"
+  p="$(sed -n 's/.*Trouve lequel dans `\([^`]*\)`.*/\1/p' "$p")"
+  grep -qE 'lane 2: RED .*-lane2\.log' "$d/${p:-absent}" || x="$x journal-commun-muet"
+  verdict "lanes-flake (rejeu du seul rouge, vert annoncé à l'examinateur)" "$x" "$d"
+
+  # Le couloir rouge écrit un fichier suivi : le vert de l'autre ne vaut pas pour ce contenu.
+  n=lanes-content; x=""
+  d="$(lanes_setup $n "! grep -q GEN NOTES.md" "[ -f ../$n.seen ] || { sleep 3; touch ../$n.seen; echo GEN >> NOTES.md; exit 1; }")"
+  ctl_run "$d" "commit-test" AUDIT=1
+  # Le tour seulement : la boucle rejoue la suite ensuite, pour sauver ce que le couloir a écrit.
+  grep -qE 'contexte=turn-1 lanes=[0-9]+s\+[0-9]+s,[0-9]+s\+[0-9]+s$' "$d/harness/logs/turns.tsv" || x="$x vert-perime-garde"
+  grep -q 'every lane re-run' "$d.out" || x="$x raison-tue"
+  grep -q 'suite RED after this turn' "$d.out" || x="$x verdict"
+  grep -q 'suite green' "$d.out" && x="$x vert-invente"
+  verdict "lanes-content (contenu changé par un couloir : tous rejoués, pas de vert mêlé)" "$x" "$d"
+
+  # Vert sans attestation, couloir tué : rouges. Un `cd` dans un couloir n'égare pas l'attestation.
+  n=lanes-attest; x=""
+  d="$(lanes_setup $n 'cd src && ls' 'exec true' 'kill -9 $$; sleep 5')"
+  ctl_run "$d" "commit-test" VERIFY_RETRIES=0
+  grep -q 'suite RED after this turn' "$d.out" || x="$x verdict"
+  grep -q 'lane 1 red' "$d.out" && x="$x cd-refuse"
+  grep -q 'lane 2 red' "$d.out" || x="$x exec-accepte"
+  grep -q 'lane 3 red' "$d.out" || x="$x tue-accepte"
+  grep -q 'TEST_CMD_LANES contains "exec"' "$d.out" || x="$x exec-non-prevenu"
+  verdict "lanes-attest (vert sans attestation et couloir tué : refusés)" "$x" "$d"
+
+  # Tout arrêt atteint TOUS les couloirs, petits-fils compris ; avec `timeout`, puis sans (Mac d'origine).
+  endless() { printf 'echo $$ >> ../%s.pids; sleep 300 & echo $! >> ../%s.pids; wait' "$1" "$1"; }
+  no_timeout='command() { case "${2:-}" in timeout|gtimeout) return 1 ;; esac; builtin command "$@"; }'
+  endless_setup() {   # $1 = cas, $2 = ligne ajoutée à project.sh
+    local d; d="$(lanes_setup "$1" "$(endless "$1")" "$(endless "$1")" "$(endless "$1")")"
+    printf '%s\n' "$2" >> "$d/harness/project.sh"
+    ( cd "$d" && git commit -qam 'banc : réglage' ) >/dev/null 2>&1
+    echo "$d"
+  }
+  all_started() { [ "$(grep -c . "$1.pids" 2>/dev/null)" = 6 ]; }
+  all_gone() {   # $1 = dépôt : les six PID notés ont disparu
+    local pid; all_started "$1" || return 1
+    while read -r pid; do gone "$pid" || return 1; done < "$1.pids"
+  }
+  for v in timeout watchdog; do
+    [ "$v" = timeout ] && line=: || line="$no_timeout"
+    n="lanes-$v"; x=""; d="$(endless_setup "$n" "$line")"
+    ctl_run "$d" "commit-test" VERIFY_RETRIES=0 VERIFY_TIMEOUT=20
+    all_gone "$d" || x="$x processus-restant"
+    [ "$(grep -cE 'lane [123] red \(code 124' "$d.out")" = 3 ] || x="$x verdict"
+    [ -e "$d/harness/logs/stop-unconfirmed" ] && x="$x arret-non-confirme"
+    verdict "$n (délai dépassé : les trois couloirs arrêtés)" "$x" "$d"
+
+    n="lanes-stop-$v"; x=""; d="$(endless_setup "$n" "$line")"
+    ( cd "$d" && exec env FAKE_SCENARIOS="commit-test commit-test" AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=2 \
+        RETRY_WAIT=0 bash ./harness/loop.sh > "$d.out" 2>&1 ) &
+    sig_pid=$!
+    wait_until "$WAIT_BOUND" all_started "$d" || x="$x couloirs-non-lances"
+    ( cd "$d" && bash ./harness/loop.sh --stop-now ) >/dev/null 2>&1
+    wait_until "$WAIT_BOUND" gone "$sig_pid" || { x="$x boucle-vivante"; kill -9 "$sig_pid" 2>/dev/null; }
+    wait "$sig_pid" 2>/dev/null; got=$?
+    [ "$got" -eq 130 ] || x="$x code=$got"
+    all_gone "$d" || x="$x processus-restant"
+    [ -d "$d/harness/.lock" ] && x="$x verrou"
+    grep -q 'TURN 2' "$d.out" && x="$x tour-2"
+    verdict "$n (--stop-now pendant la vérification : tout arrêté, code 130)" "$x" "$d"
+  done
+  # Un sauvetage interrompu : ni verrou ni traps de session, les couloirs s'arrêtent quand même.
+  n=lanes-stop-rescue; x=""; d="$(endless_setup "$n" :)"; echo sale >> "$d/NOTES.md"
+  ( cd "$d" && exec env AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh --rescue > "$d.out" 2>&1 ) &
+  sig_pid=$!
+  wait_until "$WAIT_BOUND" all_started "$d" || x="$x couloirs-non-lances"
+  kill -TERM "$sig_pid" 2>/dev/null
+  wait_until "$WAIT_BOUND" gone "$sig_pid" || { x="$x sauvetage-vivant"; kill -9 "$sig_pid" 2>/dev/null; }
+  wait "$sig_pid" 2>/dev/null
+  all_gone "$d" || x="$x processus-restant"
+  [ -n "$(git -C "$d" status --porcelain)" ] || x="$x commite-sans-vert"
+  verdict "$n (--rescue interrompu : couloirs arrêtés, rien commité)" "$x" "$d"
+
+  # Le réglage : tableau exigé, commande vide refusée, tableau vide = pas de réglage, TEST_CMD
+  # facultative à côté, TEST_CMD_FROM = un couloir de plus, lanceur d'un couloir gardé.
+  lanes_check() {   # $1 = cas, $2 = lignes de project.sh ; code de --check
+    d="$(setup "$1")"; printf '#!/usr/bin/env bash\nbash run-tests.sh\n' > "$d/lane.sh"
+    printf '%s\n' "$2" >> "$d/harness/project.sh"
+    ( cd "$d" && git add -A && git commit -qm 'banc : réglage' ) >/dev/null 2>&1
+    ( cd "$d" && AGENT_BIN=./harness/fake-agent.sh bash ./harness/loop.sh --check > "$d.out" 2>&1 )
+  }
+  x=""
+  lanes_check lanes-string 'TEST_CMD_LANES="bash run-tests.sh"' && x="$x chaine-acceptee"
+  grep -q 'TEST_CMD_LANES must be a Bash array' "$d.out" || x="$x chaine-non-dite"
+  lanes_check lanes-blank "TEST_CMD_LANES=('true' ' ')" && x="$x commande-vide-acceptee"
+  grep -q 'TEST_CMD_LANES: lane 2 is empty' "$d.out" || x="$x commande-vide-non-dite"
+  lanes_check lanes-none 'TEST_CMD_LANES=(); TEST_CMD=' && x="$x sans-suite-accepte"
+  grep -q 'TEST_CMD empty' "$d.out" || x="$x sans-suite-non-dit"
+  lanes_check lanes-empty 'TEST_CMD_LANES=()' || x="$x tableau-vide-refuse"
+  grep -q 'test lane' "$d.out" && x="$x tableau-vide-annonce"
+  lanes_check lanes-settings "$(printf '%s\n' "TEST_CMD=" "TEST_CMD_LANES=('bash lane.sh' 'true')" "TEST_CMD_FROM=('T1=echo from-\$HARNESS_LANE >> ../lanes-settings.from')")" || x="$x refuse"
+  grep -q '2 test lane(s).*at the same time.*instead of TEST_CMD' "$d.out" || x="$x non-annonce"
+  grep -q 'control files.* lane.sh' "$d.out" || x="$x lanceur-non-garde"
+  ctl_run "$d" "commit-test"
+  grep -q 'suite green' "$d.out" || x="$x suite"
+  [ "$(cat "$d.from" 2>/dev/null)" = from-3 ] || x="$x TEST_CMD_FROM=$(cat "$d.from" 2>/dev/null)"
+  verdict "lanes-settings (tableau, commande vide, TEST_CMD absente, TEST_CMD_FROM, lanceur gardé)" "$x" "$d"
+fi
+
 if [ "$FILTER" = "" ] || case "unstable-tests" in *"$FILTER"*) true ;; *) false ;; esac; then
   echo "── Tests instables vus par l'examen (#43) ──"
   # Signalé au tour 1, accepté ; COMPLETE refusé jusqu'à ce qu'un tour le corrige.
@@ -2072,17 +2228,22 @@ if [ "$FILTER" = "" ] || case "operator-view" in *"$FILTER"*) true ;; *) false ;
   verdict "slow-suite-rerun (rejouée : la durée par passe compte, pas le total)" "$x" "$d"
   # Les bornes, sur la fonction seule : seuil réglé ou coupé, trop peu de mesures, suite courte.
   x=""; mkdir -p "$d.limits/logs"
-  slow_says() {   # $1 = seuil, $2 = durée des mesures, $3 = leur nombre, $4 = durée de la passe
+  # Une note abîmée (runs=x) est toujours là : elle rendait l'alerte muette.
+  slow_says() {   # $1 = seuil, $2 = durée des mesures, $3 = leur nombre, $4 = durée de la passe, $5 = couloirs de ces mesures, $6 = de la passe
     ( H="$d.limits"; VERIFY_SLOW_FACTOR="$1"; say() { echo "$*"; }
-      for ((i = 0; i < $3; i++)); do printf '2026-01-01 00:00:00\tT1\tVERIFY\tduree=%ss verdict=vert runs=1 contexte=turn-1\n' "$2"; done > "$H/logs/turns.tsv"
-      eval "$(sed -n '/^verify_slow_alert()/,/^}/p' "$HERE/loop.sh")"; verify_slow_alert "$4" 1 ) | grep >/dev/null 'SLOW SUITE'
+      for ((i = 0; i < $3; i++)); do printf '2026-01-01 00:00:00\tT1\tVERIFY\tduree=%ss verdict=vert runs=1 contexte=turn-1%s\n' "$2" "${5:+ lanes=$5}"; done > "$H/logs/turns.tsv"
+      printf '2026-01-01 00:00:00\tT1\tVERIFY\tduree=60s verdict=vert runs=x contexte=turn-1\n' >> "$H/logs/turns.tsv"
+      eval "$(sed -n '/^verify_slow_alert()/,/^}/p' "$HERE/loop.sh")"; verify_slow_alert "$4" 1 "${6:-}" ) | grep >/dev/null 'SLOW SUITE'
   }
   slow_says 2 30 3 90 || x="$x muette"
   slow_says 4 30 3 90 && x="$x seuil-ignore"
   slow_says 0 30 3 90 && x="$x seuil-0"
   slow_says 2 30 2 90 && x="$x alerte-sur-deux-mesures"
   slow_says 2 4 3 20 && x="$x alerte-sur-une-suite-courte"
-  verdict "slow-suite-limits (VERIFY_SLOW_FACTOR, moins de trois mesures, suite de quelques secondes)" "$x" "$d"
+  # En couloirs, une passe dure ce que dure le plus lent, à sa dernière exécution.
+  slow_says 2 400 3 400 9s,300s+30s 90s,300s+20s || x="$x couloirs-muets"
+  slow_says 2 400 3 400 9s,300s+30s 9s,300s+50s && x="$x couloirs-au-premier-passage"
+  verdict "slow-suite-limits (VERIFY_SLOW_FACTOR, moins de trois mesures, suite de quelques secondes, note abîmée, couloirs)" "$x" "$d"
 
   d="$(setup operator-causes)"; x=""
   ctl_run "$d" "nothing" COLLECT_CMD='echo "no such module" >&2; exit 2'; got=$?

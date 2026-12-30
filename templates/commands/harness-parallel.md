@@ -16,7 +16,7 @@ Tu pilotes le chantier parallèle du harness (`@@HARNESS@@/parallel.sh`). Argume
 
 - `./@@HARNESS@@/parallel.sh N --check` : branche, arbre propre, cases identifiées, worktrees possibles.
 - `./@@HARNESS@@/loop.sh --check` s'il n'a jamais tourné ici : c'est lui qui scelle le compte de tests de départ.
-- La suite du projet doit supporter des exécutions SIMULTANÉES (une par worktree). Port fixe, base partagée, `STOP_APP` qui tue au nom du processus : autant de raisons de rester en séquentiel, sauf si `project.sh` les tire de `HARNESS_SLOT` (le poste de l'ouvrier, 1 à N ; 0 chez le chef) — dis-le franchement si tu le détectes dans `project.sh`.
+- La suite du projet doit supporter des exécutions SIMULTANÉES (une par worktree). Port fixe, base partagée, `STOP_APP` qui tue au nom du processus : autant de raisons de rester en séquentiel, sauf si `project.sh` les tire de `HARNESS_SLOT` (le poste de l'ouvrier, 1 à N ; 0 chez le chef), combiné à `HARNESS_LANE` si `TEST_CMD_LANES` est rempli — dis-le franchement si tu le détectes dans `project.sh`.
 
 ## 3. Lancer, en arrière-plan
 
