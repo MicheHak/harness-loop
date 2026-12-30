@@ -136,6 +136,7 @@ VERIFY_RETRIES="${VERIFY_RETRIES:-1}"
 TURN_TIMEOUT="${TURN_TIMEOUT:-1800}"
 VERIFY_TIMEOUT="${VERIFY_TIMEOUT:-1800}"
 PREFLIGHT_TIMEOUT="${PREFLIGHT_TIMEOUT:-30}"
+[ -n "${TEST_CMD_LANES[*]+x}" ] || TEST_CMD_LANES=()   # contrôlé par lanes_preflight
 HEARTBEAT_INTERVAL="${HEARTBEAT_INTERVAL:-5}"
 STOP_TIMEOUT="${STOP_TIMEOUT:-10}"
 
@@ -149,7 +150,9 @@ elif command -v gtimeout >/dev/null 2>&1; then TIMEOUT_CMD=(gtimeout "$TURN_TIME
 fi
 eval "$(sed -n '/^stop_bounded()/,/^agent_run()/p' "$H/loop.sh" | sed '$d')"
 eval "$(sed -n '/^bounded_run()/,/^) 3</p' "$H/loop.sh")"
-eval "$(sed -n '/^verify_script()/,/^}/p' "$H/loop.sh")"
+eval "$(sed -n '/^verify_script()/,/^}/p; /^work_tree_sha()/,/^}/p' "$H/loop.sh")"
+eval "$(sed -n '/^todo_ids()/,/^}/p; /^task_done()/,/^}/p; /^task_archived()/p' "$H/loop.sh")"
+eval "$(sed -n '/^LANES=()/p; /^from_active()/,/^}/p; /^lanes_preflight()/,/^}/p; /^lanes_init()/,/^}/p; /^stop_lanes()/,/^}/p; /^lanes_pass()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^test_count()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^dirty()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^tests_declarations()/,/^}/p' "$H/loop.sh")"
@@ -161,7 +164,7 @@ eval "$(sed -n '/^campaign_signals()/,/^}/p; /^ignored_code()/,/^}/p; /^collect_
 eval "$(sed -n '/^blocker_entry()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^pause_requested()/p; /^stop_requested()/p; /^runtime_write()/,/^}/p; /^heartbeat_start()/,/^}/p; /^detect_provider()/,/^}/p; /^campaign_spent()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^cmd_words()/p; /^cmd_scripts()/,/^}/p; /^control_name()/,/^}/p; /^control_init()/,/^}/p; /^control_sums()/p' "$H/loop.sh")"
-for fn in control_gate agent_rights cmd_words cmd_scripts control_name control_sums control_init stop_agent_tree bounded_run verify_script test_count dirty tests_declarations campaign_name seal_field seal_is_current seal_check prot_sha on_exit_hook review_missing_gate audit_reopen flake_reminder campaign_time campaign_signals ignored_code collect_why blocker_entry pause_requested stop_requested runtime_write heartbeat_start detect_provider campaign_spent; do
+for fn in control_gate agent_rights cmd_words cmd_scripts control_name control_sums control_init stop_agent_tree bounded_run verify_script work_tree_sha from_active lanes_preflight lanes_init stop_lanes lanes_pass todo_ids task_done task_archived test_count dirty tests_declarations campaign_name seal_field seal_is_current seal_check prot_sha on_exit_hook review_missing_gate audit_reopen flake_reminder campaign_time campaign_signals ignored_code collect_why blocker_entry pause_requested stop_requested runtime_write heartbeat_start detect_provider campaign_spent; do
   [ "$(type -t "$fn")" = function ] || {
     echo "❌ cannot extract \"$fn\" from $H/loop.sh (engine modified?) — re-run ./$H/lint.sh" >&2
     exit 1
@@ -380,16 +383,21 @@ par_verify() {   # $1 = étiquette
     bounded_run "$VERIFY_TIMEOUT" project_preverify >/dev/null 2>&1
   fi
   local attest rc got
-  attest="$PDIR/verify-attest.$$"
-  rm -f "$attest"
-  {
-    printf '\n═══ %s · %s ═══\n' "$(date '+%Y-%m-%d %H:%M:%S')" "${1:-integration}"
-    export HARNESS_VERIFY_ATTEST="$attest"
-    bounded_run "$VERIFY_TIMEOUT" bash -c "$(verify_script "$TEST_CMD")"
-  } >> "$PDIR/verify.log" 2>&1
-  rc=$?
-  got="$(head -1 "$attest" 2>/dev/null | tr -d '\r\n ')"
-  rm -f "$attest"
+  if [ "${#LANES[@]}" -gt 0 ]; then
+    # L'empreinte se prend APRÈS les crochets, comme dans tests_pass.
+    lanes_pass "$1" "$(work_tree_sha)" "$PDIR/verify.log"; rc=$?; got=0   # chaque couloir atteste le sien
+  else
+    attest="$PDIR/verify-attest.$$"
+    rm -f "$attest"
+    {
+      printf '\n═══ %s · %s ═══\n' "$(date '+%Y-%m-%d %H:%M:%S')" "${1:-integration}"
+      export HARNESS_VERIFY_ATTEST="$attest"
+      bounded_run "$VERIFY_TIMEOUT" bash -c "$(verify_script "$TEST_CMD")"
+    } >> "$PDIR/verify.log" 2>&1
+    rc=$?
+    got="$(head -1 "$attest" 2>/dev/null | tr -d '\r\n ')"
+    rm -f "$attest"
+  fi
   # Un arrêt NON CONFIRMÉ pendant la vérification (chien de garde refusé) :
   # des processus écrivent peut-être encore — on gèle tout, comme loop.sh.
   if [ -f "$H/logs/stop-unconfirmed" ]; then
@@ -408,10 +416,12 @@ par_verify() {   # $1 = étiquette
 # de note VERIFY : le journal du chef est parallel.log. Un flake, lui, va dans turns.tsv
 # à côté de ceux des ouvriers : c'est là que flake_reminder et report.py le comptent.
 par_suite() {   # $1 = contexte — rejeu d'un rouge, comme verify_suite
-  local n="$VERIFY_RETRIES" i=1 t0
+  local n="$VERIFY_RETRIES" i=1 t0 rerun="full re-run" scope=""
   case "$n" in ''|*[!0-9]*|????*) say "⚠ VERIFY_RETRIES=\"$n\" is not an integer from 0 to 999: no re-run"; n=0 ;; esac
   n=$((10#$n))
-  say "… verification ($1) — full re-run(s) if red: $n"
+  lanes_init
+  [ "${#LANES[@]}" -eq 0 ] || { rerun=re-run; scope=" — ${#LANES[@]} lanes at the same time, only the red ones re-run"; }
+  say "… verification ($1) — $rerun(s) if red: $n$scope"
   while :; do
     t0="$(date +%s)"
     if par_verify "$1 · run $i"; then
@@ -424,7 +434,7 @@ par_suite() {   # $1 = contexte — rejeu d'un rouge, comme verify_suite
     fi
     [ "$i" -gt "$n" ] && break
     say "⚠ suite red (run $i, $(( $(date +%s) - t0 )) s) — re-runs left: $((n - i + 1)), re-run $i/$n started: a flake does not survive two runs"
-    [ "$i" -eq 1 ] && say "   long suite or reproducible failure? VERIFY_RETRIES=0 (project.sh) skips this full re-run — log: $PDIR/verify.log"
+    [ "$i" -eq 1 ] && say "   long suite or reproducible failure? VERIFY_RETRIES=0 (project.sh) skips this $rerun — log: $PDIR/verify.log"
     i=$((i + 1))
   done
   say "   test suite output (run $i red in $(( $(date +%s) - t0 )) s, no re-run left): $PDIR/verify.log"
@@ -491,7 +501,8 @@ if [ "$N" -gt "$PARALLEL_MAX" ]; then
   N="$PARALLEL_MAX"
 fi
 
-[ -n "$TEST_CMD" ] || die "TEST_CMD empty in $H/project.sh: without a test suite, nothing can be verified"
+lanes_preflight
+[ -n "$TEST_CMD" ] || [ "${#TEST_CMD_LANES[@]}" -gt 0 ] || die "TEST_CMD empty in $H/project.sh: without a test suite, nothing can be verified"
 # Deux capacités du projet (cf. loop.sh) ne sont tenues que par la boucle seule : ici, la clé
 # resterait dans l'environnement du coordinateur, et la suite intégrée ignorerait TEST_CMD_FROM.
 if [ -n "${PAID_API_TASKS:-}" ] || [ -n "${TEST_CMD_FROM[*]+x}" ]; then
@@ -586,6 +597,7 @@ STOPPING=0
 on_exit() {
   local rc=$? phase=failed spent_time
   trap '' INT TERM   # cf. loop.sh : un signal pendant le ménage sauterait le verrou
+  stop_lanes
   case "$rc" in
     0) phase=stopped; [ "$(tr -d '[:space:]' < "$H/status.txt" 2>/dev/null)" = COMPLETE ] && phase=completed ;;
     130) phase=stopped ;;

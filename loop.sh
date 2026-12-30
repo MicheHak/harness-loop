@@ -110,7 +110,7 @@ Usage: loop.sh [--check | --status | --reset | --rescue | --pause | --stop | --s
   --init          create the campaign (arguments passed to init.sh)
 Settings in project.sh: AGENT_PROVIDER, AGENT_BIN, COMMIT_MODE,
 MAX_TURNS, MAX_TOKENS, MAX_COST, MAX_CAMPAIGN_COST, MAX_WALL_MINUTES, COLLAB_MODE,
-CODEX_GIT_SAFE_DIRECTORY.
+CODEX_GIT_SAFE_DIRECTORY, TEST_CMD_LANES.
 Project capabilities, all off by default (MANUAL.md): ALLOWED_HOSTS,
 DOCKER_MODE, PAID_API_TASKS, PAID_API_MAX_TOKENS, BLOCKERS_SECTION, TEST_CMD_FROM.
 HELP
@@ -583,6 +583,7 @@ for args_name in CODEX_EXTRA_ARGS CODEX_REVIEW_EXTRA_ARGS CODEX_WRITABLE_DIRS CO
     *) echo "$args_name must be a Bash array in project.sh, not a shell string" >&2; exit 1 ;;
   esac
 done
+[ -n "${TEST_CMD_LANES[*]+x}" ] || TEST_CMD_LANES=()   # contrôlé par lanes_preflight
 
 provider_args() { # fournisseur rôle ; résultat dans PROVIDER_ARGS
   local server root roots own
@@ -1382,6 +1383,115 @@ verify_script() {   # $1 = TEST_CMD → le script que ce shell exécute
     "$1"
 }
 
+# ── LES COULOIRS ── avec TEST_CMD_LANES, la suite est faite de commandes indépendantes
+# jouées ENSEMBLE, une par couloir (#55). Elle n'est verte que si chaque couloir l'est, fin
+# attestée, SUR LE MÊME CONTENU : un rejeu ne reprend que les rouges, sauf si les fichiers
+# du dépôt ont changé depuis — les verts d'avant n'ont pas joué ce contenu-là, tous repartent.
+LANES=(); LANE_GREEN=(); LANE_TIMES=(); LANE_PIDS=(); LANE_FORK=0
+from_active() {   # $1 = entrée de TEST_CMD_FROM : sa tâche est-elle cochée, ou celle du tour ?
+  local id="${1%%=*}"
+  [ "$id" = "${task_id:-}" ] || task_done "$id"
+}
+# Le réglage, refusé ou annoncé au démarrage, par loop.sh ET par parallel.sh : quand tout est
+# coché, le chef certifie sans lancer d'ouvrier, donc sans le préflight de loop.sh.
+lanes_preflight() {
+  local entry count=0
+  case "$(declare -p TEST_CMD_LANES)" in
+    'declare -a '*) ;;
+    *) die "TEST_CMD_LANES must be a Bash array in project.sh, not a shell string" ;;
+  esac
+  [ "${#TEST_CMD_LANES[@]}" -gt 0 ] || return 0
+  # Vide, elle rendrait 0 : un couloir vert qui n'a rien joué.
+  for entry in ${TEST_CMD_LANES[@]+"${TEST_CMD_LANES[@]}"}; do
+    count=$((count + 1))
+    case "$entry" in *[![:space:]]*) ;; *) die "TEST_CMD_LANES: lane $count is empty in $H/project.sh: it would be green without testing anything" ;; esac
+  done
+  for entry in ${TEST_CMD_FROM[@]+"${TEST_CMD_FROM[@]}"}; do
+    case "${entry#*=}" in *[![:space:]]*) ;; *) die "TEST_CMD_FROM: the command of ${entry%%=*} is empty in $H/project.sh: as a lane, it would be green without testing anything" ;; esac
+  done
+  say "  $count test lane(s) (TEST_CMD_LANES), run at the same time and instead of TEST_CMD — they must not share a port, a database or a file they write (HARNESS_LANE is the lane number)"
+}
+lanes_init() {   # LANES : les commandes du moment, vide sans TEST_CMD_LANES
+  local entry
+  LANES=(${TEST_CMD_LANES[@]+"${TEST_CMD_LANES[@]}"}); LANE_GREEN=(); LANE_TIMES=()
+  [ "${#LANES[@]}" -gt 0 ] || return 0
+  for entry in ${TEST_CMD_FROM[@]+"${TEST_CMD_FROM[@]}"}; do
+    from_active "$entry" && LANES+=("${entry#*=}")
+  done
+  return 0
+}
+# Jouée par les traps de sortie. `jobs -r` : un PID déjà rendu peut porter un autre processus.
+# Arrêtés ENSEMBLE : sous Windows chaque arrêt coûte une dizaine de secondes, pendant lesquelles
+# les couloirs suivants continueraient d'écrire.
+stop_lanes() {
+  local pid running i stoppers stopped
+  stoppers=(); stopped=()
+  running=" $(jobs -rp) "; running="${running//$'\n'/ }"
+  # Signal traité entre le fork d'un couloir et la note de son PID.
+  [ "$LANE_FORK" -eq 0 ] || LANE_PIDS+=("$!")
+  for pid in ${LANE_PIDS[@]+"${LANE_PIDS[@]}"}; do
+    [ -n "$pid" ] || continue
+    case "$running" in *" $pid "*) ;; *) continue ;; esac
+    ( stop_agent_tree "$pid" KILL || { stop_unconfirmed_mark "$pid" "test lane interrupted"; exit 1; } ) 2>/dev/null &
+    stoppers+=("$!"); stopped+=("$pid")
+  done
+  LANE_PIDS=(); LANE_FORK=0
+  # Le couloir arrêté est attendu aussi, sans quoi bash annonce sa mort (« Killed ») au terminal.
+  for ((i = 0; i < ${#stoppers[@]}; i++)); do wait "${stoppers[$i]}" && wait "${stopped[$i]}"; done 2>/dev/null
+}
+lanes_pass() {   # $1 = étiquette, $2 = contenu joué (work_tree_sha), $3 = journal commun ; 0 si tous verts
+  local i n log attest rc got took began="$SECONDS" kept=0 stale=0 again="" red=0
+  # Absolu : un couloir qui fait `cd` écrirait son attestation ailleurs.
+  attest="$(cd "${3%/*}" && pwd)/verify-attest.$$"
+  printf '\n═══ %s · %s ═══\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$3"
+  : & wait "$!"   # `$!` désigne désormais un processus à nous, fini (cf. LANE_FORK)
+  for i in "${!LANES[@]}"; do
+    n=$((i + 1)); log="${3%.log}-lane$n.log"; LANE_PIDS[$i]=""
+    if [ -n "${LANE_GREEN[$i]:-}" ]; then
+      if [ "${LANE_GREEN[$i]}" = "$2" ]; then
+        kept=1; printf 'lane %s: green on an earlier run, same content — %s\n' "$n" "$log" >> "$3"; continue
+      fi
+      stale=1
+    fi
+    again="$again $n"; LANE_GREEN[$i]=""
+    rm -f "$attest.$n" "$attest.$n.s"
+    LANE_FORK=1
+    (
+      SECONDS=0
+      export HARNESS_LANE="$n" HARNESS_VERIFY_ATTEST="$attest.$n"
+      printf '\n═══ %s · %s · lane %s ═══\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" "$n"
+      bounded_run "$VERIFY_TIMEOUT" bash -c "$(verify_script "${LANES[$i]}")"; rc=$?
+      printf '%s\n' "$SECONDS" > "$attest.$n.s"
+      exit "$rc"
+    ) >> "$log" 2>&1 &
+    LANE_PIDS[$i]=$!; LANE_FORK=0
+  done
+  [ "$kept" -eq 0 ] || say "   lane(s) re-run:$again — the others are already green on this same content"
+  [ "$stale" -eq 0 ] || say "   every lane re-run: the files changed since the green ones ran"
+  for i in "${!LANES[@]}"; do
+    [ -n "${LANE_PIDS[$i]}" ] || continue
+    n=$((i + 1)); log="${3%.log}-lane$n.log"
+    # Un signal qui ne fait pas sortir (le premier, chez le chef) interrompt `wait`, pas le couloir.
+    while :; do
+      wait "${LANE_PIDS[$i]}"; rc=$?
+      { [ "$rc" -gt 128 ] && kill -0 "${LANE_PIDS[$i]}" 2>/dev/null; } || break
+    done
+    LANE_PIDS[$i]=""
+    got="$(head -1 "$attest.$n" 2>/dev/null | tr -d '\r\n ')"
+    took="$(head -1 "$attest.$n.s" 2>/dev/null)"; took="${took:-$((SECONDS - began))}"
+    rm -f "$attest.$n" "$attest.$n.s"
+    LANE_TIMES[$i]="${LANE_TIMES[$i]:+${LANE_TIMES[$i]}+}${took}s"
+    if [ "$rc" -eq 0 ] && [ "$got" = 0 ]; then
+      LANE_GREEN[$i]="$2"; printf 'lane %s: green, %s s — %s\n' "$n" "$took" "$log" >> "$3"; continue
+    fi
+    red=1; got="code $rc"
+    [ "$rc" -ne 0 ] || got="code 0 WITHOUT an end attestation: interrupted from outside, or a lane that runs \"exec\" / replaces the EXIT trap?"
+    printf 'lane %s: RED (%s), %s s — %s\n' "$n" "$got" "$took" "$log" >> "$3"
+    say "⚠ lane $n red ($got, $took s) — log: $log"
+  done
+  return "$red"
+}
+
 # La vérification joue d'abord les crochets du PROJET : `STOP_APP` (arrêter ce
 # qui verrouille des fichiers — documenté depuis toujours dans project.sh mais
 # jamais invoqué par la boucle, défaut vécu en campagne), puis
@@ -1393,6 +1503,9 @@ VERIFY_LOG=""
 tests_pass()  {   # $1 = étiquette du run ; $2 = acceptance : ACCEPTANCE_CMD, dans son propre journal
   bounded_run "$PREFLIGHT_TIMEOUT" bash -c "${STOP_APP:-true}" >/dev/null 2>&1
   if type project_preverify >/dev/null 2>&1; then bounded_run "$VERIFY_TIMEOUT" project_preverify >/dev/null 2>&1; fi
+  # Le contenu que la suite va jouer : APRÈS les crochets, qui peuvent changer un fichier suivi.
+  # À chaque passage : un passage rouge a pu écrire ce qui rend le suivant vert.
+  [ "${2:-}" = acceptance ] || VERIFY_TREE="$(work_tree_sha)"
   # La sortie de la suite est GARDÉE. Jetée dans /dev/null, un code 11 disait « rouge
   # deux fois » sans jamais dire pourquoi, et il fallait rejouer TEST_CMD à la main
   # pour le savoir. Le dossier s'ignore lui-même (cf. logs/.gitignore) : `--rescue`
@@ -1408,6 +1521,7 @@ tests_pass()  {   # $1 = étiquette du run ; $2 = acceptance : ACCEPTANCE_CMD, d
   # script, et par un trap EXIT pour un `exit` explicite. Un shell tué sans
   # dérouler sa sortie n'écrit rien, et un vert sans attestation est refusé.
   local attest rc got cmd
+  if [ "${#LANES[@]}" -gt 0 ]; then lanes_pass "${1:-verification}" "$VERIFY_TREE" "$VERIFY_LOG"; return; fi
   cmd="$(test_cmd_now)"; [ "${2:-}" = acceptance ] && cmd="$ACCEPTANCE_CMD"
   attest="$H/logs/verify-attest.$$"
   rm -f "$attest"
@@ -1431,15 +1545,21 @@ tests_pass()  {   # $1 = étiquette du run ; $2 = acceptance : ACCEPTANCE_CMD, d
 # 2 min 20 à 17 min 42 en cinq jours, sans un mot). Comparée PAR PASSE : une suite rejouée dure
 # le double sans avoir ralenti. Hors médiane : un rouge (il s'arrête souvent tôt) et la suite
 # d'acceptation (une autre suite). Sous trois mesures ou sous 30 s, l'écart ne prouve rien.
-verify_slow_alert() {   # $1 = durée totale (s), $2 = nombre de passes
+# En couloirs, un rejeu partiel fausserait cette moyenne : une passe dure ce que dure le plus lent.
+verify_slow_alert() {   # $1 = durée totale (s), $2 = nombre de passes, $3 = durées des couloirs (cf. LANE_TIMES)
   local slow
-  slow="$(awk -F '\t' -v total="$1" -v runs="$2" -v factor="$VERIFY_SLOW_FACTOR" '
+  slow="$(awk -F '\t' -v total="$1" -v runs="$2" -v lanes="${3:-}" -v factor="$VERIFY_SLOW_FACTOR" '
+    function slowest(list,   l, k, max) {
+      max = 0
+      for (k = split(list, l, ","); k > 0; k--) { sub(/.*[+]/, "", l[k]); if (l[k] + 0 > max) max = l[k] + 0 }
+      return max
+    }
     $3 == "CAMPAIGN" { n = 0 }
-    $3 == "VERIFY" { split($4, f, /[ =]/); if (f[4] != "rouge" && f[8] != "acceptance" && f[6] > 0) d[++n] = f[2] / f[6] }
+    $3 == "VERIFY" { split($4, f, /[ =]/); if (f[4] != "rouge" && f[8] != "acceptance" && f[6] + 0 > 0) d[++n] = f[9] == "lanes" ? slowest(f[10]) : f[2] / f[6] }
     END {
       for (i = 2; i <= n; i++) for (j = i; j > 1 && d[j-1] > d[j]; j--) { t = d[j]; d[j] = d[j-1]; d[j-1] = t }
       if (n < 3 || factor + 0 <= 0) exit
-      median = n % 2 ? d[(n+1)/2] : (d[n/2] + d[n/2+1]) / 2; last = total / runs
+      median = n % 2 ? d[(n+1)/2] : (d[n/2] + d[n/2+1]) / 2; last = lanes != "" ? slowest(lanes) : total / runs
       if (last >= 30 && last > factor * median) printf "%d s per run, %.1f times the median of this campaign (%d s over %d verifications) — alert above %s times", last, last / (median ? median : 1), median, n, factor
     }' "$H/logs/turns.tsv" 2>/dev/null)"
   [ -z "$slow" ] || say "⚠ SLOW SUITE: $slow (VERIFY_SLOW_FACTOR)"
@@ -1454,6 +1574,7 @@ verify_slow_alert() {   # $1 = durée totale (s), $2 = nombre de passes
 # sur une suite de 30 min qui échoue pour de vrai, c'est 30 min de plus avant le
 # verdict (issue #30). Le coût est donc annoncé — politique de rejeu, durée,
 # rejeux restants — et le réglage qui l'évite rappelé. Rien n'est déduit du journal.
+# En couloirs, le code de chacun est connu : seuls les rouges se rejouent (cf. lanes_pass).
 # Chaque appel laisse une note VERIFY dans turns.tsv (durée totale, verdict,
 # runs) et VERIFY_DUR pour la ligne du verdict vert (issue #33).
 # VERIFY_TREE : le contenu que la dernière suite VERTE a joué, vide sinon (cf. build_audit_prompt).
@@ -1469,19 +1590,19 @@ work_tree_sha() {
   rm -f "$index.harness.$$"
 }
 verify_suite() {   # $1 = contexte (tour N, sauvetage, complete) ; $2 = acceptance, cf. tests_pass
-  local n="${VERIFY_RETRIES:-1}" i=1 t0 t_all verdict=rouge
+  local n="${VERIFY_RETRIES:-1}" i=1 t0 t_all verdict=rouge rerun="full re-run" scope="" lanes=""
   # Non entier (`1+1`) : `[ -gt ]` échouait sans jamais sortir de la boucle. `????*`
   # écarte aussi ce qui déborderait `10#` ; `10#` lit `08` en décimal, pas en octal.
   VERIFY_FLAKED=""
   case "$n" in ''|*[!0-9]*|????*) say "⚠ VERIFY_RETRIES=\"$n\" is not an integer from 0 to 999: no re-run"; n=0 ;; esac
   n=$((10#$n))
-  say "… verification ($1) — full re-run(s) if red: $n"
+  lanes_init; [ "${2:-}" != acceptance ] || LANES=()
+  [ "${#LANES[@]}" -eq 0 ] || { rerun=re-run; scope=" — ${#LANES[@]} lanes at the same time, only the red ones re-run"; }
+  say "… verification ($1) — $rerun(s) if red: $n$scope"
   control_arm   # la suite exécute du code écrit par l'agent
   VERIFY_TREE=""
   t_all="$(date +%s)"
   while :; do
-    # À chaque passage : un passage rouge a pu écrire ce qui rend le suivant vert.
-    [ -n "${2:-}" ] || VERIFY_TREE="$(work_tree_sha)"
     t0="$(date +%s)"
     if tests_pass "$1 · run $i" "${2:-}"; then
       verdict=vert
@@ -1496,16 +1617,17 @@ verify_suite() {   # $1 = contexte (tour N, sauvetage, complete) ; $2 = acceptan
     fi
     [ "$i" -gt "$n" ] && break
     say "⚠ suite red (run $i, $(( $(date +%s) - t0 )) s) — re-runs left: $((n - i + 1)), re-run $i/$n started: a flake does not survive two runs"
-    [ "$i" -eq 1 ] && say "   long suite or reproducible failure? VERIFY_RETRIES=0 (project.sh) skips this full re-run — log: $VERIFY_LOG"
+    [ "$i" -eq 1 ] && say "   long suite or reproducible failure? VERIFY_RETRIES=0 (project.sh) skips this $rerun — log: $VERIFY_LOG"
     i=$((i + 1))
   done
   t0=$(( $(date +%s) - t0 )); t_all=$(( $(date +%s) - t_all ))
   VERIFY_DUR="$t0 s"; [ "$i" -gt 1 ] && VERIFY_DUR="$VERIFY_DUR, $t_all s in $i runs"
-  [ "${2:-}" = acceptance ] || verify_slow_alert "$t_all" "$i"   # avant la note : la médiane est celle d'avant
-  [ -d "$H/logs" ] && printf '%s\tT%s\tVERIFY\tduree=%ss verdict=%s runs=%s contexte=%s\n' \
-    "$(date '+%Y-%m-%d %H:%M:%S')" "${turn:-0}" "$t_all" "$verdict" "$i" "$(printf '%s' "$1" | tr ' ' '-')" >> "$H/logs/turns.tsv"
+  [ "${#LANES[@]}" -eq 0 ] || lanes="$(IFS=,; printf '%s' "${LANE_TIMES[*]}")"
+  [ "${2:-}" = acceptance ] || verify_slow_alert "$t_all" "$i" "$lanes"   # avant la note : la médiane est celle d'avant
+  [ -d "$H/logs" ] && printf '%s\tT%s\tVERIFY\tduree=%ss verdict=%s runs=%s contexte=%s%s\n' \
+    "$(date '+%Y-%m-%d %H:%M:%S')" "${turn:-0}" "$t_all" "$verdict" "$i" "$(printf '%s' "$1" | tr ' ' '-')" "${lanes:+ lanes=$lanes}" >> "$H/logs/turns.tsv"
   local verdict_en="${verdict/vert/green}"   # le journal structuré parle anglais
-  event verify task="${task_id:-}" duration_s="$t_all" verdict="${verdict_en/rouge/red}" runs="$i" context="$1"
+  event verify task="${task_id:-}" duration_s="$t_all" verdict="${verdict_en/rouge/red}" runs="$i" context="$1" lanes="$lanes"
   control_check "the test suite ($1)"
   [ "$verdict" = rouge ] || return 0
   VERIFY_TREE=""
@@ -1572,7 +1694,7 @@ cmd_scripts() {
 # Ce que nomme la suite cachée ne se nomme pas dans un journal que l'agent lit.
 control_name() {
   if [ "$1" != "$H/project.sh" ] && cmd_words "${ACCEPTANCE_CMD:-}" | grep >/dev/null -xF -e "$1" \
-     && ! cmd_words "$TEST_CMD" "$COLLECT_CMD" ${TEST_CMD_FROM[@]+"${TEST_CMD_FROM[@]}"} | grep >/dev/null -xF -e "$1"; then
+     && ! cmd_words "$TEST_CMD" "$COLLECT_CMD" ${TEST_CMD_LANES[@]+"${TEST_CMD_LANES[@]}"} ${TEST_CMD_FROM[@]+"${TEST_CMD_FROM[@]}"} | grep >/dev/null -xF -e "$1"; then
     printf '(a script of the hidden acceptance suite)'
   else printf '%s' "$1"; fi
 }
@@ -1589,7 +1711,7 @@ control_init() {   # la référence de la SESSION : l'humain, lui, édite entre 
       # Sous TEST_PATHS_RE, rien ne distingue le lanceur d'un test que la tâche a à écrire.
       if printf '%s\n' "$f" | grep >/dev/null -E -e "$TEST_PATHS_RE"; then in_tests="$in_tests $(control_name "$f")"
       else CONTROL+=("$f"); fi
-    done < <(cmd_scripts "$TEST_CMD" "$COLLECT_CMD" "${ACCEPTANCE_CMD:-}" ${TEST_CMD_FROM[@]+"${TEST_CMD_FROM[@]}"})
+    done < <(cmd_scripts "$TEST_CMD" "$COLLECT_CMD" "${ACCEPTANCE_CMD:-}" ${TEST_CMD_LANES[@]+"${TEST_CMD_LANES[@]}"} ${TEST_CMD_FROM[@]+"${TEST_CMD_FROM[@]}"})
   else
     for f in $CONTROL_FILES; do [ -f "$f" ] || die "control file missing: $f (CONTROL_FILES)"; CONTROL+=("$f"); done
   fi
@@ -1820,7 +1942,9 @@ rescue() {   # $1 = étiquette pour le message de commit
     say "❌ a test file was deleted: no automatic rescue"
     return 1
   fi
-  say "… tests before rescue (one full TEST_CMD pass, + VERIFY_RETRIES=${VERIFY_RETRIES:-1} full re-run(s) if red)"
+  lanes_init
+  if [ "${#LANES[@]}" -gt 0 ]; then say "… tests before rescue (one pass of ${#LANES[@]} test lanes, + VERIFY_RETRIES=${VERIFY_RETRIES:-1} re-run(s) if red)"
+  else say "… tests before rescue (one full TEST_CMD pass, + VERIFY_RETRIES=${VERIFY_RETRIES:-1} full re-run(s) if red)"; fi
   if verify_suite "rescue"; then
     # La vérification a pu NETTOYER l'arbre : un TEST_CMD qui compile régénère
     # des sorties de build suivies par git, à l'identique du commit. Il n'y a
@@ -2886,15 +3010,23 @@ paid_task() { [ -n "${1:-}" ] && case " $PAID_API_TASKS " in *" $1 "*) true ;; *
 # TEST_CMD, plus chaque commande de TEST_CMD_FROM (« ID=commande ») dont la tâche
 # est cochée ou est celle de ce tour : une suite qui grandit avec le plan (tests
 # de bout en bout à partir de l'étape qui les crée). Sans tâche connue (sauvetage,
-# --check), seules les tâches cochées comptent.
+# --check), seules les tâches cochées comptent. En couloirs : la même suite, à jouer
+# d'une seule commande, l'une après l'autre, chacune dans son `bash -c` comme chez la boucle.
+# Des parenthèses n'y suffisaient pas : un `#` final avalait la fermante, `&&` éteignait `set -e`.
 test_cmd_now() {
-  local entry id cmd="$TEST_CMD"
-  for entry in ${TEST_CMD_FROM[@]+"${TEST_CMD_FROM[@]}"}; do
-    id="${entry%%=*}"
-    if [ "$id" = "${task_id:-}" ] || task_done "$id"; then
-      cmd="$cmd && ${entry#*=}"
-    fi
-  done
+  local entry cmd="$TEST_CMD" n=0
+  lanes_init
+  if [ "${#LANES[@]}" -gt 0 ]; then
+    cmd=""
+    for entry in ${LANES[@]+"${LANES[@]}"}; do
+      n=$((n + 1)); entry=$(printf '%s\n' "$entry" | sed "s/'/'\\\\''/g")   # l'apostrophe se cite '\''
+      cmd="$cmd${cmd:+ && }HARNESS_LANE=$n bash -c '$entry'"
+    done
+  else
+    for entry in ${TEST_CMD_FROM[@]+"${TEST_CMD_FROM[@]}"}; do
+      from_active "$entry" && cmd="$cmd && ${entry#*=}"
+    done
+  fi
   printf '%s\n' "$cmd"
 }
 
@@ -3410,17 +3542,22 @@ preflight() {
   for t in prompt.md TODO.md status.txt; do
     [ -f "$H/$t" ] || die "$H/$t missing: incomplete campaign (new repository? run ./$H/init.sh)"
   done
-  [ -n "$TEST_CMD" ] || die "TEST_CMD empty in $H/project.sh: the loop would have no way to verify a turn"
+  local suite_name=TEST_CMD suite_text="$TEST_CMD"
+  lanes_preflight
+  if [ "${#TEST_CMD_LANES[@]}" -gt 0 ]; then
+    suite_name=TEST_CMD_LANES; suite_text="$(printf '%s\n' ${TEST_CMD_LANES[@]+"${TEST_CMD_LANES[@]}"})"
+  fi
+  [ -n "$suite_text" ] || die "TEST_CMD empty in $H/project.sh: the loop would have no way to verify a turn"
   # Un `exec` remplace le shell qui doit ATTESTER la fin de la suite (cf.
   # tests_pass) : il ne déroule plus son trap, et une suite verte serait lue
   # rouge. Dit au démarrage plutôt qu'en code 11 au bout de deux tours.
-  if printf '%s\n' "$TEST_CMD" | grep >/dev/null -E -e '(^|[;&|({[:space:]])exec[[:space:]]'; then
-    say "⚠ TEST_CMD contains \"exec\": the verification shell would be replaced before attesting its end, and a GREEN suite would be read as red — remove \"exec\" from $H/project.sh"
+  if printf '%s\n' "$suite_text" | grep >/dev/null -E -e '(^|[;&|({[:space:]])exec[[:space:]]'; then
+    say "⚠ $suite_name contains \"exec\": the verification shell would be replaced before attesting its end, and a GREEN suite would be read as red — remove \"exec\" from $H/project.sh"
   fi
   # Même effet pour un `trap … EXIT` du projet : il remplace celui qui atteste,
   # et la suite serait rouge à chaque tour, sans autre indice (issue #25).
-  if printf '%s\n' "$TEST_CMD" | grep >/dev/null -E -e '(^|[;&|({[:space:]])trap[[:space:]].*[[:space:]](EXIT|0)([;&|)[:space:]]|$)'; then
-    say "⚠ TEST_CMD sets a \"trap … EXIT\": it would replace the one that attests the end of the suite, read as red at every turn — move this cleanup into a script called by TEST_CMD ($H/project.sh)"
+  if printf '%s\n' "$suite_text" | grep >/dev/null -E -e '(^|[;&|({[:space:]])trap[[:space:]].*[[:space:]](EXIT|0)([;&|)[:space:]]|$)'; then
+    say "⚠ $suite_name sets a \"trap … EXIT\": it would replace the one that attests the end of the suite, read as red at every turn — move this cleanup into a script called by $suite_name ($H/project.sh)"
   fi
   # La denylist est la seule barrière réelle (§ ci-dessus). Elle dépend de la
   # MACHINE autant que du projet : les serveurs MCP branchés sur un poste ne
@@ -3662,6 +3799,8 @@ case "${1:-}" in
   # après une session coupée, avant de relancer, pour repartir d'un arbre propre.
   --rescue)
     RESCUE_ONLY=1
+    # Pas de session, donc pas ses traps ; or un couloir, en arrière-plan, est sourd à Ctrl-C.
+    [ "${#TEST_CMD_LANES[@]}" -eq 0 ] || { trap 'trap "" INT TERM; stop_lanes' EXIT; trap 'exit 130' INT TERM; }
     preflight
     dirty || { say "✔ clean tree — nothing to rescue"; exit 0; }
     check_boms
@@ -3745,6 +3884,7 @@ on_exit() {
   # en cours. Tout ce qui suit était alors sauté, `.lock` compris : la session
   # suivante refusait de démarrer sur un verrou orphelin. Vécu au banc.
   trap '' INT TERM
+  stop_lanes   # avant la comparaison : ils écrivent peut-être encore
   # Coupé en plein appel (signal, --stop-now) : la comparaison n'a pas eu lieu.
   control_restore
   [ -z "$CONTROL_BAD" ] || say "⚠ protected file modified by the interrupted turn:$CONTROL_BAD — a modified file must be restored before any restart (code 2)"
@@ -4381,7 +4521,8 @@ CONT
     # seule compilation de vérification. On ne se fie plus à la parole de
     # l'agent : un tour coûte des minutes, cette garantie coûte des secondes.
     runtime_set verifying verification "test suite of turn $turn"
-    say "… verifying the test suite (TEST_CMD)"
+    [ "${#TEST_CMD_LANES[@]}" -gt 0 ] && suite_setting=TEST_CMD_LANES || suite_setting=TEST_CMD
+    say "… verifying the test suite ($suite_setting)"
     if verify_suite "turn $turn"; then
       # Le VERT doit se dire, pas seulement le rouge : sans cette ligne,
       # `loop.log` ne contient un verdict que les jours où ça casse, et un

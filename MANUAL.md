@@ -281,6 +281,62 @@ doit valoir la **somme**. Le banc éprouve les trois points (`selftest.sh
 polyglotte`), et son dernier cas montre le défaut lui-même : le même dépôt avec
 un `TEST_CMD` mono-suite laisse passer la régression sans un mot.
 
+Composées par `&&`, les durées s'additionnent. Si les suites sont indépendantes, les
+jouer ensemble : c'est la section suivante.
+
+### Des suites indépendantes jouées ensemble (`TEST_CMD_LANES`)
+
+Un tableau Bash de `project.sh`, une commande par **couloir**. Ils partent tous
+ensemble : une passe dure à peu près ce que dure le plus lent, pas la somme.
+
+```bash
+TEST_CMD_LANES=(
+  './scripts/unit.sh'
+  'cd web && ./test.sh'
+  'PORT=$((5000 + HARNESS_SLOT * 100 + HARNESS_LANE)) ./scripts/e2e.sh'
+)
+```
+
+- **Il remplace `TEST_CMD`.** Dès qu'il contient une commande, la boucle ne joue plus
+  `TEST_CMD` (qui peut alors rester vide) : ce qu'elle vérifiait et qu'aucun couloir ne
+  reprend n'est plus vérifié. Le préflight de `loop.sh` et celui de `parallel.sh` le
+  rappellent à chaque lancement. L'agent et l'examinateur reçoivent la même suite en une
+  seule commande, à jouer dans l'ordre :
+  `HARNESS_LANE=1 bash -c '…' && HARNESS_LANE=2 bash -c '…'`. Tableau vide ou absent :
+  rien ne change. Une chaîne au lieu d'un tableau, ou un couloir vide, est refusé au
+  démarrage, par l'un comme par l'autre.
+- **Vert seulement si TOUS le sont**, chacun ayant attesté sa fin. Un couloir qui
+  échoue, dépasse `VERIFY_TIMEOUT` (compté pour chacun), est tué ou finit sans
+  attestation est rouge, et la suite avec lui ; les autres vont quand même au bout.
+- **Le rejeu ne reprend que les rouges**, une fois tous les couloirs finis — tant que le
+  contenu testé est le même. Si les fichiers du dépôt (hors fichiers ignorés par git) ont
+  changé depuis, par exemple parce qu'un couloir y a écrit, les verts d'avant ne valent
+  plus et **tous** sont rejoués : un vert ne mêle jamais des passes parties de contenus
+  différents. Le contenu est relevé après `STOP_APP` et `project_preverify`, juste avant
+  les couloirs : ce que ces crochets modifient compte aussi.
+- **Ils tournent en même temps**, dans le même dossier : ni port, ni base, ni fichier
+  écrit en commun, sortie de build comprise. `HARNESS_LANE`, le numéro du couloir (1, 2…),
+  n'est posé que pour sa commande : l'employer là, entre apostrophes, et non dans le corps
+  de `project.sh`. Pas de `STOP_APP` dans un couloir, elle tuerait le voisin : la boucle la
+  joue, avec `project_preverify`, une fois avant chaque passe.
+- **Avec le chantier parallèle**, chaque ouvrier a ses propres couloirs, et le chef les
+  joue aussi à la fusion : `HARNESS_SLOT` (l'ouvrier) et `HARNESS_LANE` se combinent. La
+  formule de l'exemple donne un port unique jusqu'à 99 couloirs — à condition que tous les
+  ports du projet la suivent : `5000 + HARNESS_SLOT` seul donnerait à l'ouvrier 1 celui du
+  couloir 1 de la boucle. La charge se multiplie : ouvriers × couloirs.
+- **Avec `TEST_CMD_FROM`** (que `parallel.sh` refuse), chaque commande devenue active est
+  un couloir de plus, après les autres : elle ne peut plus compter sur ce que la suite a
+  construit avant elle.
+- **Journaux** : un par couloir, `logs/verify-N-<session>-lane<n>.log` (chez le chef,
+  `logs/parallel/verify-lane<n>.log`) ; le journal habituel, sans suffixe, donne le verdict de
+  chacun et où le lire, et `loop.log` nomme les rouges. La note `VERIFY` de `turns.tsv` finit
+  par `lanes=12s,40s+38s,33s` : la durée de chaque couloir, une par exécution (ici le
+  deuxième a été rejoué). Le chef, lui, n'écrit pas de note `VERIFY`.
+- **Arrêts** : `--stop-now` ou Ctrl-C pendant la vérification arrête tous les couloirs
+  avec leurs processus. Un `--rescue` ne prend pas de verrou, `--stop-now` ne l'atteint
+  donc pas : seul Ctrl-C (ou un signal `TERM`) l'arrête, couloirs compris. Chez le chef,
+  un premier Ctrl-C les laisse finir, comme les ouvriers ; un second arrête tout.
+
 ### Dépendances
 
 `git`, `bash`, et les coreutils usuels. Testé sous **Git Bash (Windows)**,
@@ -315,7 +371,7 @@ PowerShell.
   - `project.sh`, toujours, et la consigne : `prompt.md` et le `CLAUDE.md` du dossier
     `harness/`, que chaque tour suivant relit ;
   - les lanceurs, réglés par `CONTROL_FILES` dans `project.sh`. `auto` (défaut) :
-    les scripts suivis par git que citent `TEST_CMD`, `COLLECT_CMD`,
+    les scripts suivis par git que citent `TEST_CMD`, `TEST_CMD_LANES`, `COLLECT_CMD`,
     `ACCEPTANCE_CMD` et `TEST_CMD_FROM`, **hors `TEST_PATHS_RE`** — rien n'y
     distingue un lanceur d'un test que la tâche doit écrire ; le préflight nomme
     ceux qu'il laisse de côté. Une liste d'espaces remplace ce calcul ; vide, seuls
@@ -413,7 +469,7 @@ PowerShell.
   interrompue en plein rouge. Conséquence pour `TEST_CMD` : **ne pas y remplacer
   le trap `EXIT` puis finir par `exit`, ni y employer `exec`** — la fin ne serait
   plus attestée, et la suite lue rouge (le préflight prévient pour `exec` et
-  pour un `trap … EXIT`, le journal de vérification le dit).
+  pour un `trap … EXIT`, le journal de vérification le dit). Même règle pour chaque commande de `TEST_CMD_LANES`.
 - **Un arbre « sale », c'est un CONTENU qui diffère**, jamais une date : l'index
   est rafraîchi avant de juger. Un fichier réécrit à l'identique (sortie de build
   régénérée, mutation restaurée) ne déclenche plus ni sauvetage, ni écart de
@@ -526,7 +582,8 @@ PowerShell.
   signal de santé de la suite, rappelé en une ligne à côté du message de fin
   (`COMPLETE` vérifié, code 0 inchangé) avec le nombre de flakes de la campagne,
   sessions précédentes comprises, et en simple information s'il n'y en a plus eu
-  depuis la correction des tests instables. Le rejeu est **intégral** : `TEST_CMD` est
+  depuis la correction des tests instables. Le rejeu est **intégral** (sauf avec
+  `TEST_CMD_LANES`, où seuls les couloirs rouges repartent) : `TEST_CMD` est
   opaque, la boucle n'en connaît le code qu'à la fin, et ne lit jamais son
   journal pour deviner un échec définitif. Une suite longue (plusieurs minutes,
   bout-en-bout) qui échoue pour de vrai coûte donc deux passes complètes avant
@@ -543,7 +600,7 @@ PowerShell.
   durée médiane des vérifications précédentes de la campagne, la boucle écrit
   `⚠ SLOW SUITE` dans `loop.log` et le monitor l'affiche en bandeau jusqu'à la
   vérification suivante. La comparaison se fait par passe : une suite rejouée
-  dure le double sans avoir ralenti. Les vérifications rouges et la suite
+  dure le double sans avoir ralenti. En couloirs, c'est le plus lent qui compte. Les vérifications rouges et la suite
   d'acceptation n'entrent pas dans la médiane ; il en faut trois, et une passe
   d'au moins 30 s, pour alerter. En chantier parallèle, un ouvrier n'a que ses
   propres mesures (rarement trois) : l'alerte y est donc rare.
@@ -860,7 +917,7 @@ pas pour ça.
 | `PAID_API_SCRIPTS` | vide | Les seules commandes qui peuvent facturer pendant ces tâches ; la consigne les nomme. |
 | `PAID_API_MAX_TOKENS` | `0` (aucun) | Plafond cumulé de tokens facturés sur la campagne, mesuré par la fonction `project_paid_api_tokens` de `project.sh` (obligatoire avec un plafond). Atteint ⇒ code 13. |
 | `BLOCKERS_SECTION` | `Blocages` dans le `project.sh` généré ; vide (coupé) s'il n'y figure pas | Titre de `PROGRESS.md` sous lequel l'agent déclare sa tâche bloquée. La boucle s'arrête (code 19). |
-| `TEST_CMD_FROM` | `()` | Tableau Bash de `'ID=commande'` : la commande s'ajoute à `TEST_CMD` (par `&&`) à partir du tour de la tâche `ID`. |
+| `TEST_CMD_FROM` | `()` | Tableau Bash de `'ID=commande'` : la commande s'ajoute à `TEST_CMD` (par `&&`) à partir du tour de la tâche `ID`. Avec `TEST_CMD_LANES`, elle devient un couloir de plus. |
 
 ### Ce que la boucle tient elle-même
 
@@ -1453,7 +1510,7 @@ publié).
 |---|---|---|
 | `session_start` | préflight passé | `engine`, `project`, `branch`, `provider`, `model`, `audit`, `collab_mode`, `reviewer`, `review_model`, `max_turns`, `max_cost`, `max_tokens`, `max_wall_minutes` |
 | `attempt` | chaque passage de l'agent | `model` (celui passé au CLI : tag `[model:…]` de la tâche, sinon `MODEL`, sinon `default`), `attempt`, `rc`, `duration_s`, et les paires de `HARNESS_RESULT` : `subtype`, `is_error`, `num_turns`, `duration_ms`, `cost_usd`, `cli_session` (la session du CLI), `provider`, `input_tokens`, `cached_tokens`, `output_tokens`, `total_tokens`, `cost_estimated` (`1` si `cost_usd` est une estimation), `ran_model` (le modèle qui a répondu ; absent avec Codex, qui ne le publie pas) |
-| `verify` | chaque vérification de la suite | `duration_s`, `verdict` (`green`, `red`, `flake`), `runs`, `context` |
+| `verify` | chaque vérification de la suite | `duration_s`, `verdict` (`green`, `red`, `flake`), `runs`, `context`, et avec `TEST_CMD_LANES` `lanes` (durée de chaque couloir, comme dans `turns.tsv`) |
 | `flake` | rouge puis vert au rejeu | `red_run`, `green_run`, `context` |
 | `review_call` | chaque appel d'un examinateur | `reviewer`, `model` (`default` = celui du CLI), `rc`, et les paires de `HARNESS_RESULT` comme `attempt` |
 | `review` | chaque examen conclu (un ou deux appels) | `round`, `max_rounds`, `fixes`, `verdict` (`clean`, `fixes`, `unavailable`), `reviewers`, `cost_usd`, `duration_s` ; ses jetons sont ceux de ses `review_call` |
@@ -1620,7 +1677,7 @@ plafond : il ne s'agit pas d'une limite de facturation imposée au fournisseur.
 | Réglage | Défaut | Portée |
 |---|---|---|
 | `TURN_TIMEOUT` | 1800 s | Un appel modèle, réduit au temps de session restant |
-| `VERIFY_TIMEOUT` | 1800 s | Une exécution de tests, découverte ou hook de vérification |
+| `VERIFY_TIMEOUT` | 1800 s | Une exécution de tests (chaque couloir de `TEST_CMD_LANES`), découverte ou hook de vérification |
 | `PREFLIGHT_TIMEOUT` | 30 s | Une sonde CLI/authentification ou commande STOP_APP |
 | `WALL_MIN_SLICE` | 1 s | Sous ce reste de budget de session, la durée est déclarée ATTEINTE plutôt que de lancer un appel qui sera tué avant son premier événement — et facturé quand même. Le seuil rend aussi la décision déterministe : `elapsed` étant un entier de secondes, un budget inférieur à la seconde partait tantôt en code 14, tantôt en incident d'agent (code 7), selon le côté de la frontière de seconde. |
 
