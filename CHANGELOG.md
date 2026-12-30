@@ -4,6 +4,37 @@ All notable changes to the engine. Versions follow [semver](https://semver.org/)
 `VERSION` is bumped whenever the engine's behaviour changes, so a project that
 installed the harness months ago can tell which engine it runs.
 
+## 2.18.0 — nothing a review asked for is lost, and a cost cap for the whole campaign
+
+### Added
+- **`MAX_CAMPAIGN_COST`** (off by default): a cost cap for the whole campaign, relaunches and
+  reviews included, also honoured by `parallel.sh`. `MAX_COST` still counts one session.
+- **A warning when a model alias (`opus`, `sonnet`…) starts running another version**: one line
+  per role, no stop. `turns.tsv` and `events.jsonl` now carry the model that really answered
+  (`ran_model`, Claude only).
+
+### Changed
+- **The context check weighs only what the instruction makes the agent read**: `TODO.md` from its
+  first unticked task, and no longer `DECISIONS.md`. It used to warn on every turn, and
+  `CONTEXT_POLICY=fail` could stop a sound campaign with code 16. If your prompt has
+  `DECISIONS.md` read on every turn, add it to `CONTEXT_FILES`.
+- A cost, token or time cap that prevents a review leaves it owed: the next session runs it first.
+- A task ID that is only mentioned in the TODO no longer counts as an existing task.
+
+### Fixed
+- **A session that stopped right after a review asked for fixes left them to a human.** The first
+  turn after the restart now makes them, at the same review round. If anything was committed in
+  between, the review runs first, with the previous report. When no turn can take them up
+  (`AUDIT=0`, a branch without the commit, a paused parallel worker), they go to `BUGS.md`.
+- **A Claude turn cut off before publishing its cost counted as $0.** It is now estimated from the
+  tokens of its stream, at the price the latest finished calls of the same model paid, marked
+  `cost_estimated=1` and counted by the caps. Without that basis it stays unpriced, as before.
+- **`--archive-done` made the loop drop the `TEST_CMD_FROM` command of an archived task.**
+- **`MAX_TURNS` changed while the loop runs was applied one turn late**, and the other caps written
+  during the last turn are still kept for the next session.
+- The egress proxy no longer prints a traceback when a client or a host drops the connection.
+- `--status` says when a review's fixes are still to do.
+
 ## 2.17.1 — the loop no longer hangs on a stock Mac
 
 ### Fixed
