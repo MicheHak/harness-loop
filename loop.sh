@@ -1550,7 +1550,7 @@ proof_holds() {   # $1 = la commande à jouer
   return 1
 }
 # Rien à relire : le tour n'a touché que TODO.md, PROGRESS.md et status.txt, l'énoncé des tâches
-# est intact, et chaque case cochée est la mère (T5) de sous-tâches (T5.1…) cochées par des tours
+# est intact, et chaque case cochée (il y en a une) est la mère (T5) de sous-tâches (T5.1…) cochées par des tours
 # d'AVANT, sans examen manquant. Toute autre case cochée sans code est justement le cas suspect.
 only_parents_ticked() {
   git diff --quiet "$before" HEAD -- ":(top)" ":(exclude)$H/TODO.md" ":(exclude)$H/PROGRESS.md" ":(exclude)$H/status.txt" 2>/dev/null || return 1
@@ -1567,8 +1567,8 @@ only_parents_ticked() {
       next
     }
     { m = FNR; if ($0 != line[FNR]) bad = 1
-      if (ticked && !was[FNR] && (!(id in child) || (id in unsettled))) bad = 1 }
-    END { exit (bad || n != m) }' <(git show "$before:./$H/TODO.md" 2>/dev/null) "$H/TODO.md"
+      if (ticked && !was[FNR]) { closed = 1; if (!(id in child) || (id in unsettled)) bad = 1 } }
+    END { exit (bad || !closed || n != m) }' <(git show "$before:./$H/TODO.md" 2>/dev/null) "$H/TODO.md"
 }
 head_sha()    { git rev-parse HEAD 2>/dev/null || echo none; }
 # Sans liste, `sha256` lirait stdin et la boucle se figerait : on rend une

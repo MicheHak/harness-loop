@@ -2355,7 +2355,7 @@ if [ "$FILTER" = "" ] || case "ticked-only" in *"$FILTER"*) true ;; *) false ;; 
 
   # La boucle commite elle-même : la case cochée attend dans l'arbre.
   d="$(tick_setup ticked-parent-commit)"; x=""
-  tick_run "$d" "dirty-green-ticked metadata-only" COMMIT_MODE=harness; got=$?
+  tick_run "$d" "dirty-green-ticked tick-only" COMMIT_MODE=harness FAKE_TICK_DIRTY=1; got=$?
   [ "$got" -eq 6 ] || x="$x code=$got"
   x="$x$(tick_expect "$d" 1 1)"
   [ -z "$(git -C "$d" status --porcelain)" ] || x="$x arbre-sale"

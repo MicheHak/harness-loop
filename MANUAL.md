@@ -633,10 +633,10 @@ défaire.
 
 **Un seul tour vérifié n'est pas relu** : celui dont la suite a été réutilisée
 (`SUITE-REUSED`), qui n'a changé que `TODO.md`, `PROGRESS.md` et `status.txt`, sans toucher
-à un énoncé, et qui n'a coché que des cases mères (`T5`) dont toutes les sous-tâches
-(`T5.1`, `T5.2`…) étaient déjà cochées avant lui, sans ligne dans `logs/review-missing`
-(tag `REVIEW-SKIPPED`). Une case cochée sans code et sans sous-tâche reste relue : rien ne
-dit que le travail existe.
+à un énoncé, et qui a coché une ou plusieurs cases mères (`T5`), et aucune autre : toutes
+leurs sous-tâches (`T5.1`, `T5.2`…) étaient déjà cochées avant lui, sans ligne dans
+`logs/review-missing` (tag `REVIEW-SKIPPED`). Une case cochée sans code et sans sous-tâche
+reste relue : rien ne dit que le travail existe. Un tour qui ne coche rien aussi.
 
 Après tout autre tour vérifié, la boucle lance donc un **second agent** :
 
