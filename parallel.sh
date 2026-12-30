@@ -47,6 +47,8 @@
 #                         can still overshoot it together)
 #   PAR_REPLAY_MAX=1      retries of a task before stopping on a permanent failure
 #   PAR_POLL=5            seconds between two inspections of the workers
+#   PARALLEL_ISOLATED=1   declares that the test suite supports simultaneous runs
+#                         (HARNESS_SLOT); a project with DOCKER_MODE must set it
 #
 # Exit codes:
 #   0   campaign finished (COMPLETE verified), or nothing to do
@@ -88,7 +90,7 @@ cd "$HERE/.." || exit 1
 
 [ -f "$H/loop.sh" ] || { echo "❌ $H/loop.sh missing: incomplete copy of the harness" >&2; exit 1; }
 # Un fichier de contrôle modifié par un tour et pas restauré (cf. loop.sh) : avant de lire project.sh.
-eval "$(sed -n '/^control_sum()/p; /^control_gate()/,/^}/p' "$H/loop.sh")"
+eval "$(sed -n '/^control_sum()/p; /^control_gate()/,/^}/p; /^agent_rights()/,/^)/p' "$H/loop.sh")"
 case " $* " in *" --check "*|*" --stop "*|*" --status "*|*" --clean "*) ;; *) control_gate ;; esac
 if [ ! -f "$H/project.sh" ]; then
   echo "❌ $H/project.sh missing — run \"./$H/init.sh\" first" >&2; exit 1
@@ -103,6 +105,8 @@ fi
 export HARNESS_SLOT=0
 # shellcheck disable=SC1090
 . "$H/project.sh" || { echo "❌ $H/project.sh failed to load" >&2; exit 1; }
+# Les droits que cette lecture accorde à l'agent, prouvés par chaque ouvrier après la sienne (rights_gate).
+PARENT_RIGHTS="$PWD"$'\n'"$(agent_rights "$PWD")"
 
 # Les marqueurs BLOQUANTS de loop.sh valent aussi pour le chef : intégrer ou
 # lancer des ouvriers par-dessus serait exactement ce qu'ils interdisent.
@@ -156,7 +160,7 @@ eval "$(sed -n '/^campaign_signals()/,/^}/p; /^ignored_code()/,/^}/p; /^collect_
 eval "$(sed -n '/^blocker_entry()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^pause_requested()/p; /^stop_requested()/p; /^runtime_write()/,/^}/p; /^heartbeat_start()/,/^}/p; /^detect_provider()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^cmd_words()/p; /^cmd_scripts()/,/^}/p; /^control_name()/,/^}/p; /^control_init()/,/^}/p; /^control_sums()/p' "$H/loop.sh")"
-for fn in control_gate cmd_words cmd_scripts control_name control_sums control_init stop_agent_tree bounded_run verify_script test_count dirty tests_declarations campaign_name seal_field seal_is_current seal_check prot_sha on_exit_hook review_missing_gate audit_reopen flake_reminder campaign_time campaign_signals ignored_code collect_why blocker_entry pause_requested stop_requested runtime_write heartbeat_start detect_provider; do
+for fn in control_gate agent_rights cmd_words cmd_scripts control_name control_sums control_init stop_agent_tree bounded_run verify_script test_count dirty tests_declarations campaign_name seal_field seal_is_current seal_check prot_sha on_exit_hook review_missing_gate audit_reopen flake_reminder campaign_time campaign_signals ignored_code collect_why blocker_entry pause_requested stop_requested runtime_write heartbeat_start detect_provider; do
   [ "$(type -t "$fn")" = function ] || {
     echo "❌ cannot extract \"$fn\" from $H/loop.sh (engine modified?) — re-run ./$H/lint.sh" >&2
     exit 1
@@ -471,12 +475,16 @@ if [ "$N" -gt "$PARALLEL_MAX" ]; then
 fi
 
 [ -n "$TEST_CMD" ] || die "TEST_CMD empty in $H/project.sh: without a test suite, nothing can be verified"
-# Les capacités du projet (cf. loop.sh) ne sont tenues que par la boucle seule :
-# ici, la clé resterait dans l'environnement du coordinateur, la suite intégrée
-# ignorerait TEST_CMD_FROM, et N piles Docker se disputeraient les mêmes ports.
-if [ -n "${ALLOWED_HOSTS:-}${PAID_API_TASKS:-}" ] || [ "${DOCKER_MODE:-off}" != off ] \
-   || [ -n "${TEST_CMD_FROM[*]+x}" ]; then
-  die "project capabilities (ALLOWED_HOSTS, DOCKER_MODE, PAID_API_TASKS, TEST_CMD_FROM) are not supported by parallel.sh — run the campaign with loop.sh"
+# Deux capacités du projet (cf. loop.sh) ne sont tenues que par la boucle seule : ici, la clé
+# resterait dans l'environnement du coordinateur, et la suite intégrée ignorerait TEST_CMD_FROM.
+if [ -n "${PAID_API_TASKS:-}" ] || [ -n "${TEST_CMD_FROM[*]+x}" ]; then
+  die "project capabilities PAID_API_TASKS and TEST_CMD_FROM are not supported by parallel.sh — run the campaign with loop.sh"
+fi
+# ALLOWED_HOSTS n'a rien à régler ici : le proxy filtre les commandes d'un AGENT, et chaque
+# ouvrier démarre le sien ; le chef n'a pas d'agent, et sa suite sort sans filtre comme dans loop.sh.
+# Docker, lui, partage ports, noms et volumes entre les N+1 suites : seul le projet sait s'il les sépare.
+if [ "${DOCKER_MODE:-off}" != off ] && [ "${PARALLEL_ISOLATED:-0}" != 1 ]; then
+  die "DOCKER_MODE=$DOCKER_MODE needs a test suite that supports simultaneous runs (one per worker, plus the integration): derive its ports, container names and volumes from HARNESS_SLOT, then set PARALLEL_ISOLATED=1 in $H/project.sh — or run the campaign with loop.sh"
 fi
 # Chaque ouvrier la jouerait à SON COMPLETE, sur une campagne réduite à une tâche.
 [ -z "${ACCEPTANCE_CMD:-}" ] || die "ACCEPTANCE_CMD is not supported by parallel.sh: each worker would run it on its one-task campaign — unset it here, then run loop.sh once the parallel run is COMPLETE"
@@ -606,7 +614,9 @@ tests_allowance_for() { [ -n "$1" ] && printf '%s\n' "$TODO_DECL" | awk -v id="$
 
 # ── Un ouvrier part : worktree + branche + campagne réduite + loop.sh ───────
 launch_worker() {   # $1 = id, $2 = worktree, $3 = slug — lance loop.sh et enregistre
-  local slot; slot="$(slot_for "$1")"
+  local slot; engine_match "$1" "$2" || return 1
+  slot="$(slot_for "$1")"
+  trec_set "$1" launched_from "$(trec_get "$1" status)"   # interrupted (gardé) | preparing (neuf)
   trec_set "$1" slot "$slot"
   # `launching` AVANT le fork : un chef tué entre les deux ne doit pas faire
   # croire à la reprise que « rien n'a tourné » (revue croisée, tour 2).
@@ -616,12 +626,45 @@ launch_worker() {   # $1 = id, $2 = worktree, $3 = slug — lance loop.sh et enr
   # elle salirait l'arbre à chaque tour (piège documenté au banc).
   (
     # shellcheck disable=SC2086 # WORKER_CAPS : des paires clé=valeur sans espace
-    cd "$2" && env HARNESS_NO_ON_EXIT=1 HARNESS_SLOT="$slot" MAX_TURNS="$WORKER_MAX_TURNS" $WORKER_CAPS bash "./$H/loop.sh" \
+    cd "$2" && env HARNESS_NO_ON_EXIT=1 HARNESS_SLOT="$slot" HARNESS_PARENT_RIGHTS="$PARENT_RIGHTS" MAX_TURNS="$WORKER_MAX_TURNS" $WORKER_CAPS bash "./$H/loop.sh" \
       > "$PDIR/worker-$3.out" 2>&1
     printf '%s\n' "$?" > "$PDIR/worker-$3.rc"
   ) &
   trec_set "$1" pid "$!"
   trec_set "$1" status running
+}
+# L'ouvrier exécute le loop.sh de SON worktree. Un moteur d'avant ce contrôle (mis à jour pendant
+# l'arrêt) ignorerait HARNESS_PARENT_RIGHTS, et son silence passerait pour un accord.
+rights_code() { sed -n '/^agent_rights()/,/^)/p; /^rights_gate()/,/^}/p' "$1" 2>/dev/null | tr -d '\r'; }
+engine_match() {   # $1 = id, $2 = worktree — sinon 1, et le chantier s'arrête (FATAL_*)
+  local f paths="\"$H\""
+  [ "$(rights_code "$2/$H/loop.sh")" != "$(rights_code "$H/loop.sh")" ] || return 0
+  FATAL_TASK="$1"; FATAL_CODE=1
+  if [ "$(trec_get "$1" status)" = interrupted ]; then
+    # L'objectif gelé non plus : le sceau du worktree vaut pour la version qu'il a.
+    for f in $CAMPAIGN_FILES ${PROTECTED[@]+"${PROTECTED[@]}"}; do paths="$paths \":(exclude)$H/${f#"$H"/}\""; done
+    FATAL_REASON="[$1] not relaunched: the $H/loop.sh of its kept worktree is another version, which cannot confirm the rights given to the agent — bring the current engine there, campaign files excepted: git -C \"$2\" checkout \"$BRANCH0\" -- $paths && git -C \"$2\" commit -m \"$COMMIT_PREFIX: current engine\" -- $paths; then relaunch"
+  else
+    FATAL_REASON="[$1] not started: $H/loop.sh is missing or different in a new worktree — commit $H/ here, then relaunch"
+  fi
+  return 1
+}
+# Code 24 : l'ouvrier a comparé après SA lecture de project.sh, et rien n'a tourné. L'état
+# redevient celui d'avant le lancement ; un worktree neuf (preparing) sera refait sur le HEAD d'alors.
+rights_refused() {   # $1 = id
+  trec_set "$1" status "$(trec_get "$1" launched_from)"; trec_set "$1" pid ""
+  rm -f "$PDIR/worker-$(trec_get "$1" slug).rc"
+}
+rights_reason() {   # $1 = id, juste après rights_refused
+  local wt names; wt="$(trec_get "$1" wt)"
+  names="$(sed -n 's/^❌ agent rights differ from the coordinator: //p' "$PDIR/worker-$(trec_get "$1" slug).out" | tr -d '\r')"
+  if [ "$(trec_get "$1" status)" != interrupted ]; then
+    echo "[$1] not started: in a new worktree, $H/project.sh gives the agent other rights than here ($names) — it is not tracked by git, it reads a file that is not, it changed since this launch, or these settings depend on HARNESS_SLOT: write them in a committed $H/project.sh, the same for every slot, then relaunch"
+  elif ! git -C "$wt" diff --quiet "$BRANCH0" -- "$H/project.sh" 2>/dev/null; then
+    echo "[$1] not relaunched: the $H/project.sh of its kept worktree gives the agent other rights than the current one ($names) — apply the current file there: git -C \"$wt\" checkout \"$BRANCH0\" -- \"$H/project.sh\" && git -C \"$wt\" commit -m \"$COMMIT_PREFIX: current project.sh\" -- \"$H/project.sh\" — or put the previous values back here and commit; then relaunch"
+  else
+    echo "[$1] not relaunched: its kept worktree gives the agent other rights than here ($names), with the same $H/project.sh — they come from another file it reads, or from HARNESS_SLOT. Replace FILE with that file if it is tracked by git: git -C \"$wt\" checkout \"$BRANCH0\" -- FILE && git -C \"$wt\" commit -m \"$COMMIT_PREFIX: current settings\" -- FILE; otherwise write these settings in a committed $H/project.sh, the same for every slot; then relaunch"
+  fi
 }
 spawn_task() {   # $1 = id — chantier neuf, ou RELANCE d'un worktree interrompu
   local id="$1" slug wt br line replays note wl wlpid camp
@@ -651,7 +694,7 @@ spawn_task() {   # $1 = id — chantier neuf, ou RELANCE d'un worktree interromp
       done
       rm -rf "$wl"   # verrou orphelin (et son éventuel .lock/stop) : levé par le chef
     fi
-    launch_worker "$id" "$wt" "$slug"
+    launch_worker "$id" "$wt" "$slug" || return 1
     say "⇢ [$id] restarts in its existing worktree ($(basename "$wt"))"
     return 0
   fi
@@ -700,7 +743,7 @@ spawn_task() {   # $1 = id — chantier neuf, ou RELANCE d'un worktree interromp
       && git commit -q -m "$COMMIT_PREFIX: parallel task [$id] — campaign reduced to one task" >/dev/null 2>&1 ) \
     || die "cannot commit the reduced campaign of [$id] in $wt (hook?)" 1
 
-  launch_worker "$id" "$wt" "$slug"
+  launch_worker "$id" "$wt" "$slug" || return 1
   say "⇢ [$id] started: worktree $(basename "$wt"), branch $br, base $(git rev-parse --short HEAD)"
   return 0
 }
@@ -918,6 +961,8 @@ FATAL_TASK=""
 for p in "$PDIR"/tasks/*; do
   [ -f "$p" ] || continue
   id="$(basename "$p")"
+  # Un refus de droits jamais moissonné (chef arrêté, autre échec) : la cause a pu être levée depuis.
+  [ "$(cat "$PDIR/worker-$(trec_get "$id" slug).rc" 2>/dev/null)" != 24 ] || rights_refused "$id"
   st="$(trec_get "$id" status)"
   case "$st" in
     running|stopped|interrupted)
@@ -1038,7 +1083,7 @@ while :; do
   #    sous-tâche ajoutée non faite) passerait sinon chez le chef, qui
   #    effacerait la sous-tâche en restaurant son TODO (revue croisée, tour 2).
   for id in $(running_ids); do
-    stop_wanted && break
+    { stop_wanted || [ -n "$FATAL_TASK" ]; } && break
     pid="$(trec_get "$id" pid)"; slug="$(trec_get "$id" slug)"
     [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && continue
     rc="$(head -1 "$PDIR/worker-$slug.rc" 2>/dev/null | tr -d '\r\n ')"
@@ -1066,6 +1111,7 @@ while :; do
         say "↻ [$id]: worker stopped (130) — its worktree will be relaunched as is"
         trec_set "$id" status interrupted; trec_set "$id" pid "" ;;
       19) task_blocked "$id" ;;
+      24) rights_refused "$id"; FATAL_TASK="$id"; FATAL_CODE=1; FATAL_REASON="$(rights_reason "$id")" ;;
       17|18)
         # Marqueurs BLOQUANTS de loop.sh : un examen qui a touché Git, un arrêt
         # non confirmé. Des processus peuvent encore écrire LÀ-BAS : on ne
@@ -1081,7 +1127,7 @@ while :; do
     [ -n "$FATAL_TASK" ] && break
   done
   if [ -n "$FATAL_TASK" ]; then
-    say "✘ parallel run stopping on the permanent failure of [$FATAL_TASK] — the other workers finish their turn"
+    [ "${FATAL_CODE:-}" = 1 ] || say "✘ parallel run stopping on the permanent failure of [$FATAL_TASK] — the other workers finish their turn"
     for id in $(running_ids); do
       wt="$(trec_get "$id" wt)"; pid="$(trec_get "$id" pid)"
       [ -d "$wt/$H/.lock" ] && touch "$wt/$H/.lock/stop" 2>/dev/null
@@ -1093,6 +1139,7 @@ while :; do
     done
     [ "${FATAL_CODE:-}" = 22 ] && die "the reviewer is unavailable ([$FATAL_TASK] stopped on code 22) — fix it, then relaunch: the worktree resumes as is" 22
     [ "${FATAL_CODE:-}" = 19 ] && die "task $FATAL_TASK BLOCKED ($H/PROGRESS.md, section \"$BLOCKERS_SECTION\"): $BLOCKER → nothing of it was integrated (its code, if any: $PDIR/blocked-$FATAL_TASK.diff); resolve it, remove the entry, commit, then relaunch" 19
+    [ "${FATAL_CODE:-}" = 1 ] && die "$FATAL_REASON" 1
     die "task [$FATAL_TASK] failed after retries — see $PDIR/parallel.log" 20
   fi
 
@@ -1106,6 +1153,7 @@ while :; do
     case "$st" in preparing|launching|running|integrated|failed) continue ;; esac
     campaign_budget || { budget_hit=1; break; }
     spawn_task "$id" && dispatched=1
+    [ -z "$FATAL_TASK" ] || continue 2
   done
   stop_wanted && continue
 

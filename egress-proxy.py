@@ -12,7 +12,7 @@ garde-fou contre l'accident, qui laisse une trace. La vraie barrière est un
 pare-feu de sortie sur la VM (voir MANUAL.md).
 
 Usage : egress-proxy.py --port-file F --log F --watch DIR hôte [hôte …]
-Il s'arrête de lui-même quand DIR (le verrou de la boucle) disparaît.
+Il s'arrête de lui-même quand DIR (le verrou de la boucle) disparaît ou change de main.
 """
 import argparse
 import os
@@ -111,6 +111,14 @@ class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
 
 
+def lock_stamp(watch):
+    """La date de DIR/info, écrit une fois par session : elle dit QUI tient le verrou."""
+    try:
+        return os.stat(os.path.join(watch, "info")).st_mtime_ns
+    except OSError:
+        return None
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--port-file", required=True)
@@ -118,6 +126,7 @@ def main():
     p.add_argument("--watch", required=True)
     p.add_argument("hosts", nargs="+")
     a = p.parse_args()
+    born = lock_stamp(a.watch)
     server = Server(("127.0.0.1", 0), Handler)
     server.allowed = {h.lower().strip("[]").rstrip(".") for h in a.hosts}
     server.log_path = a.log
@@ -126,8 +135,9 @@ def main():
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(f"{server.server_address[1]}\n")
     os.replace(tmp, a.port_file)
-    # Orphelin d'une boucle tuée sans ménage : le verrou parti, on part aussi.
-    while os.path.isdir(a.watch):
+    # Orphelin d'une boucle tuée sans ménage : le verrou parti, on part aussi. Une relance
+    # peut le reprendre entre deux regards : le verrou d'une autre boucle n'est plus le nôtre.
+    while os.path.isdir(a.watch) and lock_stamp(a.watch) in (born, None):
         time.sleep(1)
     sys.exit(0)
 

@@ -113,7 +113,7 @@ By default the agent gets no network beyond what the denylist leaves it, no Dock
 
 **Enforced or only said.** The loop enforces the key withholding, the token cap, the blocker stop, the VM check, the per-task test commands and the three refused Docker commands. A key the agent prints is redacted from the harness logs before the turn's trace is shown; a key written to the repository stops the campaign before anything is committed on top (exit 21). The egress proxy is a guard rail, not a barrier: tools that honour `HTTPS_PROXY` (curl, pip, Python `requests`/`urllib`, most SDKs, and Node's built-in `fetch` on versions that read `NODE_USE_ENV_PROXY`, which the loop sets) go through it, but raw sockets, older Node versions, a browser launched by a test, the Docker daemon and containers do not, and the agent can unset it. The barrier is an egress firewall on the VM, set up by a human; [`MANUAL.md`](MANUAL.md) explains what it takes. The rest of the Docker rules (no `--privileged`, no mount outside the repository, no deleting other projects' containers) and "only these scripts bill, within the task's token budget" are instructions only.
 
-**Codex.** `TEST_CMD_FROM`, `BLOCKERS_SECTION`, the token cap, the VM check and the key withholding do not depend on the CLI. Network, agent-side Docker and paid calls are wired for Claude Code: Codex's `workspace-write` sandbox cuts the network of the agent's commands, the local proxy included, and its only switch (`-c sandbox_workspace_write.network_access=true`) opens every host at once; Docker under that sandbox is undocumented. The preflight says so. Codex as the reviewer is unaffected. `parallel.sh` refuses all of these settings except `BLOCKERS_SECTION`.
+**Codex.** `TEST_CMD_FROM`, `BLOCKERS_SECTION`, the token cap, the VM check and the key withholding do not depend on the CLI. Network, agent-side Docker and paid calls are wired for Claude Code: Codex's `workspace-write` sandbox cuts the network of the agent's commands, the local proxy included, and its only switch (`-c sandbox_workspace_write.network_access=true`) opens every host at once; Docker under that sandbox is undocumented. The preflight says so. Codex as the reviewer is unaffected. `parallel.sh` refuses `PAID_API_TASKS` and `TEST_CMD_FROM`, and accepts `DOCKER_MODE` only with `PARALLEL_ISOLATED=1`.
 
 ## Guarantees and exit codes
 
@@ -138,6 +138,7 @@ Exit codes are the API: a supervisor (cron, CI, another agent) knows exactly why
 | 21 | the API key was written into the repository (`PAID_API_TASKS`) |
 | 22 | reviews are missing: the reviewer failed `REVIEW_UNAVAILABLE_MAX` times in a row (an outage is retried first), or `COMPLETE` was reached with turns never reviewed, or whose review left fixes open (both listed in `logs/review-missing`), or a review still owed (a restart re-runs it); in parallel mode, also unstable tests left to fix by `loop.sh` |
 | 23 | `COMPLETE` verified, but the hidden acceptance suite (`ACCEPTANCE_CMD`) is red — work kept, a human decides |
+| 24 | a `parallel.sh` worker would give its agent other rights than the coordinator read — nothing ran; the coordinator exits 1 and says what to do |
 | 130 | stopped on request (`--stop`, `--stop-now`, Ctrl-C) |
 
 The full table, with codes 8, 15 and 16, is in [`MANUAL.md`](MANUAL.md).

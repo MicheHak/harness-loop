@@ -583,7 +583,8 @@ d'API écrite dans le dépôt (`PAID_API_TASKS`) · 22 examens manquants
 (`REVIEW_UNAVAILABLE_MAX` indisponibles d'affilée, ou COMPLETE avec un examen
 jamais fait ou laissé avec des retouches — `logs/review-missing` non vide — ou
 encore dû) · 23 COMPLETE vérifié mais suite d'acceptation
-cachée rouge (`ACCEPTANCE_CMD`) · 130 signal reçu. Les codes 2, 3 et 4 valent aussi au **démarrage**,
+cachée rouge (`ACCEPTANCE_CMD`) · 24 ouvrier de `parallel.sh` dont l'agent aurait
+d'autres droits que ceux lus par le chef · 130 signal reçu. Les codes 2, 3 et 4 valent aussi au **démarrage**,
 sur un chantier ouvert qui les concerne (le 2 aussi sur un objectif réécrit
 *entre* deux sessions). Un arrêt en code 7 ne tombe qu'**après** le sauvetage
 du tour : le travail d'un second tour coupé n'est plus laissé dans l'arbre.
@@ -892,7 +893,7 @@ Tout ce qui suit est mécanique, et éprouvé au banc (`selftest.sh capacites`) 
   et la consigne de chaque tour aussi.
 - **Le proxy de sortie** (`egress-proxy.py`, bibliothèque standard Python) :
   démarré une fois par session sur 127.0.0.1, arrêté avec la boucle — ou de
-  lui-même si le verrou disparaît. Il écrit `logs/egress.env` (`HTTPS_PROXY`,
+  lui-même si le verrou disparaît ou passe à une autre boucle. Il écrit `logs/egress.env` (`HTTPS_PROXY`,
   `HTTP_PROXY`, `NO_PROXY=localhost,127.0.0.1,::1`, `NODE_USE_ENV_PROXY=1`),
   que les commandes de l'agent chargent par `BASH_ENV` et `CLAUDE_ENV_FILE`. Le
   CLI lui-même n'est pas proxifié : son trafic vers son fournisseur ne passe pas
@@ -959,9 +960,71 @@ commandes n'ont **aucun** réseau, proxy local compris. Le seul interrupteur,
 ouvre tous les hôtes d'un coup, et que son shell honore alors le proxy dépend
 de l'environnement que Codex lui transmet (`shell_environment_policy`) — non
 vérifié. Docker sous ce bac à sable n'est pas documenté. Codex en **examinateur** n'est pas concerné : en lecture seule, il ne
-reçoit jamais la clé. `parallel.sh` refuse tous ces réglages sauf
-`BLOCKERS_SECTION` : la clé resterait dans l'environnement du coordinateur, la
-suite intégrée ignorerait `TEST_CMD_FROM`, et N piles Docker se disputeraient les mêmes ports.
+reçoit jamais la clé.
+
+### Avec le chantier parallèle
+
+`parallel.sh` refuse `PAID_API_TASKS` (la clé resterait dans l'environnement du
+coordinateur) et `TEST_CMD_FROM` (la suite intégrée l'ignorerait). Il accepte :
+
+- **`ALLOWED_HOSTS`.** Chaque ouvrier démarre son propre proxy, sur un port libre,
+  avec son journal, gardé dans `logs/parallel/logs/<tâche>-r<rejeu>/egress.log`. Le
+  chef n'en a pas : le proxy ne vise que les commandes d'un agent, et il n'en lance
+  aucun. La suite de tests n'est donc PAS filtrée, ni chez l'ouvrier, ni à
+  l'intégration — comme avec `loop.sh` seul : elle exécute pourtant du code écrit par
+  l'agent, et seul le pare-feu décrit plus haut la retient.
+- **`DOCKER_MODE`**, si `project.sh` pose **`PARALLEL_ISOLATED=1`** : le projet atteste
+  que sa suite supporte plusieurs exécutions simultanées (une par ouvrier, plus
+  l'intégration). Sans lui, refus. Le moteur ne vérifie pas l'attestation ; ports, noms
+  de conteneurs et volumes se tirent de `HARNESS_SLOT` (« Le poste », plus bas) :
+
+  ```bash
+  export COMPOSE_PROJECT_NAME="app-$HARNESS_SLOT"
+  export DB_PORT=$((5400 + HARNESS_SLOT))
+  PARALLEL_ISOLATED=1
+  ```
+
+  Le moteur n'arrête aucun conteneur : ce qu'une suite laisse tourner survit au
+  worktree de l'ouvrier. À elle de faire son ménage, ou à `project_preverify`, joué
+  avant chaque passage au poste de celui qui vérifie. L'exigence d'une VM est contrôlée
+  par chaque ouvrier, pas par `parallel.sh --check` : lancer d'abord `loop.sh --check`,
+  sinon le refus n'apparaît que dans `logs/parallel/worker-t1.out` (pour T1), et le chantier
+  s'arrête en code 20.
+
+Un ouvrier lit le `project.sh` de son worktree, pas celui du chef. Aucun agent ne part
+pourtant avec d'autres droits que ceux que le chef a lus au lancement : le chef transmet
+ses valeurs de `ALLOWED_HOSTS`, `DOCKER_MODE`, `DOCKER_IMAGES`, `DOCKER_ALLOW_NON_VM`,
+`DISALLOWED` et `DISALLOWED_PATTERNS`, et l'ouvrier les compare aux siennes juste après
+avoir lu son `project.sh`, avant tout proxy, toute suite et tout agent. Si elles
+diffèrent, il sort en code 24 et le chef s'arrête en code 1, en nommant la tâche et les
+réglages. La tâche garde son état et ses tentatives ; les autres ouvriers finissent leur
+tour. Les causes possibles :
+
+- **Worktree gardé** (après `--stop`, par exemple), dont le `project.sh` n'est plus celui
+  d'ici : le message donne la commande `git` qui y porte le fichier actuel. L'autre issue
+  est de remettre ici les valeurs d'avant. Le travail de l'ouvrier est gardé dans les deux cas.
+- **Worktree gardé, même `project.sh`** : le réglage vient d'un autre fichier, lu par
+  `project.sh`. Suivi par git, le message donne la commande, où mettre son nom à la place
+  de `FILE` ; sinon, écrire le réglage dans un `project.sh` commité.
+- **Worktree neuf** : `project.sh`, ou un fichier qu'il lit, n'est pas suivi par git, donc
+  absent du worktree : écrire ces réglages dans un `project.sh` commité. Ou il a changé
+  sur la branche depuis le lancement du chef : relancer suffit.
+- **Réglage tiré de `HARNESS_SLOT`** : le chef est au poste 0, l'ouvrier à un autre, leurs
+  valeurs diffèrent toujours. Ces six réglages doivent être les mêmes à tous les postes.
+
+La racine du dépôt peut figurer dans une valeur (`Read($PWD/secret)`) : chaque côté la
+remplace par un même repère avant de comparer. L'ordre des hôtes ou des outils compte.
+
+L'ouvrier exécute aussi le `loop.sh` de son worktree. Si le moteur a été mis à jour
+pendant l'arrêt et que ce `loop.sh` ne fait pas la même comparaison, le chef le voit avant
+de le lancer et s'arrête en code 1 ; le message donne la commande qui porte le moteur
+actuel dans le worktree, sauf `TODO.md`, `PROGRESS.md`, `status.txt`, `BUGS.md`,
+`DECISIONS.md` et les fichiers gelés (`PROTECTED_FILES`).
+
+Tout autre réglage changé pendant l'arrêt (`TEST_CMD`, `MODEL`…) ne bloque rien, mais un
+worktree gardé continue avec ce qu'écrit l'ancien fichier. C'est vrai aussi de
+`CODEX_EXTRA_ARGS`, qui peut ouvrir le réseau de Codex : après l'avoir changé, porter le
+fichier actuel dans chaque worktree gardé avec la même commande.
 
 ## Le chantier parallèle — plusieurs tâches de front (`parallel.sh`)
 
@@ -1079,7 +1142,8 @@ vérification d'intégration reste séquentielle (si la suite dure 10 minutes, l
 gain plafonne — Amdahl) ; et la suite du projet doit supporter N exécutions
 SIMULTANÉES (une par worktree) — un port fixe, une base partagée ou un
 `STOP_APP` qui tue au nom du processus l'interdisent : les tirer de
-`HARNESS_SLOT` (« Le poste », plus haut). Réglages :
+`HARNESS_SLOT` (« Le poste », plus haut). Avec `DOCKER_MODE`, le chef exige que le
+projet l'atteste par `PARALLEL_ISOLATED=1`. Autres réglages :
 `PARALLEL_MAX` (plafond machine), `WORKER_MAX_TURNS`, `PAR_REPLAY_MAX`,
 `PAR_POLL` — dans `project.sh` ou l'environnement.
 
