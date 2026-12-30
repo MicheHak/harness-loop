@@ -492,6 +492,13 @@ PowerShell.
   mesure n'est pas publiée arrête la session en le disant au lieu de compter
   silencieusement zéro. Sous un abonnement Codex, les dollars ne sont pas une
   mesure par tour : utiliser `MAX_TOKENS`, `MAX_WALL_MINUTES` et `MAX_TURNS`.
+  Un tour Claude coupé (`TURN_TIMEOUT`, CLI tué) meurt sans publier son coût :
+  il est **estimé**, aux jetons de son flux et au prix du jeton payé par les
+  appels finis du même modèle parmi les 20 derniers de `logs/`. L'estimation est
+  dite dans `loop.log`, marquée `cost_estimated=1` dans `turns.tsv`, et comptée
+  par `MAX_COST` ; sans cette base, l'appel reste « sans prix », comme sous Codex :
+  c'est le cas d'un ouvrier parallèle coupé à son premier tour, ses `logs/` sont
+  vides. Un tour interrompu par `--stop-now` ou Ctrl-C n'est pas compté.
   Les trois limites sont vérifiées après le sauvetage et la vérification du
   tour : aucune ne sacrifie le travail en cours.
 - **La facture est bornée** (`MAX_COST`), vérifiée en fin de tour sur un arbre
@@ -501,6 +508,15 @@ PowerShell.
   Le plafond se **modifie à chaud** : `echo 80 > harness/logs/MAX_COST` (idem
   `MAX_TURNS`) est lu en tête du tour suivant, appliqué, puis consommé — plus
   besoin d'arrêter et relancer à deux tâches de la fin.
+  `MAX_COST` compte **la session** : une relance repart de zéro. Pour borner
+  **toute la campagne**, relances comprises, poser `MAX_CAMPAIGN_COST` (0 = coupé,
+  par défaut) : le total est relu dans `logs/turns.tsv` depuis sa dernière ligne
+  `CAMPAIGN` (écrite quand le sceau change de campagne), examens compris, et
+  l'arrêt sort aussi en code 10. Sans fichier protégé en vigueur, ou sans « nom »
+  dans le titre de `TODO.md`, cette ligne n'est pas écrite : le total ne repart pas
+  de zéro d'une campagne à l'autre. Les deux plafonds
+  se cumulent, le premier atteint arrête. Il ne se modifie pas à chaud, et les
+  appels sans prix publié n'y comptent pas ; effacer `logs/turns.tsv` le remet à zéro.
 - **Une vérification rouge se rejoue une fois** (`VERIFY_RETRIES`, défaut 1,
   0 = coupé) : un flake d'environnement (worker zombie, verrou résiduel) ne
   survit pas à deux runs, une vraie régression échoue les deux. Le « rouge
@@ -1006,7 +1022,9 @@ ouvrier 2 : worktree ../projet-par-t4, branche par/t4, loop.sh NORMAL ─┤─�
   ouvrier une fois l'un d'eux atteint (codes 10, 13, 14, le travail intégré
   est gardé), et chaque nouvel ouvrier part avec ce qui reste. Limite : des
   ouvriers déjà en vol peuvent ensemble dépasser ce reste, d'au plus N−1 fois
-  lui. `MAX_TURNS` ne s'applique pas : chaque ouvrier a `WORKER_MAX_TURNS`.
+  lui. `MAX_COST` compte CE lancement ; `MAX_CAMPAIGN_COST` compte aussi les
+  précédents, et tout worktree gardé : lancer `--clean` avant une nouvelle campagne,
+  sinon elle paie aussi l'ancienne. `MAX_TURNS` ne s'applique pas : chaque ouvrier a `WORKER_MAX_TURNS`.
 - **Journaux** : ceux de chaque ouvrier sont gardés dans
   `logs/parallel/logs/<tâche>-r<rejeu>/` avant que son worktree disparaisse (ceux
   d'une campagne d'avant au même identifiant y prennent leur date en suffixe), et
@@ -1215,7 +1233,7 @@ portent pas s'affiche `n/a` (`null` en JSON), jamais `0` : une campagne ancienne
 | `tasks worked` · `reviewed` · `ticked` | tâches (`task=`) qui ont eu une tentative ; tâches qui ont reçu un verdict (`audit.tsv`) ; le tour `unstable-tests` de la boucle n'est pas une tâche, son coût reste compté ; cases cochées (`n/a` pour une campagne passée : `TODO.md` est celui de la campagne en cours ; `n/a` aussi quand son titre « … » n'est plus celui du sceau, la campagne suivante étant écrite mais pas lancée) |
 | `attempts`, `turns`, `… per task` | une ligne `essaiN` est une tentative ; un tour est un couple (session, `T<n>`) par tâche, car `turn` repart à zéro à chaque session. Les moyennes « par tâche » divisent le total de la campagne par `tasks worked` |
 | `cost` / `tokens`, `execution` / `review` | exécution : les lignes de tentative ; examen : les notes `REVIEW`, une par appel d'examinateur (deux en double examen). `(+N unpriced)` : des appels sans prix publié manquent au total, qui n'est qu'un minimum |
-| `unpriced calls` | appels dont `cost_usd` n'est pas un nombre : Codex, tour coupé, CLI mort sans ligne de bilan |
+| `unpriced calls` | appels dont `cost_usd` n'est pas un nombre : Codex, ou tour coupé sans base pour l'estimer. Un coût estimé (`cost_estimated=1` dans `turns.tsv`) entre dans les totaux |
 | `first-pass CLEAN rate` | parmi les premiers examens d'une tâche (`examen=1/…`), la part rendue `CLEAN` |
 | `review rounds per reviewed task` | examens rendus (`clean` ou `retouches`) par tâche examinée |
 | `fixes per reviewed task` | retouches demandées, toutes rondes cumulées, par tâche examinée |
@@ -1301,7 +1319,7 @@ publié).
 | `kind` | Quand | Champs |
 |---|---|---|
 | `session_start` | préflight passé | `engine`, `project`, `branch`, `provider`, `model`, `audit`, `collab_mode`, `reviewer`, `review_model`, `max_turns`, `max_cost`, `max_tokens`, `max_wall_minutes` |
-| `attempt` | chaque passage de l'agent | `model` (celui passé au CLI : tag `[model:…]` de la tâche, sinon `MODEL`, sinon `default`), `attempt`, `rc`, `duration_s`, et les paires de `HARNESS_RESULT` : `subtype`, `is_error`, `num_turns`, `duration_ms`, `cost_usd`, `cli_session` (la session du CLI), `provider`, `input_tokens`, `cached_tokens`, `output_tokens`, `total_tokens`, `ran_model` (le modèle qui a répondu ; absent avec Codex, qui ne le publie pas) |
+| `attempt` | chaque passage de l'agent | `model` (celui passé au CLI : tag `[model:…]` de la tâche, sinon `MODEL`, sinon `default`), `attempt`, `rc`, `duration_s`, et les paires de `HARNESS_RESULT` : `subtype`, `is_error`, `num_turns`, `duration_ms`, `cost_usd`, `cli_session` (la session du CLI), `provider`, `input_tokens`, `cached_tokens`, `output_tokens`, `total_tokens`, `cost_estimated` (`1` si `cost_usd` est une estimation), `ran_model` (le modèle qui a répondu ; absent avec Codex, qui ne le publie pas) |
 | `verify` | chaque vérification de la suite | `duration_s`, `verdict` (`green`, `red`, `flake`), `runs`, `context` |
 | `flake` | rouge puis vert au rejeu | `red_run`, `green_run`, `context` |
 | `review_call` | chaque appel d'un examinateur | `reviewer`, `model` (`default` = celui du CLI), `rc`, et les paires de `HARNESS_RESULT` comme `attempt` |
