@@ -5,14 +5,16 @@ Un processus lancé en arrière-plan survit à celui qui l'a lancé, et plus rie
 dit alors d'où il vient. `watch` photographie donc l'arbre PENDANT que la racine
 vit, puis arrête sur demande ce qu'il en reste. Il n'arrête QUE ce dont la
 descendance est prouvée : parent (ou chef de groupe) déjà reconnu comme étant de
-l'arbre, et heure de naissance qui écarte un PID redonné. Jamais un nom, une ligne
+l'arbre, et heure de naissance qui écarte un PID redonné. La racine aussi se prouve :
+fille d'OWNER, née entre le lancement et la photographie. Jamais un nom, une ligne
 de commande ni un dossier. Dans le doute il n'arrête pas : ce qu'un shell mort entre
 deux photographies a détaché, hors de tout groupe connu, lui échappe.
 
 Usage : process-tree.py watch BASE OWNER ROOT SHELL_ROOT TIMEOUT
-          écrit BASE.ready quand la racine est reconnue ; à l'apparition de
-          BASE.stop, arrête ce qui reste et écrit BASE.left (« état<TAB>PID<TAB>nom »,
-          état stopped ou alive). OWNER mort, il part sans rien arrêter.
+          BASE.launch, créé juste avant ROOT, date le lancement. Écrit BASE.ready quand
+          la racine est reconnue ; à l'apparition de BASE.stop, arrête ce qui reste et
+          écrit BASE.left (« état<TAB>PID<TAB>nom », état stopped, alive, ou unproven :
+          vu, pas arrêté). OWNER mort ou BASE.launch retiré, il part sans rien arrêter.
         process-tree.py inside DIR
           « PID nom » de chaque processus dont le dossier courant est dans DIR.
 Sous Windows, OWNER et ROOT sont des PID Windows, SHELL_ROOT le PID MSYS de ROOT.
@@ -87,6 +89,8 @@ if WINDOWS:
                 fields = fields[1:]   # une lettre d'état peut précéder le PID
             if len(fields) > 3 and all(f.isdigit() for f in fields[:4]):
                 shells[int(fields[3])] = tuple(int(f) for f in fields[:3])
+        if not shells:
+            return {}   # sans `ps`, ni groupe ni parent MSYS : photographie ratée
         return {pid: Row(parent, *shells.get(pid, (None, None, None)), birth=None, name=name)
                 for pid, (parent, name) in native_table().items()}
 
@@ -201,26 +205,36 @@ else:
 
 
 class Tree:
-    def __init__(self, root, shell_root):
+    def __init__(self, root, shell_root, owner, launched):
+        now = time.time()
         self.table = table = rows()
         # Ni soi-même ni un ancêtre (la boucle, son terminal), quoi que dise une photographie.
         self.spared, pid = {0, 1}, os.getpid()
         while pid in table and pid not in self.spared:
             self.spared.add(pid)
             pid = table[pid].parent
-        if root in self.spared or root not in table or table[root].shell != shell_root:
+        if root in self.spared or root not in table or table[root].shell != shell_root or table[root].parent != owner:
             raise ProcessLookupError(root)
-        self.known, self.groups, self.newborn = {root: Process(root, table[root])}, set(), False
+        process = Process(root, table[root])
+        # Hors de Windows, parent et PID viennent d'une même lecture, et la naissance n'est
+        # pas toujours une heure. Deux secondes : la précision d'un système de fichiers FAT.
+        if WINDOWS and not launched - 2 <= process.birth <= now:
+            process.close()
+            raise ProcessLookupError(root)
+        self.known, self.groups, self.lost = {root: process}, set(), set()
+        self.newborn = self.blind = False
+        self.unproven = []   # (pid, nom) : dans un groupe qui a été des nôtres, sans preuve
 
     def look(self):
         """Une photographie : rattache les nouveaux venus, rend les vivants, parents d'abord."""
         now = time.time()
-        if WINDOWS:   # mort AVANT la photographie : ses enfants y sont tous, on le lâchera après
-            ended = [p for p in self.known if not self.known[p].alive()]
-            table = rows()
-        else:
-            table = rows()
-            ended = []
+        # Mort AVANT la photographie : ses enfants y sont tous, on le lâchera après.
+        ended = [p for p in self.known if WINDOWS and not self.known[p].alive()]
+        table = rows()
+        self.blind = os.getpid() not in table
+        if self.blind:   # photographie ratée : elle ne prouve ni une fin, ni une descendance
+            return sorted((k for k in self.known.values() if k.alive(self.table)), key=lambda k: k.birth)
+        if not WINDOWS:
             self.known = {p: k for p, k in self.known.items() if k.alive(table)}
         self.newborn, foreign = False, set(self.spared)
 
@@ -253,10 +267,15 @@ class Tree:
                 self.groups |= {row.group for p, row in table.items() if p in self.known and row.group == row.shell} - {None}
 
         spread(False)
-        # Un chef de groupe vivant qui n'est pas de l'arbre : le numéro a été redonné.
-        self.groups -= {row.shell for p, row in table.items() if p not in self.known}
+        # Un numéro de groupe reste le nôtre tant qu'un membre connu y vit : après, il a pu être
+        # redonné. Avec un chef vivant hors de l'arbre, c'est même certain.
+        given = {row.shell for p, row in table.items() if p not in self.known}
+        held = {table[p].group for p in self.known if p in table and p not in ended}
+        self.lost = (self.lost | self.groups) - held - given
+        self.groups = (self.groups & held) - given
         spread(True)
-        self.groups &= {table[p].group for p in self.known if p in table}
+        self.unproven = [(p, row.name) for p, row in table.items()
+                         if row.group in self.lost and p not in self.known and p not in foreign]
         for pid in ended:
             self.known.pop(pid).close()
         self.table = table
@@ -264,7 +283,8 @@ class Tree:
 
 
 def sweep(tree, timeout):
-    """Arrête ce qui reste ; rend {pid: nom} arrêtés et la liste de ce qui vit encore."""
+    """Arrête ce qui reste ; rend {pid: nom} arrêtés et la liste de ce qui vit encore.
+    Lève RuntimeError si la fin ne peut pas être constatée."""
     stopped = {}
     # Une seconde pour finir seul : un CLI qui sort ferme ses serveurs juste après lui.
     polite = time.monotonic() + 1
@@ -272,9 +292,14 @@ def sweep(tree, timeout):
     while True:
         left = tree.look()
         now = time.monotonic()
-        if not left and not tree.newborn or now >= hard + timeout:
+        unsure = tree.newborn or tree.blind
+        if not left and not unsure and (now >= polite or not tree.unproven):
             return stopped, left
-        if now >= polite:
+        if now >= hard + timeout:
+            if not left:
+                raise RuntimeError("the process table cannot be read")
+            return stopped, left
+        if now >= polite and not tree.blind:
             for process in left:
                 stopped[process.pid] = process.name
                 process.stop(now >= hard)
@@ -284,12 +309,14 @@ def sweep(tree, timeout):
 def watch(base, owner, root, shell_root, timeout):
     base = os.path.abspath(base)
     os.chdir(os.path.abspath(os.sep))   # sans quoi il occuperait lui-même le worktree à supprimer
-    tree = Tree(root, shell_root)
+    tree = Tree(root, shell_root, owner, os.path.getmtime(base + ".launch"))
     leader = Process(owner, tree.table[owner])
     tree.look()
     open(base + ".ready", "w", encoding="utf-8").close()
     due = time.monotonic() + INTERVAL
     while not os.path.exists(base + ".stop"):
+        if not os.path.exists(base + ".launch"):
+            return
         if time.monotonic() >= due:
             tree.look()
             if not leader.alive(tree.table):
@@ -304,16 +331,22 @@ def watch(base, owner, root, shell_root, timeout):
         for pid, name in stopped.items():
             if pid not in alive:
                 f.write(f"stopped\t{pid}\t{name}\n")
+        for pid, name in tree.unproven:
+            f.write(f"unproven\t{pid}\t{name}\n")
     os.replace(base + ".part", base + ".left")
 
 
 def inside(directory):
     def key(path):
         return os.path.normcase(os.path.realpath(path)).rstrip(os.sep) + os.sep
-    top = key(directory)
+    top, seen = key(directory), False
     for pid, name, path in directories():
-        if path and pid != os.getpid() and key(path).startswith(top):
+        if pid == os.getpid():
+            seen = True
+        elif path and key(path).startswith(top):
             print(pid, name)
+    if not seen:
+        sys.exit("the process table cannot be read")
 
 
 if __name__ == "__main__":

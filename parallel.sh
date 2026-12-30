@@ -191,7 +191,12 @@ remove_worktree() {   # $1 = worktree ; 1 s'il est encore là
   [ -d "$1" ] || return 0
   pid="$(sed -n 's/^pid=//p' "$1/$H/.lock/info" 2>/dev/null | head -1 | tr -d '\r')"
   [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || rm -rf "$1/$H/.lock"
-  while users="$("$PYTHON" "$H/process-tree.py" inside "$1" 2>/dev/null | tr -d '\r')"; [ -n "$users" ]; do
+  while :; do
+    # Contrôle impossible (ni python, ni lsof…) : on supprime, comme avant ce contrôle, en le disant.
+    users="$("$PYTHON" "$H/process-tree.py" inside "$1" 2>/dev/null | tr -d '\r')" || {
+      say "⚠ cannot tell whether a process still works in $1 (process-tree.py failed: python, or lsof on macOS, missing?) — removing it unchecked"
+      break; }
+    [ -n "$users" ] || break
     if [ "$i" -ge "$STOP_TIMEOUT" ]; then
       say "⚠ worktree $1 NOT removed: process(es) still working in it, not proven to be ours, so not stopped: $(printf '%s' "$users" | tr '\n' ',' | sed 's/,/, /g') — stop them, then \"./$H/parallel.sh --clean\""
       return 1
@@ -1126,6 +1131,8 @@ while :; do
     rc="$(head -1 "$PDIR/worker-$slug.rc" 2>/dev/null | tr -d '\r\n ')"
     wt="$(trec_get "$id" wt)"
     worker_sweep "$id" || rc=18
+    # Le marqueur, pas le code du ménage : il a pu être posé pendant un --stop, chef d'avant.
+    [ ! -f "$wt/$H/logs/stop-unconfirmed" ] || rc=18
     case "$rc" in
       0|22)
         # 22 sur un COMPLETE entier : travail vérifié mais pas tout examiné — il

@@ -972,18 +972,20 @@ stop_unconfirmed_mark() {   # $1 = PID, $2 = contexte
 # fini, plus rien ne rattache à lui ce qu'il a laissé en arrière-plan, et stop_agent_tree
 # n'a plus de racine. Sans python, rien n'est suivi ni arrêté : dit une fois.
 native_pid() { cat "/proc/$1/winpid" 2>/dev/null || printf '%s\n' "$1"; }
-tree_ready() {   # $1 = base ; l'appel attend d'être suivi, 10 s au plus
+tree_ready() {   # $1 = base ; l'appel attend d'être suivi, 10 s au plus ; 1 = ne plus partir
   local i=0
   until [ -e "$1.ready" ] || [ "$i" -ge 100 ]; do
-    [ -s "$1.pid" ] && ! kill -0 "$(cat "$1.pid")" 2>/dev/null && return 0
+    [ -s "$1.pid" ] && ! kill -0 "$(cat "$1.pid")" 2>/dev/null && break
     sleep 0.1; i=$((i + 1))
   done
+  [ -e "$1.launch" ]   # retiré : la boucle s'est arrêtée entre-temps, personne n'attend cet appel
 }
 tree_start() {   # $1 = base des fichiers d'échange, puis la commande ; son PID dans TREE_ROOT
   local base="$1"; shift
   rm -f "$base.ready" "$base.stop" "$base.left" "$base.pid"
-  ( tree_ready "$base"; "$@" ) &
-  TREE_ROOT=$!
+  : > "$base.launch"
+  ( tree_ready "$base" || exit 130; "$@" ) &
+  TREE_ROOT=$! ACTIVE_AGENT_PID=$!   # une seule commande : un signal ne passe pas entre les deux
   "$PYTHON" "$H/process-tree.py" watch "$base" "$(native_pid "$$")" "$(native_pid "$TREE_ROOT")" "$TREE_ROOT" "$STOP_TIMEOUT" \
     </dev/null >/dev/null 2>"$base.err" &
   printf '%s\n' "$!" > "$base.pid"
@@ -991,29 +993,41 @@ tree_start() {   # $1 = base des fichiers d'échange, puis la commande ; son PID
 }
 # Arrête ce qui reste de l'arbre, et le dit. 1 si l'arrêt n'est pas confirmé : le
 # marqueur est alors écrit (cf. stop_unconfirmed_mark), et l'appelant s'arrête en 18.
-# Un suiveur qui ne répond pas n'est pas tué : son PID, lu dans un fichier, a pu changer de main.
+# Un suiveur qui ne répond pas n'est pas tué (son PID, lu dans un fichier, a pu changer de
+# main) : l'arrêt n'est pas confirmé, et il part de lui-même.
 tree_sweep() {   # $1 = base, $2 = ce qui vient de finir, $3 = dossier logs du marqueur
-  local base="$1" watcher i=0 state pid name stopped="" alive="" key=pid
-  [ -n "$base" ] && [ -s "$base.pid" ] || return 0
+  local base="$1" watcher i=0 state pid name stopped="" alive="" unproven="" why key=pid
+  [ -n "$base" ] || return 0
+  [ -s "$base.pid" ] || { rm -f "$base.launch"; return 0; }
   watcher="$(cat "$base.pid")"
   : > "$base.stop"
   while kill -0 "$watcher" 2>/dev/null && [ "$i" -lt $(( (STOP_TIMEOUT + 10) * 10 )) ]; do
     sleep 0.1; i=$((i + 1))
   done
   if [ ! -f "$base.left" ]; then
-    [ -n "${TREE_SILENT:-}" ] || say "⚠ processes left behind are NOT looked for ($2): process-tree.py failed — $(tail -1 "$base.err" 2>/dev/null)"
-    TREE_SILENT=1
-    rm -f "$base.pid"
+    why="$(tail -1 "$base.err" 2>/dev/null)"
+    # Un suiveur qui tenait l'arbre, ou qui cherche encore : rien ne dit que tout est arrêté.
+    if [ -e "$base.ready" ] || kill -0 "$watcher" 2>/dev/null; then
+      [ ! -d "$3" ] || printf 'at=%s\ncontext=left by %s: process-tree.py gave no answer\npid=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$2" "$watcher" >> "$3/stop-unconfirmed"
+      say "⚠ stop NOT CONFIRMED, left running by $2: process-tree.py gave no answer${why:+ — $why}"
+      rm -f "$base.launch" "$base.ready" "$base.stop" "$base.pid"   # sans .launch, il s'en va
+      return 1
+    fi
+    [ "$why" = "${TREE_SILENT-none}" ] || say "⚠ processes left behind are NOT looked for ($2): process-tree.py failed — $why"
+    TREE_SILENT="$why"
+    rm -f "$base.launch" "$base.stop" "$base.pid"
     return 0
   fi
   [ -r "/proc/$$/winpid" ] && key=winpid
   while IFS=$'\t' read -r state pid name; do
     if [ "$state" = alive ]; then alive="$alive, $name ($pid)"
       [ ! -d "$3" ] || printf 'at=%s\ncontext=left by %s: %s\n%s=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$2" "$name" "$key" "$pid" >> "$3/stop-unconfirmed"
+    elif [ "$state" = unproven ]; then unproven="$unproven, $name ($pid)"
     else stopped="$stopped, $name ($pid)"; fi
   done < "$base.left"
-  rm -f "$base.ready" "$base.stop" "$base.left" "$base.pid" "$base.err"
+  rm -f "$base.launch" "$base.ready" "$base.stop" "$base.left" "$base.pid" "$base.err"
   [ -z "$stopped" ] || say "ℹ stopped, left running by $2: ${stopped#, }"
+  [ -z "$unproven" ] || say "⚠ NOT stopped, not proven to be left by $2 (its process group may have been reused): ${unproven#, }"
   [ -z "$alive" ] || { say "⚠ stop NOT CONFIRMED, left running by $2: ${alive#, }"; return 1; }
 }
 
@@ -1023,7 +1037,7 @@ agent_run() {
   # Hors de logs/, que l'appel peut effacer.
   TREE_DIR="$(mktemp -d)" || { say "❌ mktemp failed: no room for temporary files?" >&2; return 1; }
   tree_start "$TREE_DIR/tree" agent_run_raw "$@"
-  child="$TREE_ROOT"; ACTIVE_AGENT_PID="$child"
+  child="$TREE_ROOT"
   if [ -d "$H/.lock" ]; then
     printf 'pid=%s\nowner=%s\n' "$child" "$$" > "$H/.lock/agent.part"
     mv "$H/.lock/agent.part" "$H/.lock/agent"

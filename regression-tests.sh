@@ -1934,7 +1934,7 @@ if [ "$FILTER" = "" ] || case "process-tree" in *"$FILTER"*) true ;; *) false ;;
   # La règle de preuve, sur des tables de processus écrites à la main : rien n'est lancé ni arrêté.
   for py in python3 python; do "$py" -c 'import json' >/dev/null 2>&1 && break; done
   if "$py" - "$HERE/process-tree.py" > "$ROOT/tree-proof" 2>&1 <<'PY'
-import os, sys, types
+import os, sys, time, types
 m = types.ModuleType("tree"); exec(open(sys.argv[1], encoding="utf-8").read(), m.__dict__)
 class Process:
     def __init__(self, pid, row): self.pid, self.name, self.birth = pid, row.name, row.birth
@@ -1942,13 +1942,18 @@ class Process:
         table = table or m.rows()
         return self.pid in table and table[self.pid].birth == self.birth
     def close(self): pass
-m.Process = Process
+    def stop(self, force): stopped.append(self.pid)
+m.Process, stopped = Process, []
+def refused(why, root=100, launched=0):
+    try: m.Tree(root, root, 50, launched)
+    except ProcessLookupError: return
+    raise AssertionError(why)
 def look(*processes):   # (pid, parent, groupe, naissance)
     m.rows = lambda: {p: m.Row(parent, p, parent, group, birth, "p%d" % p) for p, parent, group, birth in processes}
 me, loop = (os.getpid(), 50, 50, 1), (50, 1, 50, 1)
 root, other = (100, 50, 50, 10), (60, 50, 50, 5)
 look(me, loop, root, other)
-tree = m.Tree(100, 100)
+tree = m.Tree(100, 100, 50, 0)
 pids = lambda: [p.pid for p in tree.look()]
 assert pids() == [100], "un voisin du même groupe que la boucle"
 look(me, loop, root, other, (200, 100, 200, 11), (201, 200, 200, 12), (300, 60, 60, 12))
@@ -1960,12 +1965,36 @@ assert pids() == [201], "le chef 200 est un autre processus : son groupe ne prou
 m.WINDOWS = False   # là-bas, la poignée ouverte interdit de redonner le PID
 look(me, loop, other, (201, 60, 201, 30), (205, 201, 201, 31))
 assert pids() == [], "201 redonné : ni lui ni son enfant"
-for bad in (os.getpid(), 50, 999):
-    try: m.Tree(bad, bad)
-    except ProcessLookupError: continue
-    raise AssertionError("racine %d acceptée" % bad)
+look(me, loop, root, other)
+for bad in (os.getpid(), 50, 999): refused("racine %d acceptée" % bad, bad)
+# La racine se prouve comme le reste : son PID a pu changer de main avant la première photographie.
+look(me, loop, (100, 60, 60, 99))
+refused("racine dont le parent n'est pas la boucle")
+m.WINDOWS = True
+look(me, loop, (100, 50, 50, time.time() + 3600))
+refused("racine née après la photographie")
+look(me, loop, root)
+refused("racine née avant le lancement", launched=1000)
+m.WINDOWS = False
+# Un groupe dont tous les membres connus sont morts : son numéro a pu être redonné.
+look(me, loop, root, (200, 100, 200, 11))
+tree = m.Tree(100, 100, 50, 0); tree.look()
+look(me, loop, root, other, (900, 60, 200, 40))
+assert pids() == [100], "étranger dans un groupe redonné"
+assert [p for p, _ in tree.unproven] == [900], "l'inconnu du groupe n'est pas nommé"
+# Une photographie ratée ne prouve la fin de rien, et ne fait rien arrêter.
+look(me, loop, root, (200, 100, 200, 11))
+tree = m.Tree(100, 100, 50, 0); tree.look()
+look()
+assert [p.pid for p in m.sweep(tree, 0)[1]] == [100, 200] and not stopped, "photographie vide"
+look(me, loop, root, (200, 100, 200, 11))
+assert pids() == [100, 200], "arbre perdu après une photographie ratée"
+look(me, loop); tree.look(); look()
+try: m.sweep(tree, 0)
+except RuntimeError: pass
+else: raise AssertionError("fin confirmée sans table")
 PY
-  then ok "arbre-preuve (parent, groupe, PID redonné, voisin de groupe, racine refusée)"
+  then ok "arbre-preuve (parent, groupe, PID redonné, voisin de groupe, racine et groupe non prouvés, photographie ratée)"
   else ko "arbre-preuve : $(tail -1 "$ROOT/tree-proof")"; fi
 
   d="$(setup arbre-tour-et-examen)"; x=""; tree_witness "$d"
@@ -2000,6 +2029,61 @@ PY
   [ -z "$x" ] && ok "arbre-non-confirme (arrêt non confirmé : marqueur, code 18, levé par --confirm-stopped)" \
               || { ko "arbre-non-confirme :$x"; tail -8 "$d.out"; }
 
+  # Un suiveur qui ne rend rien : l'arrêt n'est pas confirmé non plus.
+  d="$(setup arbre-suiveur-muet)"; x=""
+  printf '#!/usr/bin/env bash\ncase "${1:-}" in *process-tree.py) ;; *) exec %s "$@" ;; esac\n: > "$3.ready"; while [ -d "${3%%/*}" ]; do sleep 0.5; done\n: > "%s.gone"\n' "$py" "$d" > "$d.python"
+  chmod +x "$d.python"
+  ENV="STOP_TIMEOUT=1 PYTHON=$d.python" MT=2 run_loop "$d" "commit-test commit-test"; got=$?
+  [ "$got" -eq 18 ] || x="$x code=$got"
+  grep -q 'NOT CONFIRMED, left running by turn 1: process-tree.py gave no answer' "$d.out" || x="$x muet"
+  grep -qE '^pid=[0-9]+$' "$d/harness/logs/stop-unconfirmed" 2>/dev/null || x="$x marqueur"
+  [ -z "$x" ] && ok "arbre-suiveur-muet (sans réponse : marqueur, code 18)" \
+              || { ko "arbre-suiveur-muet :$x"; tail -8 "$d.out"; }
+
+  # Les fonctions de loop.sh, seules, avec un faux agent qui ne fait que se signaler.
+  d="$(setup arbre-lancement-coupe)"; x=""
+  cat > "$d.sh" <<'SH'
+cd "$1" || exit 1
+H=harness; STOP_TIMEOUT=2; TIMEOUT_CMD=(); turn=1; PROVIDER=claude
+eval "$(sed -n '/^stop_bounded()/,/^pause_requested()/p; /^on_signal()/,/^}/p' "$H/loop.sh")"
+say() { printf '%s\n' "$*"; }
+control_arm() { :; }; runtime_write() { :; }
+agent_run_raw() { : > "$OUT.started"; }
+SH
+  cp "$d.sh" "$d.watch.sh"
+  # Le TERM tombe juste après le `&` de la racine, avant que son PID soit noté.
+  cat >> "$d.sh" <<'SH'
+trap on_signal TERM
+set -T
+trap 'case "$BASH_COMMAND" in TREE_ROOT=*) trap - DEBUG; echo "$!" > "$OUT.root"; kill -TERM $$ ;; esac' DEBUG
+agent_run execution prompt "$OUT.jsonl" err
+SH
+  OUT="$d" PYTHON="$py" bash "$d.sh" "$d" > "$d.out" 2>&1; got=$?
+  [ "$got" -eq 130 ] || x="$x code=$got"
+  i=0; while kill -0 "$(cat "$d.root" 2>/dev/null)" 2>/dev/null && [ "$i" -lt 60 ]; do sleep 1; i=$((i + 1)); done
+  [ -s "$d.root" ] || x="$x preparation"
+  [ ! -e "$d.started" ] || x="$x agent-lance-sans-boucle"
+  [ -z "$x" ] && ok "arbre-lancement-coupe (signal avant que le PID soit noté : l'agent ne part pas)" \
+              || { ko "arbre-lancement-coupe :$x"; tail -8 "$d.out"; }
+
+  # Un suiveur abandonné (la boucle a cessé d'attendre) s'en va, sans rien arrêter.
+  d="$(setup arbre-suiveur-abandonne)"; x=""; mkdir "$d.tree"
+  cp "$ROOT/arbre-lancement-coupe.watch.sh" "$d.sh"
+  cat >> "$d.sh" <<'SH'
+hold() { sleep 40; : ; }
+tree_start "$OUT.tree/tree" hold
+until [ -e "$OUT.tree/tree.ready" ] || [ "$((i += 1))" -gt 200 ]; do sleep 0.1; done
+[ -e "$OUT.tree/tree.ready" ] && echo ready
+watcher="$(cat "$OUT.tree/tree.pid")"; rm -rf "$OUT.tree"
+i=0; while kill -0 "$watcher" 2>/dev/null && [ "$i" -lt 15 ]; do sleep 1; i=$((i + 1)); done
+kill -0 "$watcher" 2>/dev/null && echo watcher-alive
+kill -0 "$TREE_ROOT" 2>/dev/null || echo root-stopped
+stop_agent_tree "$TREE_ROOT" KILL
+SH
+  OUT="$d" PYTHON="$py" bash "$d.sh" "$d" > "$d.out" 2>"$d.err"   # bash y annonce la racine tuée
+  [ "$(cat "$d.out")" = ready ] || x="$x $(tr '\n' ' ' < "$d.out")"
+  [ -z "$x" ] && ok "arbre-suiveur-abandonne (il s'en va, sans rien arrêter)" || ko "arbre-suiveur-abandonne :$x"
+
   d="$(setup par-arbre)"; x=""; tree_todo "$d"; tree_witness "$d"
   ENV="AUDIT=1 FAKE_LEAVE=$d.left" tree_par "$d" 'commit-task complete'; got=$?
   [ "$got" -eq 0 ] || x="$x code=$got"
@@ -2022,6 +2106,35 @@ PY
   [ ! -e "$d-par-t1" ] || x="$x worktree-restant"
   [ -z "$x" ] && ok "par-arbre-inconnu (nommé, pas tué ; worktree gardé, puis nettoyé une fois libre)" \
               || { ko "par-arbre-inconnu :$x"; tail -8 "$d.par.out"; cat "$d.clean"; }
+
+  # Contrôle impossible : le worktree part comme avant, mais ce n'est plus passé sous silence.
+  d="$(setup par-arbre-sans-controle)"; x=""; tree_todo "$d"
+  printf '#!/usr/bin/env bash\n[ "${2:-}" = inside ] && exit 1\nexec %s "$@"\n' "$py" > "$d.python"; chmod +x "$d.python"
+  ENV="PYTHON=$d.python" tree_par "$d" 'commit-task complete'; got=$?
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  grep -q 'cannot tell whether a process still works in .*par-t1' "$d.par.out" || x="$x muet"
+  [ ! -e "$d-par-t1" ] || x="$x worktree-restant"
+  [ -z "$x" ] && ok "par-arbre-sans-controle (annoncé, worktree supprimé)" \
+              || { ko "par-arbre-sans-controle :$x"; tail -8 "$d.par.out"; }
+
+  # Ouvrier fini en 0 pendant un --stop, ménage non confirmé : la reprise lit son marqueur.
+  d="$(setup par-reprise-non-confirmee)"; x=""; tree_todo "$d"
+  base="$(git -C "$d" rev-parse HEAD)"
+  git -C "$d" worktree add -q -b par/t1 "$d-par-t1" HEAD >/dev/null 2>&1
+  ( cd "$d-par-t1" && echo done > src/done.txt && echo COMPLETE > harness/status.txt \
+      && sed 's/\[ \]/[x]/' harness/TODO.md > "$d.todo" && cp "$d.todo" harness/TODO.md \
+      && git add src harness/status.txt harness/TODO.md && git commit -qm 'T1: done' ) >/dev/null 2>&1
+  mkdir -p "$d-par-t1/harness/logs" "$d/harness/logs/parallel/tasks"
+  printf '*\n' | tee "$d/harness/logs/.gitignore" > "$d-par-t1/harness/logs/.gitignore"
+  printf 'context=left by the worker of [T1]\npid=999999\n' > "$d-par-t1/harness/logs/stop-unconfirmed"
+  printf 'status=stopped\nwt=%s\nbranch=par/t1\nslug=t1\nreplays=0\nbase=%s\nslot=1\n' "$d-par-t1" "$base" > "$d/harness/logs/parallel/tasks/T1"
+  echo 0 > "$d/harness/logs/parallel/worker-t1.rc"
+  tree_par "$d" 'commit-task complete'; got=$?
+  [ "$got" -eq 20 ] || x="$x code=$got"
+  [ ! -e "$d/src/done.txt" ] || x="$x integre"
+  [ -f "$d-par-t1/harness/logs/stop-unconfirmed" ] || x="$x worktree-supprime"
+  [ -z "$x" ] && ok "par-reprise-non-confirmee (marqueur lu à la reprise : rien n'est intégré)" \
+              || { ko "par-reprise-non-confirmee :$x"; tail -8 "$d.par.out"; }
 
   # Le loop.sh d'un ouvrier tué net : son proxy tenait le worktree, et le rejeu mourait dessus.
   d="$(setup par-ouvrier-tue)"; x=""; tree_todo "$d"

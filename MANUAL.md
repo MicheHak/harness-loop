@@ -452,7 +452,9 @@ PowerShell.
   - **Arrêté** : ce que l'appel a lancé, détaché compris. Donc aussi un serveur de
     dev, une base ou un démon de build (Gradle, watchman) que l'AGENT a démarré, même si
     la suite comptait dessus. Ce dont la suite a besoin se lance dans `project_preverify`,
-    dans `TEST_CMD`, ou à la main avant la boucle.
+    dans `TEST_CMD`, ou à la main avant la boucle. Un démon PARTAGÉ (Gradle, adb,
+    watchman) démarré par l'ouvrier A est arrêté à la fin de A, même si B s'en sert :
+    le démarrer avant la campagne, il n'est alors à personne et reste en place.
   - **Pas arrêté** : ce qui tournait avant l'appel, même s'il s'en sert ; les conteneurs
     Docker (ils descendent du démon, pas de l'agent) ; ce que lancent la suite de tests et
     les crochets du projet dans la boucle seule ; et, si la boucle est tuée net, l'agent
@@ -462,6 +464,10 @@ PowerShell.
     ligne de commande ou un dossier. Limite : ce qu'un shell qui a vécu moins de 2 s a
     détaché dans une session à part peut ne pas être prouvé ; il n'est alors ni arrêté ni
     signalé, sauf s'il travaille dans un worktree à supprimer (voir `parallel.sh`).
+    Un groupe dont tous les membres connus sont morts ne prouve plus rien, son numéro a
+    pu être redonné : ce qui y vit est nommé, pas arrêté (`⚠ NOT stopped, not proven…`).
+    Un suivi qui ne répond pas, ou qui ne peut plus lire la table des processus, vaut un
+    arrêt non confirmé.
 - **Un `--stop` qui laisse une case cochée le CONSIGNE.** `--stop` sort sans
   vérifier le tour : c'est documenté et voulu. Le piège est ailleurs — si
   l'agent a commité ET coché sa case dans les secondes qui précèdent, l'état
@@ -1109,6 +1115,8 @@ ouvrier 2 : worktree ../projet-par-t4, branche par/t4, loop.sh NORMAL ─┤─�
   gardé et le message donne PID et nom : ce processus n'est pas prouvé nôtre (un terminal
   ouvert là, un éditeur, un reste d'un chef mort), donc jamais tué. L'arrêter, puis
   `--clean`. Une tâche à rejouer s'arrête alors en échec (code 20) : sa place est prise.
+  Si ce contrôle ne peut pas tourner (python absent, `lsof` absent sur macOS), le
+  worktree est supprimé sans lui, et le journal le dit (`⚠ cannot tell whether…`).
 - **Le poste** (`HARNESS_SLOT`) : un worktree isole le code, pas les ports, les
   bases, les conteneurs ni les caches. Chaque ouvrier reçoit donc le plus petit
   numéro libre, de 1 à N ; la boucle seule et la suite de fusion du chef sont au
