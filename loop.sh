@@ -3853,9 +3853,10 @@ if blocker="$(blocker_entry "$next_id")"; then
   die "$next_id is still BLOCKED ($H/PROGRESS.md, section \"$BLOCKERS_SECTION\"): $blocker → resolve it, remove the entry, then restart" 19
 fi
 
-while [ "$turn" -lt "$MAX_TURNS" ]; do
+# Les consignes à chaud AVANT la limite : un MAX_TURNS abaissé laissait partir un tour de
+# trop, et relevé pendant le dernier tour il n'était jamais lu.
+while hot_settings; [ "$turn" -lt "$MAX_TURNS" ]; do
   turn=$((turn + 1)); before="$(head_sha)"; attempt=0; turn_done_before="$(todo_done)"
-  hot_settings
   branch_guard "at the start of turn $turn"
   stop_checkpoint
   pause_checkpoint

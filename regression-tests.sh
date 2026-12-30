@@ -1899,3 +1899,20 @@ if [ "$FILTER" = "" ] || case "resume-fixes" in *"$FILTER"*) true ;; *) false ;;
   grep -q 'FIX turn' "$d.out" && x="$x correction-refaite"
   verdict "resume-fixes-by-hand (corrigé entre deux sessions : examiné avant le premier tour)" "$x" "$d"
 fi
+
+# MAX_TURNS à chaud : abaissé pendant un tour, un tour de trop partait ; relevé pendant le
+# dernier, il n'était jamais lu, et la relance suivante l'avalait.
+if [ "$FILTER" = "" ] || case "hot-max-turns" in *"$FILTER"*) true ;; *) false ;; esac; then
+  for v in lowered:5:1:1 raised:1:2:2; do
+    IFS=: read -r name max asked played <<< "$v"
+    d="$(setup "hot-max-turns-$name")"; x=""
+    # La consigne s'écrit PENDANT le premier tour : la suite de tests, jouée par la boucle, s'en charge.
+    printf 'project_preverify() { [ -f ../%s.asked ] || { echo %s > harness/logs/MAX_TURNS; : > ../%s.asked; }; }\n' \
+      "$name" "$asked" "$name" >> "$d/harness/project.sh"
+    ( cd "$d" && git commit -qam 'banc : consigne à chaud' ) >/dev/null 2>&1
+    ctl_run "$d" "commit-test commit-test commit-test" MAX_TURNS="$max"; got=$?
+    [ "$got" -eq 6 ] || x="$x code=$got"
+    [ "$(cat "$d/harness/logs/.fake-turn" 2>/dev/null)" = "$played" ] || x="$x tours=$(cat "$d/harness/logs/.fake-turn" 2>/dev/null)"
+    verdict "hot-max-turns-$name (MAX_TURNS $max → $asked pendant le tour 1 : $played tour(s) joué(s))" "$x" "$d"
+  done
+fi

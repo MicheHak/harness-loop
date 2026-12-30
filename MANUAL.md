@@ -500,7 +500,8 @@ PowerShell.
   code 10 sur une campagne finie obligeait à repayer une session pour rien.
   Le plafond se **modifie à chaud** : `echo 80 > harness/logs/MAX_COST` (idem
   `MAX_TURNS`) est lu en tête du tour suivant, appliqué, puis consommé — plus
-  besoin d'arrêter et relancer à deux tâches de la fin.
+  besoin d'arrêter et relancer à deux tâches de la fin. Abaissé, `MAX_TURNS`
+  arrête la boucle sans tour de trop ; relevé pendant le dernier tour, il la prolonge.
 - **Une vérification rouge se rejoue une fois** (`VERIFY_RETRIES`, défaut 1,
   0 = coupé) : un flake d'environnement (worker zombie, verrou résiduel) ne
   survit pas à deux runs, une vraie régression échoue les deux. Le « rouge
