@@ -2061,14 +2061,15 @@ if [ "$FILTER" = "" ] || case "model-drift" in *"$FILTER"*) true ;; *) false ;; 
   [ "$(grep -c '"ran_model"' "$d/harness/logs/events.jsonl")" -eq 5 ] || x="$x appels"
   verdict "model-drift (alias qui change de version : une ligne par rôle)" "$x" "$d"
 
+  # L'appel d'avant était sous un autre nom, et l'examinateur reçoit autre chose sous celui-ci.
+  # Dans « $( ) », bash 3.2 bute sur une apostrophe en commentaire et sur un motif de case sans « ( ».
   x="$(
     H="$ROOT/drift-unit"; SESSION=x; drift_seed "$H"; say() { printf '%s\n' "$*"; }
     eval "$(sed -n -e '/^event()/,/^}/p' -e '/^model_drift_check()/,/^}/p' "$HERE/loop.sh")"
     drift_call() { model_drift_check attempt "$1" "rc=0 ran_model=$2"; event attempt model="$1" result="rc=0 ran_model=$2"; }
-    # L'appel d'avant était sous un autre nom, et l'examinateur reçoit autre chose sous celui-ci.
     [ -z "$(drift_call sonnet sonnet-9)" ] || printf ' modele-de-tache'
     [ -z "$(drift_call haiku haiku-1)" ] || printf ' premier-appel'
-    case "$(drift_call opus opus-2)" in *'"opus" now runs opus-2'*) ;; *) printf ' glissement-tu' ;; esac
+    case "$(drift_call opus opus-2)" in (*'"opus" now runs opus-2'*) ;; (*) printf ' glissement-tu' ;; esac
     [ -z "$(drift_call opus opus-2)" ] || printf ' repete'
   )"
   [ -z "$x" ] && ok "model-drift-unit (rien pour un modèle choisi, ni une seconde fois)" || ko "model-drift-unit :$x"
