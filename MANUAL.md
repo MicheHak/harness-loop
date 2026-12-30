@@ -443,6 +443,25 @@ PowerShell.
   TERM que `--stop-now` envoie au chef juste après avoir tué l'agent tombait
   autrement au milieu du ménage, et bash ne rejoue pas un trap EXIT déjà en
   cours — `.lock` restait en place et la session suivante refusait de démarrer.
+- **Un appel ne laisse aucun processus prouvé sien derrière lui** (tour, examen, ouvrier ;
+  finis, coupés ou interrompus). `process-tree.py` photographie l'arbre toutes les 2 s
+  pendant que l'appel vit ; à la fin, ce qui en reste a une seconde pour finir seul, puis
+  est arrêté, et `loop.log` le nomme (`ℹ stopped, left running by turn 3: …`). Un arrêt
+  non confirmé suit la règle ci-dessus : marqueur et code 18. Sans python, rien n'est
+  suivi ni arrêté, et la boucle l'annonce une fois.
+  - **Arrêté** : ce que l'appel a lancé, détaché compris. Donc aussi un serveur de
+    dev, une base ou un démon de build (Gradle, watchman) que l'AGENT a démarré, même si
+    la suite comptait dessus. Ce dont la suite a besoin se lance dans `project_preverify`,
+    dans `TEST_CMD`, ou à la main avant la boucle.
+  - **Pas arrêté** : ce qui tournait avant l'appel, même s'il s'en sert ; les conteneurs
+    Docker (ils descendent du démon, pas de l'agent) ; ce que lancent la suite de tests et
+    les crochets du projet dans la boucle seule ; et, si la boucle est tuée net, l'agent
+    qu'elle menait.
+  - **La preuve** : un parent, ou un chef de groupe de processus, déjà reconnu dans
+    l'arbre, plus une heure de naissance qui écarte un PID redonné. Jamais un nom, une
+    ligne de commande ou un dossier. Limite : ce qu'un shell qui a vécu moins de 2 s a
+    détaché dans une session à part peut ne pas être prouvé ; il n'est alors ni arrêté ni
+    signalé, sauf s'il travaille dans un worktree à supprimer (voir `parallel.sh`).
 - **Un `--stop` qui laisse une case cochée le CONSIGNE.** `--stop` sort sans
   vérifier le tour : c'est documenté et voulu. Le piège est ailleurs — si
   l'agent a commité ET coché sa case dans les secondes qui précèdent, l'état
@@ -1082,6 +1101,14 @@ ouvrier 2 : worktree ../projet-par-t4, branche par/t4, loop.sh NORMAL ─┤─�
   dans `logs/parallel/tasks/`) fait tout reprendre au prochain lancement — un
   ouvrier arrêté REPART DANS SON WORKTREE, sans toucher au budget de rejeu.
   `--status` montre le chantier, `--clean` le nettoie quand plus rien ne vit.
+- **Les processus d'un ouvrier** : le chef suit chaque ouvrier comme la boucle suit un
+  appel ; l'ouvrier fini, il arrête ce qui en reste, son proxy et ce que sa suite a laissé
+  compris, même si son `loop.sh` a été tué net. Les conteneurs, eux, restent. Un
+  worktree n'est supprimé (intégration, rejeu, blocage, `--clean`) que si plus aucun
+  processus n'y a son dossier courant. Sinon, au bout de `STOP_TIMEOUT` secondes, il est
+  gardé et le message donne PID et nom : ce processus n'est pas prouvé nôtre (un terminal
+  ouvert là, un éditeur, un reste d'un chef mort), donc jamais tué. L'arrêter, puis
+  `--clean`. Une tâche à rejouer s'arrête alors en échec (code 20) : sa place est prise.
 - **Le poste** (`HARNESS_SLOT`) : un worktree isole le code, pas les ports, les
   bases, les conteneurs ni les caches. Chaque ouvrier reçoit donc le plus petit
   numéro libre, de 1 à N ; la boucle seule et la suite de fusion du chef sont au
@@ -1364,6 +1391,7 @@ prix. Un écart sur trois tâches ne prouve rien.
 | `digest.py` | rend lisible le flux `stream-json` d'un tour | personne |
 | `report.py`, `report-test.py` | le bilan chiffré d'une ou plusieurs campagnes, lu dans `turns.tsv` et `audit.tsv`, et son test | personne |
 | `egress-proxy.py` | le proxy de sortie d'`ALLOWED_HOSTS` ; écrit `logs/egress.env`, `logs/egress.log` (ALLOW / DENY) | personne |
+| `process-tree.py` | suit l'arbre de processus d'un appel d'agent ou d'un ouvrier, et arrête ce qu'il laisse derrière lui | personne |
 | `init.sh` | installe le harness dans un dépôt neuf, et **exporte** le moteur (`--export`) | personne |
 | `lint.sh` | fait respecter les **deux règles absolues** | personne |
 | `VERSION` | la version du moteur (semver, bumpée à la main ; `--export` y joint le sha du commit source) | l'humain, à chaque évolution |

@@ -147,6 +147,7 @@ if command -v timeout >/dev/null 2>&1; then TIMEOUT_CMD=(timeout "$TURN_TIMEOUT"
 elif command -v gtimeout >/dev/null 2>&1; then TIMEOUT_CMD=(gtimeout "$TURN_TIMEOUT")
 fi
 eval "$(sed -n '/^stop_bounded()/,/^agent_run()/p' "$H/loop.sh" | sed '$d')"
+eval "$(sed -n '/^if \[ -z "${PYTHON:-}" \]/,/^fi/p' "$H/loop.sh")"
 eval "$(sed -n '/^bounded_run()/,/^) 3</p' "$H/loop.sh")"
 eval "$(sed -n '/^verify_script()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^test_count()/,/^}/p' "$H/loop.sh")"
@@ -160,7 +161,7 @@ eval "$(sed -n '/^campaign_signals()/,/^}/p; /^ignored_code()/,/^}/p; /^collect_
 eval "$(sed -n '/^blocker_entry()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^pause_requested()/p; /^stop_requested()/p; /^runtime_write()/,/^}/p; /^heartbeat_start()/,/^}/p; /^detect_provider()/,/^}/p' "$H/loop.sh")"
 eval "$(sed -n '/^cmd_words()/p; /^cmd_scripts()/,/^}/p; /^control_name()/,/^}/p; /^control_init()/,/^}/p; /^control_sums()/p' "$H/loop.sh")"
-for fn in control_gate agent_rights cmd_words cmd_scripts control_name control_sums control_init stop_agent_tree bounded_run verify_script test_count dirty tests_declarations campaign_name seal_field seal_is_current seal_check prot_sha on_exit_hook review_missing_gate audit_reopen flake_reminder campaign_time campaign_signals ignored_code collect_why blocker_entry pause_requested stop_requested runtime_write heartbeat_start detect_provider; do
+for fn in control_gate agent_rights cmd_words cmd_scripts control_name control_sums control_init stop_agent_tree tree_start tree_sweep bounded_run verify_script test_count dirty tests_declarations campaign_name seal_field seal_is_current seal_check prot_sha on_exit_hook review_missing_gate audit_reopen flake_reminder campaign_time campaign_signals ignored_code collect_why blocker_entry pause_requested stop_requested runtime_write heartbeat_start detect_provider; do
   [ "$(type -t "$fn")" = function ] || {
     echo "❌ cannot extract \"$fn\" from $H/loop.sh (engine modified?) — re-run ./$H/lint.sh" >&2
     exit 1
@@ -176,6 +177,31 @@ say() {
 die() { PAR_REASON="$1"; say "❌ $1"; exit "${2:-1}"; }
 head_sha()   { git rev-parse HEAD 2>/dev/null || echo none; }
 cur_branch() { git symbolic-ref -q --short HEAD 2>/dev/null || echo "(detached)"; }
+# Le sort des processus d'un ouvrier fini : son proxy, son agent, ce qu'ils ont détaché. Un
+# arrêt non confirmé se consigne dans SON worktree : ni --clean ni une relance n'y touchent.
+worker_sweep() {   # $1 = id
+  tree_sweep "$PDIR/worker-$(trec_get "$1" slug)" "the worker of [$1]" "$(trec_get "$1" wt)/$H/logs"
+}
+# Le seul chemin par lequel un worktree disparaît. Un processus qui y travaille encore ici n'est
+# pas prouvé nôtre (worker_sweep est passé, ou le chef qui le suivait est mort) : on ne le tue
+# pas, on le nomme et on garde le worktree. Le verrou d'un ouvrier mort ne retient plus que
+# son proxy, qui part de lui-même quand il disparaît.
+remove_worktree() {   # $1 = worktree ; 1 s'il est encore là
+  local users pid i=0
+  [ -d "$1" ] || return 0
+  pid="$(sed -n 's/^pid=//p' "$1/$H/.lock/info" 2>/dev/null | head -1 | tr -d '\r')"
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || rm -rf "$1/$H/.lock"
+  while users="$("$PYTHON" "$H/process-tree.py" inside "$1" 2>/dev/null | tr -d '\r')"; [ -n "$users" ]; do
+    if [ "$i" -ge "$STOP_TIMEOUT" ]; then
+      say "⚠ worktree $1 NOT removed: process(es) still working in it, not proven to be ours, so not stopped: $(printf '%s' "$users" | tr '\n' ',' | sed 's/,/, /g') — stop them, then \"./$H/parallel.sh --clean\""
+      return 1
+    fi
+    sleep 1; i=$((i + 1))
+  done
+  git worktree remove --force "$1" >/dev/null 2>&1 && return 0
+  say "⚠ worktree $1 not removed (locked file?) — \"./$H/parallel.sh --clean\" later"
+  return 1
+}
 stop_wanted() { [ -f "$PDIR/stop" ] || [ -f "$H/.lock/stop" ]; }
 
 # ── Le TODO : cases, marqueur [P], groupe éligible ──────────────────────────
@@ -449,7 +475,7 @@ case "${1:-}" in
         [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && die "the worker of [$id] (pid $pid) is still alive — stop it before --clean"
         [ -n "$wt" ] && [ -f "$wt/$H/logs/stop-unconfirmed" ] \
           && die "the worktree of [$id] carries an UNCONFIRMED stop ($wt/$H/logs/stop-unconfirmed): check that its PIDs are dead, remove the marker, then --clean"
-        [ -n "$wt" ] && [ -d "$wt" ] && { keep_worker_logs "$id" "$wt"; git worktree remove --force "$wt" >/dev/null 2>&1; }
+        [ -n "$wt" ] && [ -d "$wt" ] && { keep_worker_logs "$id" "$wt"; remove_worktree "$wt" || exit 1; }
         [ -n "$br" ] && git branch -D "$br" >/dev/null 2>&1
         rm -f "$p"
       done
@@ -558,7 +584,7 @@ printf '*\n' > "$H/.lock/.gitignore"
 } > "$H/.lock/info"
 mkdir -p "$PDIR/tasks"
 printf '*\n' > "$H/logs/.gitignore" 2>/dev/null
-rm -f "$PDIR/stop"
+rm -f "$PDIR/stop" "$PDIR"/worker-*.pid   # le suiveur d'un chef mort est parti avec lui
 audit_reopen   # une boucle tuée net avant ce chantier : sa fin refuse le 0 (review_missing_gate)
 
 PAR_STARTED="$(date +%s)"; PAR_STARTED_TS="$(date '+%Y-%m-%d %H:%M:%S')"
@@ -592,6 +618,7 @@ on_signal() {
       pid="$(trec_get "$id" pid)"
       [ -n "$pid" ] && { stop_agent_tree "$pid" TERM \
         || printf '⚠ UNCONFIRMED stop of worker %s (pid %s) — check its processes by hand\n' "$id" "$pid" >&2; }
+      worker_sweep "$id"
     done
     exit 130
   fi
@@ -613,6 +640,12 @@ TODO_DECL="$(tests_declarations < "$H/TODO.md")"
 tests_allowance_for() { [ -n "$1" ] && printf '%s\n' "$TODO_DECL" | awk -v id="$1" '$1 == id {print $2; exit}'; return 0; }
 
 # ── Un ouvrier part : worktree + branche + campagne réduite + loop.sh ───────
+worker_run() {   # $1 = worktree, $2 = slug, $3 = poste
+  # shellcheck disable=SC2086 # WORKER_CAPS : des paires clé=valeur sans espace
+  cd "$1" && env HARNESS_NO_ON_EXIT=1 HARNESS_SLOT="$3" HARNESS_PARENT_RIGHTS="$PARENT_RIGHTS" MAX_TURNS="$WORKER_MAX_TURNS" $WORKER_CAPS bash "./$H/loop.sh" \
+    > "$PDIR/worker-$2.out" 2>&1
+  printf '%s\n' "$?" > "$PDIR/worker-$2.rc"
+}
 launch_worker() {   # $1 = id, $2 = worktree, $3 = slug — lance loop.sh et enregistre
   local slot; engine_match "$1" "$2" || return 1
   slot="$(slot_for "$1")"
@@ -624,13 +657,8 @@ launch_worker() {   # $1 = id, $2 = worktree, $3 = slug — lance loop.sh et enr
   # L'ouvrier hérite de l'environnement (MODEL, AGENT_BIN, AUDIT…) ; seul le
   # plafond de tours est le sien. Sa sortie vit HORS de son dépôt : dedans,
   # elle salirait l'arbre à chaque tour (piège documenté au banc).
-  (
-    # shellcheck disable=SC2086 # WORKER_CAPS : des paires clé=valeur sans espace
-    cd "$2" && env HARNESS_NO_ON_EXIT=1 HARNESS_SLOT="$slot" HARNESS_PARENT_RIGHTS="$PARENT_RIGHTS" MAX_TURNS="$WORKER_MAX_TURNS" $WORKER_CAPS bash "./$H/loop.sh" \
-      > "$PDIR/worker-$3.out" 2>&1
-    printf '%s\n' "$?" > "$PDIR/worker-$3.rc"
-  ) &
-  trec_set "$1" pid "$!"
+  tree_start "$PDIR/worker-$3" worker_run "$2" "$3" "$slot"
+  trec_set "$1" pid "$TREE_ROOT"
   trec_set "$1" status running
 }
 # L'ouvrier exécute le loop.sh de SON worktree. Un moteur d'avant ce contrôle (mis à jour pendant
@@ -764,7 +792,11 @@ task_failed() {   # $1 = id, $2 = motif ; le worktree/branche existent encore
   # L'indice pour le rejeu : ce que l'ouvrier avait produit, campagne exclue.
   git diff "$base".."$br" -- . ":(exclude)$H" > "$PDIR/replay-$id.diff" 2>/dev/null
   keep_worker_logs "$id" "$wt"
-  git worktree remove --force "$wt" >/dev/null 2>&1
+  # Le rejeu repart au même chemin : un worktree qui reste l'arrête ici, pas sur « already exists ».
+  remove_worktree "$wt" || {
+    trec_set "$id" status failed
+    say "✘ [$id] cannot be retried, its worktree is still there: $why"
+    FATAL_TASK="$id"; return 0; }
   git branch -D "$br" >/dev/null 2>&1
   trec_set "$id" status pending
   trec_set "$id" replays "$((replays + 1))"
@@ -800,7 +832,7 @@ task_blocked() {   # $1 = id
   # Le même rang de rejeu resservira : ses journaux se rangent sous un nom qui dit le blocage.
   logs="$(trec_get "$id" replays)"; logs="$PDIR/logs/$id-r${logs:-0}"
   [ -d "$logs" ] && mv "$logs" "$logs-blocked-$(date '+%m%d-%H%M%S')"
-  git worktree remove --force "$wt" >/dev/null 2>&1
+  remove_worktree "$wt"
   git branch -D "$br" >/dev/null 2>&1
   trec_set "$id" status pending; trec_set "$id" pid ""
   say "✘ [$id] BLOCKED — declared by its worker: $BLOCKER"
@@ -936,7 +968,7 @@ integrate_task() {   # $1 = id — 0 intégré, 1 renvoyé en file/échec
   trec_set "$id" status integrated
   trec_set "$id" pid ""
   keep_worker_logs "$id" "$wt"
-  git worktree remove --force "$wt" >/dev/null 2>&1 || say "⚠ worktree $wt not removed (locked file?) — \"./$H/parallel.sh --clean\" later"
+  remove_worktree "$wt"
   git branch -D "$br" >/dev/null 2>&1
   rm -f "$PDIR/replay-$id.diff"
   say "✔ [$id] integrated: $(git log -1 --oneline)"
@@ -951,7 +983,7 @@ finalize_merged() {   # $1 = id
   say "✔ [$1] was already integrated (merge committed before the interruption) — cleaning up"
   trec_set "$1" status integrated
   trec_set "$1" pid ""
-  [ -n "$wt" ] && [ -d "$wt" ] && { keep_worker_logs "$1" "$wt"; git worktree remove --force "$wt" >/dev/null 2>&1; }
+  [ -n "$wt" ] && [ -d "$wt" ] && { keep_worker_logs "$1" "$wt"; remove_worktree "$wt"; }
   [ -n "$br" ] && git branch -D "$br" >/dev/null 2>&1
   rm -f "$PDIR/replay-$1.diff" "$PDIR/worker-$(trec_get "$1" slug).rc"
 }
@@ -1004,16 +1036,20 @@ for p in "$PDIR"/tasks/*; do
         trec_set "$id" status interrupted; trec_set "$id" pid ""
       elif [ "$st" = launching ] && [ -n "$wt" ] && [ -d "$wt" ]; then
         sleep 5   # le loop.sh a peut-être à peine démarré : son verrou apparaît vite
-        if [ -d "$wt/$H/.lock" ] || [ -f "$PDIR/worker-$(trec_get "$id" slug).rc" ]; then
+        # Un worktree GARDÉ porte le travail des tours d'avant, même si ce lancement-ci n'a rien fait.
+        if [ "$(trec_get "$id" launched_from)" = interrupted ]; then
+          say "↻ [$id]: launch interrupted — its worktree holds earlier work: kept, relaunching"
+          trec_set "$id" status interrupted; trec_set "$id" pid ""
+        elif [ -d "$wt/$H/.lock" ] || [ -f "$PDIR/worker-$(trec_get "$id" slug).rc" ]; then
           trec_set "$id" status interrupted; trec_set "$id" pid ""
         else
-          git worktree remove --force "$wt" >/dev/null 2>&1 || say "⚠ worktree $wt not removed — --clean later"
+          remove_worktree "$wt"
           [ -n "$br" ] && git branch -D "$br" >/dev/null 2>&1
           trec_set "$id" status pending
           say "↻ [$id]: launch interrupted before any turn — the task restarts from scratch"
         fi
       else
-        [ -n "$wt" ] && [ -d "$wt" ] && { git worktree remove --force "$wt" >/dev/null 2>&1 || say "⚠ worktree $wt not removed — --clean later"; }
+        [ -n "$wt" ] && remove_worktree "$wt"
         [ -n "$br" ] && git branch -D "$br" >/dev/null 2>&1
         trec_set "$id" status pending
         say "↻ [$id]: preparation interrupted — the task restarts from scratch"
@@ -1069,6 +1105,7 @@ while :; do
         [ -d "$wt/$H/.lock" ] && touch "$wt/$H/.lock/stop" 2>/dev/null
         sleep 2
       done
+      worker_sweep "$id"
       trec_set "$id" status stopped
     done
     say "⏹ parallel run stopped cleanly — state kept, resume: ./$H/parallel.sh $N"
@@ -1088,6 +1125,7 @@ while :; do
     [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && continue
     rc="$(head -1 "$PDIR/worker-$slug.rc" 2>/dev/null | tr -d '\r\n ')"
     wt="$(trec_get "$id" wt)"
+    worker_sweep "$id" || rc=18
     case "$rc" in
       0|22)
         # 22 sur un COMPLETE entier : travail vérifié mais pas tout examiné — il
@@ -1135,6 +1173,7 @@ while :; do
         [ -d "$wt/$H/.lock" ] && touch "$wt/$H/.lock/stop" 2>/dev/null
         sleep 2
       done
+      worker_sweep "$id"
       trec_set "$id" status stopped
     done
     [ "${FATAL_CODE:-}" = 22 ] && die "the reviewer is unavailable ([$FATAL_TASK] stopped on code 22) — fix it, then relaunch: the worktree resumes as is" 22

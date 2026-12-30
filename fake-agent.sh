@@ -132,6 +132,20 @@ printf '%s n=%s ANTHROPIC_API_KEY=%s HARNESS_ANTHROPIC_API_KEY=%s HTTPS_PROXY=%s
   "$([ "$is_audit" -eq 1 ] && echo audit || echo turn)" "$n" "${ANTHROPIC_API_KEY:+set}" \
   "${HARNESS_ANTHROPIC_API_KEY:+set}" "${HTTPS_PROXY:+set}" "$loopenv" "${ACCEPTANCE_CMD:+set}" "${HARNESS_SLOT:-}" >> "$(dirname "$STATE")/.fake-env"
 
+# FAKE_LEAVE=<dossier hors du dépôt> : l'appel laisse derrière lui deux processus qui y
+# battent chacun dans un fichier, deux minutes au plus : l'un simplement en arrière-plan,
+# l'autre détaché (session à lui) par un parent qui vit encore 5 s, comme un CLI au travail.
+if [ -n "${FAKE_LEAVE:-}" ]; then
+  mkdir -p "$FAKE_LEAVE"; beat="$FAKE_LEAVE/$([ "$is_audit" -eq 1 ] && echo audit || echo turn)-$$"
+  ( i=0; while [ "$i" -lt 120 ]; do echo "$i" > "$beat.shell"; sleep 1; i=$((i + 1)); done ) </dev/null >/dev/null 2>&1 &
+  for py in python3 python; do "$py" -c 'import json' >/dev/null 2>&1 && break; done
+  "$py" -c 'import os, subprocess, sys, time
+beat = "import sys, time\nfor i in range(120):\n    open(sys.argv[1], \"w\").write(str(i)); time.sleep(1)"
+how = {"creationflags": 0x208} if os.name == "nt" else {"start_new_session": True}
+subprocess.Popen([sys.executable, "-c", beat, sys.argv[1]], stdin=-3, stdout=-3, stderr=-3, **how)
+time.sleep(5)' "$beat.detached"
+fi
+
 # shellcheck disable=SC2206
 list=($SCENARIOS)
 if [ "$n" -le "${#list[@]}" ]; then scenario="${list[$((n - 1))]}"

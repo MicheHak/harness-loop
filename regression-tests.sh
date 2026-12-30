@@ -1910,6 +1910,150 @@ EOS
               || { ko "par-flake-rappele :$x"; tail -8 "$d.par.out"; grep FLAKE "$d/harness/logs/turns.tsv"; }
 fi
 
+# ══ Ce qu'un appel laisse derrière lui (#60) ════════════════════════════════
+# FAKE_LEAVE : chaque appel du faux agent laisse un processus en arrière-plan et un processus
+# détaché. On juge la survie au battement, jamais au PID. Un témoin, lancé par le banc dans le
+# même dossier, ne descend de rien : il doit survivre à tout.
+if [ "$FILTER" = "" ] || case "process-tree" in *"$FILTER"*) true ;; *) false ;; esac; then
+  echo "── Ce qu'un appel laisse derrière lui : arrêté s'il est prouvé nôtre, signalé sinon ──"
+  ENV=""
+  tree_beats() { cat "$1"/* 2>/dev/null | tr '\n' ' '; }   # $1 = dossier FAKE_LEAVE
+  tree_still() {   # 0 si plus rien n'y bat
+    local before; before="$(tree_beats "$1")"; sleep 3
+    [ -n "$before" ] && [ "$(tree_beats "$1")" = "$before" ]
+  }
+  tree_witness() { ( cd "$1" && exec sleep 300 ) </dev/null >/dev/null 2>&1 & witness=$!; }
+  tree_witness_end() { kill -0 "$witness" 2>/dev/null || x="$x temoin-tue"; kill "$witness" 2>/dev/null; wait "$witness" 2>/dev/null; }
+  tree_par() {   # $1 = dépôt, $2 = scénarios ; réglages dans ENV
+    # shellcheck disable=SC2086
+    ( cd "$1" && env FAKE_SCENARIOS="$2" AGENT_BIN=./harness/fake-agent.sh WORKER_MAX_TURNS=4 PAR_POLL=1 \
+        RETRY_WAIT=0 TURN_TIMEOUT=120 ${ENV:-} bash ./harness/parallel.sh 1 > "$1.par.out" 2>&1 )
+  }
+  tree_todo() { printf '# TODO\n\n- [ ] **[T1]** [P] première\n' > "$1/harness/TODO.md"; git -C "$1" commit -qam 'banc : une tâche' >/dev/null 2>&1; }
+
+  # La règle de preuve, sur des tables de processus écrites à la main : rien n'est lancé ni arrêté.
+  for py in python3 python; do "$py" -c 'import json' >/dev/null 2>&1 && break; done
+  if "$py" - "$HERE/process-tree.py" > "$ROOT/tree-proof" 2>&1 <<'PY'
+import os, sys, types
+m = types.ModuleType("tree"); exec(open(sys.argv[1], encoding="utf-8").read(), m.__dict__)
+class Process:
+    def __init__(self, pid, row): self.pid, self.name, self.birth = pid, row.name, row.birth
+    def alive(self, table=None):
+        table = table or m.rows()
+        return self.pid in table and table[self.pid].birth == self.birth
+    def close(self): pass
+m.Process = Process
+def look(*processes):   # (pid, parent, groupe, naissance)
+    m.rows = lambda: {p: m.Row(parent, p, parent, group, birth, "p%d" % p) for p, parent, group, birth in processes}
+me, loop = (os.getpid(), 50, 50, 1), (50, 1, 50, 1)
+root, other = (100, 50, 50, 10), (60, 50, 50, 5)
+look(me, loop, root, other)
+tree = m.Tree(100, 100)
+pids = lambda: [p.pid for p in tree.look()]
+assert pids() == [100], "un voisin du même groupe que la boucle"
+look(me, loop, root, other, (200, 100, 200, 11), (201, 200, 200, 12), (300, 60, 60, 12))
+assert pids() == [100, 200, 201], "descendance"
+look(me, loop, other, (201, 1, 200, 12), (202, 1, 200, 13), (203, 1, 203, 13))
+assert pids() == [201, 202], "racine et chef morts : le groupe prouve 202, rien ne prouve 203"
+look(me, loop, other, (200, 60, 200, 20), (204, 1, 200, 21), (201, 1, 200, 12))
+assert pids() == [201], "le chef 200 est un autre processus : son groupe ne prouve plus rien"
+m.WINDOWS = False   # là-bas, la poignée ouverte interdit de redonner le PID
+look(me, loop, other, (201, 60, 201, 30), (205, 201, 201, 31))
+assert pids() == [], "201 redonné : ni lui ni son enfant"
+for bad in (os.getpid(), 50, 999):
+    try: m.Tree(bad, bad)
+    except ProcessLookupError: continue
+    raise AssertionError("racine %d acceptée" % bad)
+PY
+  then ok "arbre-preuve (parent, groupe, PID redonné, voisin de groupe, racine refusée)"
+  else ko "arbre-preuve : $(tail -1 "$ROOT/tree-proof")"; fi
+
+  d="$(setup arbre-tour-et-examen)"; x=""; tree_witness "$d"
+  ENV="AUDIT=1 FAKE_LEAVE=$d.left" MT=1 run_loop "$d" "commit-test"; got=$?
+  [ "$got" -eq 6 ] || x="$x code=$got"
+  [ "$(ls "$d.left" 2>/dev/null | grep -c .)" -eq 4 ] || x="$x preparation"
+  tree_still "$d.left" || x="$x survivant"
+  grep -q 'stopped, left running by turn 1: .*(.*(' "$d.out" || x="$x tour-non-journalise"
+  grep -q 'stopped, left running by the review of turn 1: .*(.*(' "$d.out" || x="$x examen-non-journalise"
+  tree_witness_end
+  [ -z "$x" ] && ok "arbre-tour-et-examen (arrière-plan et détaché arrêtés et nommés, témoin intact)" \
+              || { ko "arbre-tour-et-examen :$x"; tail -8 "$d.out"; }
+
+  d="$(setup arbre-tour-coupe)"; x=""; tree_witness "$d"
+  ENV="TURN_TIMEOUT=12 FAKE_LEAVE=$d.left" MT=1 run_loop "$d" "timeout-probe"
+  grep -q 'interrupted by TURN_TIMEOUT' "$d.out" || x="$x non-coupe"
+  tree_still "$d.left" || x="$x survivant"
+  tree_witness_end
+  [ -z "$x" ] && ok "arbre-tour-coupe (TURN_TIMEOUT ne laisse rien non plus)" \
+              || { ko "arbre-tour-coupe :$x"; tail -8 "$d.out"; }
+
+  # Un processus que rien n'arrête ne se fabrique pas partout : un faux suiveur l'annonce.
+  d="$(setup arbre-non-confirme)"; x=""
+  for py in python3 python; do "$py" -c 'import json' >/dev/null 2>&1 && break; done
+  printf '#!/usr/bin/env bash\ncase "${1:-}" in *process-tree.py) ;; *) exec %s "$@" ;; esac\n: > "$3.ready"; until [ -e "$3.stop" ]; do sleep 0.2; done\nprintf "alive\\t999999\\tstubborn\\n" > "$3.left"\n' "$py" > "$d.python"
+  chmod +x "$d.python"
+  ENV="PYTHON=$d.python" MT=2 run_loop "$d" "commit-test commit-test"; got=$?
+  [ "$got" -eq 18 ] || x="$x code=$got"
+  grep -q 'NOT CONFIRMED, left running by turn 1: stubborn (999999)' "$d.out" || x="$x muet"
+  grep -qE '^(win)?pid=999999$' "$d/harness/logs/stop-unconfirmed" 2>/dev/null || x="$x marqueur"
+  ( cd "$d" && bash harness/loop.sh --confirm-stopped >/dev/null 2>&1 ) || x="$x confirmation"
+  [ -z "$x" ] && ok "arbre-non-confirme (arrêt non confirmé : marqueur, code 18, levé par --confirm-stopped)" \
+              || { ko "arbre-non-confirme :$x"; tail -8 "$d.out"; }
+
+  d="$(setup par-arbre)"; x=""; tree_todo "$d"; tree_witness "$d"
+  ENV="AUDIT=1 FAKE_LEAVE=$d.left" tree_par "$d" 'commit-task complete'; got=$?
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  tree_still "$d.left" || x="$x survivant"
+  [ ! -e "$d-par-t1" ] || x="$x worktree-restant"
+  tree_witness_end
+  [ -z "$x" ] && ok "par-arbre (un ouvrier ne laisse ni processus ni worktree)" \
+              || { ko "par-arbre :$x"; tail -8 "$d.par.out"; }
+
+  # Un inconnu au travail dans le worktree : ni tué, ni privé de son dossier.
+  d="$(setup par-arbre-inconnu)"; x=""; tree_todo "$d"
+  ( until [ -d "$d-par-t1/src" ]; do sleep 0.2; done; cd "$d-par-t1/src" && exec sleep 300 ) </dev/null >/dev/null 2>&1 & witness=$!
+  ENV="STOP_TIMEOUT=2" tree_par "$d" 'commit-task complete'; got=$?
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  [ -f "$d-par-t1/src/app.sh" ] || x="$x worktree-entame"
+  grep -q 'par-t1 NOT removed: .* sleep' "$d.par.out" || x="$x non-signale"
+  ( cd "$d" && STOP_TIMEOUT=1 bash ./harness/parallel.sh --clean > "$d.clean" 2>&1 ) && x="$x clean-passe-outre"
+  tree_witness_end
+  ( cd "$d" && bash ./harness/parallel.sh --clean > "$d.clean" 2>&1 ) || x="$x clean"
+  [ ! -e "$d-par-t1" ] || x="$x worktree-restant"
+  [ -z "$x" ] && ok "par-arbre-inconnu (nommé, pas tué ; worktree gardé, puis nettoyé une fois libre)" \
+              || { ko "par-arbre-inconnu :$x"; tail -8 "$d.par.out"; cat "$d.clean"; }
+
+  # Le loop.sh d'un ouvrier tué net : son proxy tenait le worktree, et le rejeu mourait dessus.
+  d="$(setup par-ouvrier-tue)"; x=""; tree_todo "$d"
+  printf 'ALLOWED_HOSTS="allowed.invalid"\n' >> "$d/harness/project.sh"
+  git -C "$d" commit -qam 'banc : réseau filtré' >/dev/null 2>&1
+  ( until [ -s "$d.left/pid" ]; do sleep 0.2; done; kill -9 "$(cat "$d.left/pid")" ) </dev/null >/dev/null 2>&1 &
+  mkdir -p "$d.left"
+  printf '#!/usr/bin/env bash\ncase "${1:-}" in -p) if [ ! -e "%s/pid" ]; then sed -n s/^pid=//p harness/.lock/info > "%s/part"; mv "%s/part" "%s/pid"; sleep 30; fi ;; esac\nexec ./harness/fake-agent.sh "$@"\n' "$d.left" "$d.left" "$d.left" "$d.left" > "$d.agent"
+  chmod +x "$d.agent"
+  ENV="AGENT_BIN=$d.agent" tree_par "$d" 'commit-task complete'; got=$?
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  grep -q 'back in the queue (retry 1' "$d.par.out" || x="$x sans-rejeu"
+  [ ! -e "$d-par-t1" ] || x="$x worktree-restant"
+  [ -z "$x" ] && ok "par-ouvrier-tue (loop.sh tué net : son proxy part, la tâche est rejouée)" \
+              || { ko "par-ouvrier-tue :$x"; tail -8 "$d.par.out"; }
+
+  # Chef mort en relançant un worktree GARDÉ : son travail non commité ne se jette pas.
+  d="$(setup par-relance-coupee)"; x=""; tree_todo "$d"
+  git -C "$d" worktree add -q -b par/t1 "$d-par-t1" HEAD >/dev/null 2>&1
+  echo 'uncommitted work' > "$d-par-t1/src/kept.txt"
+  mkdir -p "$d/harness/logs/parallel/tasks"; printf '*\n' > "$d/harness/logs/.gitignore"
+  printf 'status=launching\nlaunched_from=interrupted\nwt=%s\nbranch=par/t1\nslug=t1\nreplays=0\nbase=%s\nslot=1\n' \
+    "$d-par-t1" "$(git -C "$d" rev-parse HEAD)" > "$d/harness/logs/parallel/tasks/T1"
+  tree_par "$d" 'commit-task complete'; got=$?
+  [ "$got" -eq 0 ] || x="$x code=$got"
+  [ -f "$d/src/kept.txt" ] || x="$x travail-perdu"
+  grep -q 'before any turn' "$d.par.out" && x="$x message-faux"
+  [ -z "$x" ] && ok "par-relance-coupee (worktree gardé conservé, travail repris)" \
+              || { ko "par-relance-coupee :$x"; tail -8 "$d.par.out"; }
+fi
+
+
 ctl_run() {   # $1 = dépôt, $2 = scénarios, $3… = environnement ; code en retour
   local d="$1" scen="$2"; shift 2
   ( cd "$d" && env FAKE_SCENARIOS="$scen" AGENT_BIN=./harness/fake-agent.sh MAX_TURNS=1 \

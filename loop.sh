@@ -968,11 +968,62 @@ stop_unconfirmed_mark() {   # $1 = PID, $2 = contexte
     "$(cat "/proc/$1/winpid" 2>/dev/null)" >> "$H/logs/stop-unconfirmed"
 }
 
+# L'arbre d'un appel, suivi PENDANT qu'il vit par process-tree.py : une fois l'appel
+# fini, plus rien ne rattache à lui ce qu'il a laissé en arrière-plan, et stop_agent_tree
+# n'a plus de racine. Sans python, rien n'est suivi ni arrêté : dit une fois.
+native_pid() { cat "/proc/$1/winpid" 2>/dev/null || printf '%s\n' "$1"; }
+tree_ready() {   # $1 = base ; l'appel attend d'être suivi, 10 s au plus
+  local i=0
+  until [ -e "$1.ready" ] || [ "$i" -ge 100 ]; do
+    [ -s "$1.pid" ] && ! kill -0 "$(cat "$1.pid")" 2>/dev/null && return 0
+    sleep 0.1; i=$((i + 1))
+  done
+}
+tree_start() {   # $1 = base des fichiers d'échange, puis la commande ; son PID dans TREE_ROOT
+  local base="$1"; shift
+  rm -f "$base.ready" "$base.stop" "$base.left" "$base.pid"
+  ( tree_ready "$base"; "$@" ) &
+  TREE_ROOT=$!
+  "$PYTHON" "$H/process-tree.py" watch "$base" "$(native_pid "$$")" "$(native_pid "$TREE_ROOT")" "$TREE_ROOT" "$STOP_TIMEOUT" \
+    </dev/null >/dev/null 2>"$base.err" &
+  printf '%s\n' "$!" > "$base.pid"
+  disown "$!" 2>/dev/null || true
+}
+# Arrête ce qui reste de l'arbre, et le dit. 1 si l'arrêt n'est pas confirmé : le
+# marqueur est alors écrit (cf. stop_unconfirmed_mark), et l'appelant s'arrête en 18.
+# Un suiveur qui ne répond pas n'est pas tué : son PID, lu dans un fichier, a pu changer de main.
+tree_sweep() {   # $1 = base, $2 = ce qui vient de finir, $3 = dossier logs du marqueur
+  local base="$1" watcher i=0 state pid name stopped="" alive="" key=pid
+  [ -n "$base" ] && [ -s "$base.pid" ] || return 0
+  watcher="$(cat "$base.pid")"
+  : > "$base.stop"
+  while kill -0 "$watcher" 2>/dev/null && [ "$i" -lt $(( (STOP_TIMEOUT + 10) * 10 )) ]; do
+    sleep 0.1; i=$((i + 1))
+  done
+  if [ ! -f "$base.left" ]; then
+    [ -n "${TREE_SILENT:-}" ] || say "⚠ processes left behind are NOT looked for ($2): process-tree.py failed — $(tail -1 "$base.err" 2>/dev/null)"
+    TREE_SILENT=1
+    rm -f "$base.pid"
+    return 0
+  fi
+  [ -r "/proc/$$/winpid" ] && key=winpid
+  while IFS=$'\t' read -r state pid name; do
+    if [ "$state" = alive ]; then alive="$alive, $name ($pid)"
+      [ ! -d "$3" ] || printf 'at=%s\ncontext=left by %s: %s\n%s=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$2" "$name" "$key" "$pid" >> "$3/stop-unconfirmed"
+    else stopped="$stopped, $name ($pid)"; fi
+  done < "$base.left"
+  rm -f "$base.ready" "$base.stop" "$base.left" "$base.pid" "$base.err"
+  [ -z "$stopped" ] || say "ℹ stopped, left running by $2: ${stopped#, }"
+  [ -z "$alive" ] || { say "⚠ stop NOT CONFIRMED, left running by $2: ${alive#, }"; return 1; }
+}
+
 agent_run() {
   local child status
   control_arm
-  agent_run_raw "$@" &
-  child=$!; ACTIVE_AGENT_PID="$child"
+  # Hors de logs/, que l'appel peut effacer.
+  TREE_DIR="$(mktemp -d)" || { say "❌ mktemp failed: no room for temporary files?" >&2; return 1; }
+  tree_start "$TREE_DIR/tree" agent_run_raw "$@"
+  child="$TREE_ROOT"; ACTIVE_AGENT_PID="$child"
   if [ -d "$H/.lock" ]; then
     printf 'pid=%s\nowner=%s\n' "$child" "$$" > "$H/.lock/agent.part"
     mv "$H/.lock/agent.part" "$H/.lock/agent"
@@ -981,6 +1032,8 @@ agent_run() {
   printf '%s\n' "$status" > "${3%.jsonl}.exit-code"
   ACTIVE_AGENT_PID=""
   rm -f "$H/.lock/agent"
+  tree_sweep "$TREE_DIR/tree" "$([ "$1" != audit ] || printf 'the review of ')turn ${turn:-0}" "$H/logs"
+  rm -rf "$TREE_DIR"; TREE_DIR=""
   return "$status"
 }
 
@@ -2431,6 +2484,7 @@ run_audit_one() { # sha fournisseur binaire suffixe
     "${review_model:-default}" "${res:-—}" "$call_t0" >> "$H/logs/turns.tsv"
   event review_call task="${audit_task:-}" reviewer="$review_provider" model="${review_model:-default}" rc="$rc" result="$res"
   runtime_write
+  [ ! -f "$H/logs/stop-unconfirmed" ] || die "reviewer stop NOT CONFIRMED: processes may still be writing to the tree — inspect $H/logs/stop-unconfirmed, stop the PIDs, then \"./$H/loop.sh --confirm-stopped\"" 18
 
   if [ "$(head_sha)" != "$review_head" ] || \
      [ "$(git symbolic-ref -q HEAD || true)" != "$review_branch" ] || \
@@ -3755,6 +3809,9 @@ on_exit() {
 # wait : le trap peut interrompre cet enfant sans viser les autres sessions.
 on_signal() {
   stop_agent_tree "${ACTIVE_AGENT_PID:-}" || stop_unconfirmed_mark "$ACTIVE_AGENT_PID" "signal received by the loop"
+  if [ -n "${TREE_DIR:-}" ]; then
+    tree_sweep "$TREE_DIR/tree" "the interrupted turn ${turn:-0}" "$H/logs"; rm -rf "$TREE_DIR"
+  fi
   RUNTIME_PHASE=stopped; RUNTIME_ROLE=orchestration; RUNTIME_REASON="signal received"
   RUNTIME_PROVIDER="$PROVIDER"; RUNTIME_CODE=130; RUNTIME_TERMINAL=1; runtime_write
   say "⚠ signal received — the loop stops (the current turn is not resumed; \"./$H/loop.sh --rescue\" saves any work it did)"

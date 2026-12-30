@@ -63,6 +63,7 @@ setup() {   # $1 = nom du cas → dépôt dans $ROOT/$1
     [ -f "$HERE/VERSION" ] && cp "$HERE/VERSION" harness/
     # Le proxy de sortie (ALLOWED_HOSTS) : un fichier du moteur, lui aussi.
     [ -f "$HERE/egress-proxy.py" ] && cp "$HERE/egress-proxy.py" harness/
+    [ -f "$HERE/process-tree.py" ] && cp "$HERE/process-tree.py" harness/
     chmod +x harness/loop.sh harness/fake-agent.sh
 
     cat > harness/project.sh <<'EOF'
@@ -1897,7 +1898,7 @@ if [ "$FILTER" = "" ] || case "export" in *"$FILTER"*) true ;; *) false ;; esac;
   kit="$ROOT/kit"
   ( cd "$HERE/.." && bash "$HERE/init.sh" --export "$kit" >"$ROOT/kit.out" 2>&1 )
   manque=""; fuite=""
-  for f in loop.sh digest.py report.py report-test.py egress-proxy.py init.sh lint.sh fake-agent.sh selftest.sh monitor-selftest.cjs \
+  for f in loop.sh digest.py report.py report-test.py egress-proxy.py process-tree.py init.sh lint.sh fake-agent.sh selftest.sh monitor-selftest.cjs \
            harness-monitor.html README.md MANUAL.md PORTAGE.md CHANGELOG.md SECURITY.md LICENSE VERSION; do
     [ -f "$kit/$f" ] || manque="$manque $f"
   done
